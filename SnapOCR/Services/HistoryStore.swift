@@ -2,6 +2,63 @@ import Combine
 import Foundation
 import UIKit
 
+enum EditFeedbackOutcome: String, Codable {
+    case confirmed, discarded, styleMismatch, manualAdjustment, undone, wrongText, failed
+}
+
+struct EditFeedbackRecord: Codable {
+    private(set) var id = UUID()
+    let engine: String
+    var provider: String?
+    var model: String?
+    var milliseconds = 0
+    var ocr = "not_applicable"
+    var outcome: EditFeedbackOutcome = .discarded
+
+    var label: String {
+        guard let provider, let model else { return engine }
+        return "\(provider) · \(model)"
+    }
+}
+
+@MainActor
+enum EditFeedbackLog {
+    private static let key = "snapocr.editFeedback.v1"
+
+    private static var records: [EditFeedbackRecord] {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([EditFeedbackRecord].self, from: data)) ?? []
+    }
+
+    static func record(_ record: EditFeedbackRecord, as outcome: EditFeedbackOutcome) {
+        var entry = record
+        entry.outcome = outcome
+        var items = records.filter { $0.id != entry.id }
+        items.append(entry)
+        if let data = try? JSONEncoder().encode(Array(items.suffix(200))) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    static var summary: String {
+        let groups = Dictionary(grouping: records, by: \.label)
+        if groups.isEmpty { return "暂无改字反馈。确认、撤销或反馈样式后会计入本机统计。" }
+        return groups.keys.sorted().map { label in
+            let items = groups[label] ?? []
+            let count = items.count
+            func total(_ outcome: EditFeedbackOutcome) -> Int { items.filter { $0.outcome == outcome }.count }
+            let unclear = items.filter { $0.ocr == "unreadable" }.count
+            let seconds = Double(items.reduce(0) { $0 + $1.milliseconds }) / Double(count) / 1000
+            return """
+            \(label)
+            \(count) 次 · 确认 \(total(.confirmed)) · 撤销 \(total(.undone)) · 手动调整 \(total(.manualAdjustment))
+            样式不符 \(total(.styleMismatch)) · 文字不符 \(total(.wrongText)) · OCR 未读清 \(unclear)
+            放弃 \(total(.discarded)) · 处理失败 \(total(.failed)) · 平均 \(String(format: "%.1f", seconds)) 秒
+            """
+        }.joined(separator: "\n\n")
+    }
+}
+
 struct HistoryRecord: Identifiable, Codable, Equatable {
     let id: UUID
     let createdAt: Date

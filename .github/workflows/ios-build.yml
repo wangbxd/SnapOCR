@@ -54,21 +54,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          cat <<'EOF' > release-notes.md
-          ## SnapOCR Release (iOS + Android 双端同步发布)
-
-          ### 更新内容（V0.4.1 Google 一键登录 · 告别接码烦恼）
-          - **Google 账号一键登录（iOS + Android 双端同步）**：基于 Supabase OAuth 与系统原生安全登录窗口（`ASWebAuthenticationSession` / Deep Link `snapocr://auth/callback`），无需第三方 SDK、兼容 Windows 免费 Sideloadly 装机
-          - **精简登录/注册界面**：隐藏未开通的国内手机号短信入口，默认提供「Google 一键登录」+「邮箱 6 位验证码注册 / 密码登录」
-          - **完整保留 V0.4.0 旗舰视觉体验**：暗房沉浸式修图工作台、Before/After 滑动对比线、激光扫描动效、黑金 VIP 卡与首页作品画廊
-
-          ### 安装方式
-          - **Android 手机**：直接下载下方 **Assets** 中的 SnapOCR-Android.apk 点开安装即可
-          - **iPhone 手机（Windows 免费装机）**：下载 SnapOCR.ipa → 用 [Sideloadly](https://sideloadly.io) 覆盖安装 → 信任开发者证书即可使用
-          EOF
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" SnapOCR.ipa --clobber
-            gh release edit "$TAG" --notes-file release-notes.md
-          else
-            gh release create "$TAG" SnapOCR.ipa --title "SnapOCR $TAG" --notes-file release-notes.md
+          NOTES="docs/releases/$TAG.md"
+          notes_args=(--generate-notes)
+          if [[ -f "$NOTES" ]]; then
+            notes_args=(--notes-file "$NOTES")
           fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "SnapOCR $TAG" "${notes_args[@]}" ||
+              gh release view "$TAG" >/dev/null
+          fi
+          gh release upload "$TAG" SnapOCR.ipa --clobber

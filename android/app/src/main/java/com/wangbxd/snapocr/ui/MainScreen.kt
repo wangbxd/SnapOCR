@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -52,8 +53,10 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -65,6 +68,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -96,18 +100,48 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.wangbxd.snapocr.R
 import com.wangbxd.snapocr.model.AIProviderKind
+import com.wangbxd.snapocr.model.AIProviderConfig
 import com.wangbxd.snapocr.model.AITextAction
 import com.wangbxd.snapocr.model.ImageEditEngineMode
 import com.wangbxd.snapocr.model.RecognizedTextBlock
+import com.wangbxd.snapocr.model.TextReplacementStyle
 import com.wangbxd.snapocr.service.AIProviderStore
 import com.wangbxd.snapocr.service.AIServiceClient
 import com.wangbxd.snapocr.service.AuthManager
+import com.wangbxd.snapocr.service.EditFeedback
+import com.wangbxd.snapocr.service.EditFeedbackLog
+import com.wangbxd.snapocr.service.EditFeedbackOutcome
+import com.wangbxd.snapocr.service.EditNeedsTextReview
+import com.wangbxd.snapocr.service.EditTextMismatch
 import com.wangbxd.snapocr.service.ImageTextEditor
 import com.wangbxd.snapocr.service.TextRecognizerService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.min
 
+private data class WorkspaceEdit(
+    val block: RecognizedTextBlock,
+    val newText: String,
+    val style: TextReplacementStyle,
+    val mode: ImageEditEngineMode,
+    val analyzeStyle: Boolean,
+    val fallbackProvider: AIProviderKind?,
+    val aiConfig: AIProviderConfig
+)
+
+private data class WorkspaceEditReview(
+    val source: Bitmap,
+    val candidate: Bitmap,
+    val request: WorkspaceEdit,
+    val feedback: EditFeedback
+)
+
+private data class WorkspaceEditHistory(
+    val image: Bitmap,
+    val blocks: List<RecognizedTextBlock>,
+    val feedback: EditFeedback
+)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(
@@ -117,9 +151,23 @@ fun MainScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val aiStore = remember { AIProviderStore(context) }
+    val feedbackLog = remember { EditFeedbackLog(context) }
     val authManager = remember { AuthManager(context) }
 
     var currentUser by remember { mutableStateOf(authManager.loadCurrentUser()) }
+
+    LaunchedEffect(currentUser?.id) {
+        val id = currentUser?.id ?: return@LaunchedEffect
+        if (authManager.preferenceSyncEnabled(id)) {
+            try {
+                authManager.syncEditPreferences(id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the local snapshot available while offline.
+            }
+        }
+    }
 
     LaunchedEffect(oauthCallbackUri) {
         val uri = oauthCallbackUri ?: return@LaunchedEffect
@@ -138,7 +186,9 @@ fun MainScreen(
 
     var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var currentBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var editHistory by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var editHistory by remember { mutableStateOf<List<WorkspaceEditHistory>>(emptyList()) }
+    var editReview by remember { mutableStateOf<WorkspaceEditReview?>(null) }
+    var feedbackSummary by remember { mutableStateOf<String?>(null) }
     var textBlocks by remember { mutableStateOf<List<RecognizedTextBlock>>(emptyList()) }
     var recognizedText by remember { mutableStateOf("") }
     var showOverlays by remember { mutableStateOf(true) }
@@ -147,12 +197,65 @@ fun MainScreen(
     var processingHint by remember { mutableStateOf("正在激光扫描文字...") }
 
     var editingBlock by remember { mutableStateOf<RecognizedTextBlock?>(null) }
+    var initialEditText by remember { mutableStateOf<String?>(null) }
     var showAISettings by remember { mutableStateOf(false) }
     var guideProvider by remember { mutableStateOf<AIProviderKind?>(null) }
     var showUserCenter by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+
+    fun runEdit(source: Bitmap, edit: WorkspaceEdit, styleInstruction: String = "") {
+        val local = edit.mode == ImageEditEngineMode.LOCAL
+        if (isProcessing || currentBitmap !== source || (!local && edit.newText == edit.block.currentText)) return
+        isProcessing = true
+        processingHint = if (local) "正在暗房像素融合..." else "正在调用 AI 无痕精修..."
+        val start = SystemClock.elapsedRealtime()
+        scope.launch {
+            var feedback = EditFeedback(engine = if (local) "本地" else "AI")
+            fun finish(result: Bitmap, ocr: String) {
+                if (currentBitmap === source) {
+                    val entry = feedback.copy(milliseconds = SystemClock.elapsedRealtime() - start, ocr = ocr)
+                    editReview = WorkspaceEditReview(source, result, edit, entry)
+                }
+            }
+            try {
+                val result = if (local) {
+                    ImageTextEditor.replaceTextLocal(source, edit.block, edit.newText, edit.style)
+                } else {
+                    val config = edit.aiConfig
+                    feedback = feedback.copy(provider = config.provider.displayName, model = config.imageEditModel)
+                    val backup = edit.fallbackProvider?.takeIf {
+                        it != config.provider && it.supportsImageEditing
+                    }?.let { provider ->
+                        val key = aiStore.getApiKey(provider)
+                        if (key.isBlank()) null else aiStore.getConfig(provider) to key
+                    }
+                    AIServiceClient.editImage(source, edit.block, edit.newText, config, aiStore.getApiKey(config.provider),
+                        edit.analyzeStyle, backup, styleInstruction,
+                        onModelUsed = { used ->
+                            feedback = feedback.copy(provider = used.provider.displayName, model = used.imageEditModel)
+                        }
+                    ) { processingHint = it }
+                }
+                finish(result, if (local) "not_applicable" else "matched")
+            } catch (review: EditNeedsTextReview) {
+                finish(review.candidate, "unreadable")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (currentBitmap === source) {
+                    val mismatch = error is EditTextMismatch
+                    val entry = feedback.copy(milliseconds = SystemClock.elapsedRealtime() - start,
+                        ocr = if (mismatch) "mismatch" else feedback.ocr)
+                    feedbackLog.record(entry, if (mismatch) EditFeedbackOutcome.WRONG_TEXT else EditFeedbackOutcome.FAILED)
+                    toast("修图失败：${error.message}")
+                }
+            } finally {
+                isProcessing = false
+            }
+        }
+    }
 
     fun processImageUri(uri: Uri) {
         isProcessing = true
@@ -214,6 +317,11 @@ fun MainScreen(
                         }
                     },
                     actions = {
+                        if (activeStudioMode == 0) {
+                            IconButton(onClick = { feedbackSummary = feedbackLog.summary() }) {
+                                Icon(Icons.Default.Assessment, contentDescription = "改字反馈统计")
+                            }
+                        }
                         IconButton(onClick = { showAISettings = true }) {
                             Icon(Icons.Default.AutoAwesome, contentDescription = "AI 配置")
                         }
@@ -438,7 +546,11 @@ fun MainScreen(
                             DarkBarAction(Icons.Default.PhotoLibrary, "换图", true) { galleryLauncher.launch("image/*") }
                             DarkBarAction(Icons.AutoMirrored.Filled.Undo, "撤销", editHistory.isNotEmpty()) {
                                 if (editHistory.isNotEmpty()) {
-                                    currentBitmap = editHistory.last()
+                                    val (image, blocks, feedback) = editHistory.last()
+                                    feedbackLog.record(feedback, EditFeedbackOutcome.UNDONE)
+                                    currentBitmap = image
+                                    textBlocks = blocks
+                                    recognizedText = blocks.joinToString("\n") { it.currentText }
                                     editHistory = editHistory.dropLast(1)
                                 }
                             }
@@ -446,6 +558,7 @@ fun MainScreen(
                             DarkBarAction(Icons.Default.Refresh, "还原", editHistory.isNotEmpty()) {
                                 originalBitmap?.let { orig ->
                                     currentBitmap = orig
+                                    editHistory.forEach { feedbackLog.record(it.feedback, EditFeedbackOutcome.UNDONE) }
                                     editHistory = emptyList()
                                     textBlocks = textBlocks.map { it.copy(currentText = it.originalText) }
                                     recognizedText = textBlocks.joinToString("\n") { it.currentText }
@@ -543,34 +656,51 @@ fun MainScreen(
                 sourceBitmap = bmp,
                 block = block,
                 aiStore = aiStore,
-                onDismiss = { editingBlock = null },
+                onDismiss = { editingBlock = null; initialEditText = null },
                 onOpenAISettings = { showAISettings = true },
                 onOpenGuide = { guideProvider = aiStore.selectedProvider },
-                onApply = { newText, style, editMode ->
+                initialText = initialEditText,
+                preferences = currentUser?.id?.let(authManager::availableEditPreferences),
+                onApply = { newText, style, editMode, analyzeStyle, fallbackProvider, config ->
                     editingBlock = null
-                    isProcessing = true
-                    processingHint = if (editMode == ImageEditEngineMode.LOCAL) "正在暗房像素融合..." else "正在调用 AI 无痕精修..."
-                    scope.launch {
-                        runCatching {
-                            if (editMode == ImageEditEngineMode.LOCAL) {
-                                ImageTextEditor.replaceTextLocal(bmp, block, newText, style)
-                            } else {
-                                AIServiceClient.editImage(bmp, block, newText, aiStore.activeConfig, aiStore.activeApiKey)
-                            }
-                        }.onSuccess { edited ->
-                            editHistory = editHistory + bmp
-                            currentBitmap = edited
-                            textBlocks = textBlocks.map { if (it.id == block.id) it.copy(currentText = newText) else it }
-                            recognizedText = textBlocks.joinToString("\n") { it.currentText }
-                            toast("已替换为「$newText」")
-                        }.onFailure { err ->
-                            toast("修图失败：${err.message}")
-                        }
-                        isProcessing = false
-                    }
+                    initialEditText = null
+                    runEdit(bmp, WorkspaceEdit(block, newText, style, editMode, analyzeStyle, fallbackProvider, config))
                 }
             )
         }
+    }
+
+    editReview?.let { review ->
+        EditReviewDialog(review) { outcome, instruction ->
+            editReview = null
+            feedbackLog.record(review.feedback, outcome)
+            if (currentBitmap === review.source) {
+                if (outcome == EditFeedbackOutcome.CONFIRMED &&
+                    textBlocks.any { it.id == review.request.block.id }) {
+                    editHistory = editHistory + WorkspaceEditHistory(review.source, textBlocks, review.feedback)
+                    currentBitmap = review.candidate
+                    textBlocks = textBlocks.map {
+                        if (it.id == review.request.block.id) it.copy(currentText = review.request.newText) else it
+                    }
+                    recognizedText = textBlocks.joinToString("\n") { it.currentText }
+                    toast("已替换为「${review.request.newText}」")
+                } else if (outcome == EditFeedbackOutcome.MANUAL_ADJUSTMENT) {
+                    initialEditText = review.request.newText
+                    editingBlock = review.request.block
+                } else if (outcome == EditFeedbackOutcome.STYLE_MISMATCH && instruction.isNotBlank()) {
+                    runEdit(review.source, review.request, instruction)
+                }
+            }
+        }
+    }
+
+    feedbackSummary?.let { summary ->
+        AlertDialog(
+            onDismissRequest = { feedbackSummary = null },
+            title = { Text("改字反馈统计") },
+            text = { Text(summary, modifier = Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = { feedbackSummary = null }) { Text("完成") } }
+        )
     }
 
     if (showAISettings) {
@@ -593,6 +723,60 @@ fun MainScreen(
             onDismiss = { showUserCenter = false; if (bottomTab == 2) bottomTab = 0 }
         )
     }
+}
+
+@Composable
+private fun EditReviewDialog(
+    review: WorkspaceEditReview,
+    onComplete: (EditFeedbackOutcome, String) -> Unit
+) {
+    var showOriginal by remember(review.feedback.id) { mutableStateOf(false) }
+    var adjustingStyle by remember(review.feedback.id) { mutableStateOf(false) }
+    var instruction by remember(review.feedback.id) { mutableStateOf("") }
+    val bitmap = remember(review.feedback.id, showOriginal) {
+        cropTargetPreview(if (showOriginal) review.source else review.candidate, review.request.block)
+    }
+    val discard = {
+        onComplete(if (adjustingStyle) EditFeedbackOutcome.STYLE_MISMATCH else EditFeedbackOutcome.DISCARDED, "")
+    }
+    AlertDialog(
+        onDismissRequest = discard,
+        title = { Text("核对改字效果") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Image(bitmap.asImageBitmap(), contentDescription = if (showOriginal) "原图文字" else "改后文字",
+                    modifier = Modifier.fillMaxWidth().height(145.dp), contentScale = ContentScale.Fit)
+                TextButton(onClick = { showOriginal = !showOriginal }) {
+                    Text(if (showOriginal) "查看改后" else "对比原图")
+                }
+                Text("目标文字：${review.request.newText}")
+                if (review.feedback.ocr == "unreadable") {
+                    Text("设备 OCR 读不清目标文字，请核对图片后再应用。")
+                }
+                TextButton(onClick = { onComplete(EditFeedbackOutcome.MANUAL_ADJUSTMENT, "") }) { Text("手动调整") }
+                if (review.request.mode == ImageEditEngineMode.AI) {
+                    if (adjustingStyle) {
+                        OutlinedTextField(value = instruction, onValueChange = { instruction = it },
+                            label = { Text("希望怎样调整字体、描边或光影") })
+                        TextButton(
+                            onClick = { onComplete(EditFeedbackOutcome.STYLE_MISMATCH, instruction.trim()) },
+                            enabled = instruction.isNotBlank()
+                        ) { Text("按样式要求再试") }
+                    } else {
+                        TextButton(onClick = { adjustingStyle = true }) { Text("样式不匹配") }
+                    }
+                } else {
+                    TextButton(onClick = { onComplete(EditFeedbackOutcome.STYLE_MISMATCH, "") }) {
+                        Text("样式不匹配，放弃")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onComplete(EditFeedbackOutcome.CONFIRMED, "") }) { Text("确认应用") }
+        },
+        dismissButton = { TextButton(onClick = discard) { Text("放弃") } }
+    )
 }
 
 @Composable

@@ -23,7 +23,7 @@
 ## 2. 开发环境与重要约束（必读）
 
 1. **本地环境为 Windows（无 Xcode）**：
-   - 本地无法直接运行 `xcodebuild`，所有编译校验与 `.ipa` 打包均由 **GitHub Actions（`macos-latest`）** 自动完成。
+   - 本地无法直接运行 `xcodebuild`，所有编译校验与 `.ipa` 打包均由 **GitHub Actions（`macos-15-intel`）** 自动完成。
    - **每次修改代码并推送后，请检查 GitHub Actions 编译结果**：`https://github.com/wangbxd/SnapOCR/actions`
 2. **Git 推送方式**：
    - 本机已配置 SSH 免密推送（`origin` = `git@github.com:wangbxd/SnapOCR.git`），**不要把远程地址改成 HTTPS**。
@@ -33,7 +33,7 @@
 4. **已踩过的编译坑点（避免重犯）**：
    - 使用 `ObservableObject` / `@Published` 的文件必须显式 `import Combine`（不能只 `import Foundation`）。
    - SwiftUI `.foregroundStyle` 三元表达式混用 `.secondary` 和颜色时，必须显式写 `Color.secondary : Color.orange`，避免与 `HierarchicalShapeStyle` 类型冲突。
-   - GitHub Actions 必须使用 `runs-on: macos-latest` 或 `macos-15-intel`（`macos-14` 已下线；若 `macos-latest` arm64 排队超时可切 `macos-15-intel`，当前 `ios-build.yml` 已采用 `macos-15-intel`）；YAML 中 `run: |` 多行内容必须严格保持缩进。
+   - GitHub Actions 使用 `runs-on: macos-latest` 或 `macos-15-intel`。当前 `ios-build.yml` 使用 `macos-15-intel`。YAML 中 `run: |` 多行内容必须保持缩进。
    - API Key 严禁硬编码到代码或提交到 Git，必须通过 `KeychainStore` 在真机运行期读写。
 5. **分支开发强制规范（必遵守）**：
    - **禁止直接在 `main` 分支开发功能代码**。
@@ -58,7 +58,9 @@ d:\app\
 │   ├── V0.3.1-plan.md                     # V0.3.1 登录/注册拆分与趣味 3D AppIcon 方案
 │   ├── V0.4.0-plan.md                     # V0.4.0 暗房画布、Before/After 对比滑块、黑金 VIP 卡与作品画廊
 │   ├── V0.4.1-plan.md                     # V0.4.1 Google 一键登录（Supabase OAuth）与免短信精简方案
-│   ├── V0.5.0-plan.md                     # V0.5.0 高保真原位改字方案（视觉模仿 Agent + 本地样式自动提取，待开发）
+│   ├── V0.5.0-plan.md                     # V0.5.0 高保真原位改字（双端局部重绘与离线样式匹配）
+│   ├── V0.5.1-plan.md                     # V0.5.1 样本贡献、批量评测、全局策略与个人偏好
+│   ├── releases/v0.5.0.md                 # V0.5.0 双端共用 Release 说明
 │   └── supabase-aliyun-setup.md           # Supabase 保活、备份与阿里云短信完整对接手册
 ├── .env.local                             # 仅本机存放（已 gitignore，含 DB 密码/SMTP 授权码/阿里云 Key/Google OAuth Secret，严禁提交 Git）
 ├── .github/workflows/
@@ -107,7 +109,7 @@ d:\app\
 - **双引擎修图扩展**：所有图片文字替换实现均遵循 `ImageTextEditorProtocol`，在 `ContentView.applyTextReplacement` 中按 `ImageEditEngineMode` 路由。
 - **多模型能力路由**：
   - 文本能力（纠错/翻译/总结/排版）：DeepSeek、豆包、ChatGPT、自定义接口全部走 `AIServiceClient.runTextAction`（`/chat/completions`）。
-  - 图像编辑能力：DeepSeek 为纯文本模型（`supportsImageEditing = false`）；豆包走火山引擎 `/images/generations`（SeedEdit）；ChatGPT/自定义走 `/images/edits`（`multipart/form-data` + 透明孔洞 Mask）。
+  - 图像编辑能力：DeepSeek 仅支持文本。豆包 Seedream 走火山引擎 `/images/generations`，通义万相走 DashScope 异步任务与黑白蒙版，ChatGPT／自定义走 `/images/edits`（multipart 与透明孔洞蒙版）。
 
 ---
 
@@ -118,7 +120,7 @@ d:\app\
 2. **发版前必做：同步升级双端版本号与 Release 更新日志**：
    - **iOS**：更新 `SnapOCR.xcodeproj/project.pbxproj` 中全部 `MARKETING_VERSION` 与 `CURRENT_PROJECT_VERSION`（当前 `v0.4.1` 为 `1.3.1` / `10`，下一版 `V0.5.0` 升至 `1.4.0` / `11`）。
    - **Android**：更新 `android/app/build.gradle.kts` 中的 `versionName` 与 `versionCode`（与 iOS 保持一致）。
-   - **Release 说明**：更新 `.github/workflows/ios-build.yml` 中的 `release-notes.md` 更新日志，并在 `AGENTS.md` 与 `README.md` 同步记录。
+   - **Release 说明**：在 `docs/releases/<标签>.md` 中更新双端共用发布说明，并在 `AGENTS.md` 与 `README.md` 同步记录。
 3. **CI 校验 → 合并 `main` → 打 Tag 自动发布 GitHub Releases**：
    - 推送独立分支（`git push -u origin V0.5.0`）后，等待 GitHub Actions 中 **iOS Build & Release IPA** 与 **Android Build & Release APK** 两个工作流全部绿勾通过。
    - 确认全绿后合并回 `main`、打 `v*` 标签并推送，GitHub Actions 会自动编译并将 **`SnapOCR.ipa`** 与 **`SnapOCR-Android.apk`** 双端安装包同时挂载到 **GitHub Releases**：
@@ -177,16 +179,13 @@ d:\app\
     - **Supabase 配置**：`Auth → URL Configuration → Redirect URLs` 已添加 `snapocr://auth/callback`；`Auth → Providers → Google` 已开启并填入 Client ID / Client Secret（凭据已存档于本机 gitignored 的 `.env.local`）。
     - **测试用户**：`wangboxin288@gmail.com` 已加入 Google 测试用户白名单（`1/100`），可直接在 iOS / Android 真机一键登录。
   - **已发布 `v0.4.1`（详见 `docs/V0.4.1-plan.md`）**：独立分支 `V0.4.1` 双端 CI 绿勾后合并 `main` 发版——双端新增 Google 一键登录（Supabase OAuth + `snapocr://auth/callback` 零依赖原生实现，兼容免费 Sideloadly 装机），隐藏未开通的国内手机号接码入口，保留邮箱 6 位验证码注册与密码登录。
+  - **`v0.5.0`（`1.4.0` / `11`）**：双端实现局部重绘、OCR 回读与重试、人工预览核对、离线样式匹配、设备反馈统计及账号偏好同步。按本次发布安排先发布 Android，iOS 安装包待构建通过后补至同一发布页。
 
 ---
 
 ## 7. 待处理事项与下一阶段交接（Pending / Next）
 
-1. **【下一开发主线】`V0.5.0` 高保真原位改字（详见 `docs/V0.5.0-plan.md`）**：
-   - 独立开发分支 **`V0.5.0`** 已建立并已同步合并 `main`（含 `v0.4.1` 全部代码），新 AI 可直接在 `V0.5.0` 分支开始编码：
-     - **阶段一（核心）**：将「AI 无痕精修」升级为视觉模仿 Agent 流水线（局部上下文裁剪保留相邻原字作范本 → Vision/ML Kit 差异羽化 Mask → 视觉风格诊断 + 接入阿里通义万相 `wanx2.1-imageedit` / 豆包 SeedEdit 3.0 / OpenAI `gpt-image-1` 局部重绘 → 羽化回贴原图保证其余 99% 区域零失真）。
-     - **阶段二（离线增强）**：给 `LocalImageTextEditor` 新增描边色自动吸取、字重自动估算、斜体剪切角检测。
-     - **阶段三（后期商业化）**：云端智能路由 Agent + 按字子集化字体下发 + VIP 次数包变现。
+1. **【V0.5.1 计划】共享 Agent 改进与跨设备个人偏好**：受邀用户贡献样本，后台批量评测与发布策略，双端拉取全局策略，同一账号换设备自动恢复已授权的偏好。详见 [V0.5.1 计划](docs/V0.5.1-plan.md)。按字子集化字体下发与 VIP 次数包留作后续迭代。
 2. **【待处理】iPhone 原生「通过 Apple 登录（Sign in with Apple / 刷 Face ID 直登）」**：
    - **现状与卡点**：`Sign in with Apple` 强制要求付费 **\$99/年 Apple Developer 正式开发者账号**签名权限（`com.apple.developer.applesignin`），当前 Windows + Sideloadly 免费个人 Apple ID 无法签入（强加会在真机报 `Error 1000`）。
    - **后续动作**：待购买正式 Apple Developer 账号并准备上架 App Store 时，在 Xcode 开启 `Sign in with Apple` Capability，并在 Supabase `Auth → Providers → Apple` 填入配置即可对接。

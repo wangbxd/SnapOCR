@@ -56,6 +56,7 @@ final class AuthManager: ObservableObject {
 
     private let profileKeychainAccount = "snapocr_user_profile_v1"
     private let tokenKeychainAccount = "snapocr_user_access_token_v1"
+    private let refreshKeychainAccount = "snapocr_user_refresh_token_v1"
     private let supabaseKeychainAccount = "snapocr_supabase_anon_key_v1"
     private let backendModeDefaultsKey = "snapocr.auth.backendMode"
     private let supabaseURLDefaultsKey = "snapocr.auth.supabaseURL"
@@ -72,6 +73,7 @@ final class AuthManager: ObservableObject {
         }
     }
     @Published var lastDemoCodeHint: String?
+    @Published private(set) var preferenceSyncBusy = false
 
     private init() {
         let savedMode = UserDefaults.standard.string(forKey: backendModeDefaultsKey)
@@ -173,7 +175,7 @@ final class AuthManager: ObservableObject {
 
         let decoded = try JSONDecoder().decode(SupabaseAuthResponse.self, from: data)
         let uid = decoded.user?.id ?? UUID().uuidString
-        let savedNick = decoded.user?.user_metadata?["nickname"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedNick = decoded.user?.user_metadata?.nickname?.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallbackNick = (method == .phone)
             ? "手机用户 \(identifier.suffix(4))"
             : String(identifier.split(separator: "@").first ?? "用户")
@@ -187,7 +189,7 @@ final class AuthManager: ObservableObject {
             createdAt: Date(),
             isCloudVerified: true
         )
-        saveProfile(profile, token: decoded.access_token ?? "")
+        saveProfile(profile, token: decoded.access_token ?? "", refreshToken: decoded.refresh_token)
         await MainActor.run {
             lastDemoCodeHint = nil
         }
@@ -286,7 +288,7 @@ final class AuthManager: ObservableObject {
         }
 
         let finalNick = (nickname?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-            ?? decoded.user?.user_metadata?["nickname"]
+            ?? decoded.user?.user_metadata?.nickname
             ?? (method == .phone ? "手机用户 \(identifier.suffix(4))" : String(identifier.split(separator: "@").first ?? "用户"))
 
         // Step B: Bind password & nickname to the verified Supabase user account
@@ -319,7 +321,7 @@ final class AuthManager: ObservableObject {
             createdAt: Date(),
             isCloudVerified: true
         )
-        saveProfile(profile, token: accessToken)
+        saveProfile(profile, token: accessToken, refreshToken: decoded.refresh_token)
         await MainActor.run {
             lastDemoCodeHint = nil
         }
@@ -427,7 +429,7 @@ final class AuthManager: ObservableObject {
             createdAt: Date(),
             isCloudVerified: true
         )
-        saveProfile(profile, token: accessToken)
+        saveProfile(profile, token: accessToken, refreshToken: params["refresh_token"])
         await MainActor.run {
             lastDemoCodeHint = nil
         }
@@ -480,6 +482,7 @@ final class AuthManager: ObservableObject {
     func signOut() {
         KeychainStore.delete(account: profileKeychainAccount)
         KeychainStore.delete(account: tokenKeychainAccount)
+        KeychainStore.delete(account: refreshKeychainAccount)
         DispatchQueue.main.async {
             self.currentUser = nil
             self.lastDemoCodeHint = nil
@@ -489,6 +492,7 @@ final class AuthManager: ObservableObject {
     func deleteAccount() {
         KeychainStore.delete(account: profileKeychainAccount)
         KeychainStore.delete(account: tokenKeychainAccount)
+        KeychainStore.delete(account: refreshKeychainAccount)
         DispatchQueue.main.async {
             self.currentUser = nil
             self.lastDemoCodeHint = nil
@@ -497,12 +501,14 @@ final class AuthManager: ObservableObject {
 
     private struct SupabaseAuthResponse: Decodable {
         struct UserObj: Decodable {
+            struct Metadata: Decodable { let nickname: String? }
             let id: String
             let email: String?
             let phone: String?
-            let user_metadata: [String: String]?
+            let user_metadata: Metadata?
         }
         let access_token: String?
+        let refresh_token: String?
         let user: UserObj?
     }
 
@@ -526,16 +532,141 @@ final class AuthManager: ObservableObject {
         return "服务暂时不可用，请检查网络或稍后重试。"
     }
 
-    private func saveProfile(_ profile: UserProfile, token: String?) {
+    private func saveProfile(_ profile: UserProfile, token: String?, refreshToken: String? = nil) {
         if let data = try? JSONEncoder().encode(profile),
            let json = String(data: data, encoding: .utf8) {
             KeychainStore.save(json, account: profileKeychainAccount)
         }
         if let token = token, !token.isEmpty {
             KeychainStore.save(token, account: tokenKeychainAccount)
+            if let refreshToken, !refreshToken.isEmpty {
+                KeychainStore.save(refreshToken, account: refreshKeychainAccount)
+            } else {
+                KeychainStore.delete(account: refreshKeychainAccount)
+            }
         }
         DispatchQueue.main.async {
             self.currentUser = profile
         }
+    }
+}
+
+@MainActor
+extension AuthManager {
+    private func preferenceKey(for userID: String) -> String {
+        "snapocr.preferenceSync.\(supabaseURL).\(userID)"
+    }
+
+    var preferenceSyncEnabled: Bool {
+        guard let user = currentUser, user.isCloudVerified, backendMode == .supabaseCloud else { return false }
+        return UserDefaults.standard.bool(forKey: preferenceKey(for: user.id))
+    }
+
+    var availableEditPreferences: PersonalEditPreferences? {
+        guard preferenceSyncEnabled, let id = currentUser?.id,
+              let data = UserDefaults.standard.data(forKey: preferenceKey(for: id) + ".snapshot"),
+              let prefs = try? JSONDecoder().decode(PersonalEditPreferences.self, from: data), prefs.isValid else { return nil }
+        return prefs
+    }
+
+    func shouldOfferPreferenceSync() -> Bool {
+        guard let user = currentUser, user.isCloudVerified, backendMode == .supabaseCloud, !preferenceSyncEnabled else { return false }
+        let promptKey = preferenceKey(for: user.id) + ".offered"
+        guard !UserDefaults.standard.bool(forKey: promptKey) else { return false }
+        UserDefaults.standard.set(true, forKey: promptKey)
+        return true
+    }
+
+    func stopPreferenceSync() {
+        guard !preferenceSyncBusy, let id = currentUser?.id else { return }
+        objectWillChange.send()
+        let owner = preferenceKey(for: id)
+        UserDefaults.standard.removeObject(forKey: owner)
+        UserDefaults.standard.removeObject(forKey: owner + ".snapshot")
+    }
+
+    func syncEditPreferences(enable: Bool = false, save: PersonalEditPreferences? = nil) async throws {
+        guard !preferenceSyncBusy,
+              let user = currentUser, user.isCloudVerified, backendMode == .supabaseCloud,
+              enable || preferenceSyncEnabled else { return }
+        guard let token = KeychainStore.read(account: tokenKeychainAccount), Self.subject(of: token) == user.id else {
+            throw AuthError.serverError("请重新登录后同步偏好。")
+        }
+        guard save?.isValid != false else { throw AuthError.serverError("请填写有效的图像模型 ID。") }
+        let root = supabaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard URL(string: root)?.scheme == "https" else { throw AuthError.missingSupabaseConfig }
+        let owner = preferenceKey(for: user.id)
+        let key = supabaseAnonKey
+        preferenceSyncBusy = true
+        defer { preferenceSyncBusy = false }
+
+        func request(_ path: String, token: String? = nil, body: [String: Any]? = nil) async throws -> (Data, Int) {
+            guard let url = URL(string: root + path) else { throw AuthError.missingSupabaseConfig }
+            var request = URLRequest(url: url, timeoutInterval: 20)
+            request.setValue(key, forHTTPHeaderField: "apikey")
+            if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+            if let body {
+                request.httpMethod = token == nil ? "POST" : "PUT"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        }
+
+        let body: [String: Any]?
+        if let save {
+            let raw = String(decoding: try JSONEncoder().encode(save), as: UTF8.self)
+            body = ["data": [PersonalEditPreferences.metadataKey: raw]]
+        } else {
+            body = nil
+        }
+        var (data, status) = try await request("/auth/v1/user", token: token, body: body)
+        var sessionToken = token
+        if status == 401 || status == 403 {
+            guard currentUser?.id == user.id, preferenceKey(for: user.id) == owner,
+                  KeychainStore.read(account: tokenKeychainAccount) == token else { return }
+            guard let refresh = KeychainStore.read(account: refreshKeychainAccount) else {
+                throw AuthError.serverError("登录凭证已过期，请重新登录后同步偏好。")
+            }
+            let (session, code) = try await request("/auth/v1/token?grant_type=refresh_token", body: ["refresh_token": refresh])
+            guard (200..<300).contains(code),
+                  let result = try? JSONDecoder().decode(SupabaseAuthResponse.self, from: session),
+                  result.user?.id == user.id, let access = result.access_token, let next = result.refresh_token else {
+                throw AuthError.serverError("无法续期登录，请重新登录后同步偏好。")
+            }
+            guard currentUser?.id == user.id, preferenceKey(for: user.id) == owner,
+                  KeychainStore.read(account: tokenKeychainAccount) == token else { return }
+            KeychainStore.save(access, account: tokenKeychainAccount)
+            KeychainStore.save(next, account: refreshKeychainAccount)
+            sessionToken = access
+            (data, status) = try await request("/auth/v1/user", token: access, body: body)
+        }
+        guard (200..<300).contains(status),
+              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["id"] as? String == user.id else {
+            throw AuthError.serverError("偏好同步失败，请检查登录状态后重试。")
+        }
+        guard currentUser?.id == user.id, preferenceKey(for: user.id) == owner,
+              KeychainStore.read(account: tokenKeychainAccount) == sessionToken else { return }
+        let metadata = object["user_metadata"] as? [String: Any]
+        let raw = metadata?[PersonalEditPreferences.metadataKey] as? String
+        if let raw, raw.utf8.count < 1024,
+           let prefs = try? JSONDecoder().decode(PersonalEditPreferences.self, from: Data(raw.utf8)), prefs.isValid {
+            UserDefaults.standard.set(Data(raw.utf8), forKey: owner + ".snapshot")
+        } else {
+            UserDefaults.standard.removeObject(forKey: owner + ".snapshot")
+        }
+        if enable { UserDefaults.standard.set(true, forKey: owner) }
+    }
+
+    private static func subject(of token: String) -> String? {
+        let parts = token.split(separator: ".")
+        guard parts.count == 3 else { return nil }
+        var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        guard let data = Data(base64Encoded: payload),
+              let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return claims["sub"] as? String
     }
 }

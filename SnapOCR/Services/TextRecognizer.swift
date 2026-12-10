@@ -25,13 +25,13 @@ struct OCRResult {
 }
 
 struct TextRecognizer {
-    static func recognize(from image: UIImage) async throws -> OCRResult {
+    static func recognize(from image: UIImage, forVerification: Bool = false) async throws -> OCRResult {
         let normalized = image.normalizedUpImage()
         guard let cgImage = normalized.cgImage else {
             throw TextRecognitionError.invalidImage
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
+        let result: OCRResult = try await withCheckedThrowingContinuation { continuation in
             let request = VNRecognizeTextRequest { request, error in
                 if let error = error {
                     continuation.resume(throwing: error)
@@ -62,18 +62,18 @@ struct TextRecognizer {
                     var charBoxes: [CGRect] = []
                     let str = candidate.string
                     var idx = str.startIndex
-                    while idx < str.endIndex {
+                    while !forVerification && idx < str.endIndex {
                         let nextIdx = str.index(after: idx)
                         if let boxObs = try? candidate.boundingBox(for: idx..<nextIdx) {
                             charBoxes.append(boxObs.boundingBox)
                         } else {
-                            charBoxes.append(observation.boundingBox)
+                            charBoxes.append(.zero)
                         }
                         idx = nextIdx
                     }
 
-                    // Keep charBoxes aligned with trimmed string if no leading/trailing whitespace
-                    let finalCharBoxes = (str == trimmed) ? charBoxes : []
+                    let leading = str.prefix(while: \.isWhitespace).count
+                    let finalCharBoxes = Array(charBoxes.dropFirst(leading).prefix(trimmed.count))
 
                     return RecognizedTextBlock(
                         originalText: trimmed,
@@ -92,7 +92,7 @@ struct TextRecognizer {
 
             request.recognitionLevel = .accurate
             request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
-            request.usesLanguageCorrection = true
+            request.usesLanguageCorrection = !forVerification
 
             DispatchQueue.global(qos: .userInitiated).async {
                 let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
@@ -101,6 +101,57 @@ struct TextRecognizer {
                 } catch {
                     continuation.resume(throwing: error)
                 }
+            }
+        }
+        // Accurate recognition may return the same word box for every glyph.
+        // Keep its transcription and use fast recognition for geometry when the strings agree.
+        guard !forVerification, result.blocks.contains(where: { block in
+            block.charBoxes.contains(where: \.isEmpty) ||
+                zip(block.charBoxes, block.charBoxes.dropFirst()).contains { $0.0 == $0.1 }
+        }) else { return result }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let fast = VNRecognizeTextRequest()
+                fast.recognitionLevel = .fast
+                fast.usesLanguageCorrection = false
+                let languages = (try? fast.supportedRecognitionLanguages()) ?? []
+                let preferred = ["zh-Hans", "zh-Hant", "en-US"].filter { languages.contains($0) }
+                if !preferred.isEmpty { fast.recognitionLanguages = preferred }
+                let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+                guard (try? handler.perform([fast])) != nil, let observations = fast.results else {
+                    continuation.resume(returning: result)
+                    return
+                }
+                let enriched = result.blocks.map { block -> RecognizedTextBlock in
+                    let matches = observations.compactMap { observation -> (VNRecognizedText, CGFloat)? in
+                        let box = observation.boundingBox
+                        let overlap = box.intersection(block.boundingBox)
+                        guard !overlap.isEmpty,
+                              overlap.width * overlap.height >= 0.65 * max(box.width * box.height,
+                                                                           block.boundingBox.width * block.boundingBox.height),
+                              let candidate = observation.topCandidates(1).first,
+                              candidate.string.trimmingCharacters(in: .whitespacesAndNewlines) == block.originalText else {
+                            return nil
+                        }
+                        return (candidate, overlap.width * overlap.height)
+                    }
+                    guard let candidate = matches.max(by: { $0.1 < $1.1 })?.0 else { return block }
+                    let string = candidate.string
+                    let start = string.index(string.startIndex, offsetBy: string.prefix(while: \.isWhitespace).count)
+                    var index = start
+                    var boxes = [CGRect]()
+                    for (offset, character) in block.originalText.enumerated() {
+                        let next = string.index(after: index)
+                        let fallback = block.charBoxes.indices.contains(offset) ? block.charBoxes[offset] : .zero
+                        boxes.append(character.isWhitespace ? .zero :
+                            ((try? candidate.boundingBox(for: index..<next))?.boundingBox ?? fallback))
+                        index = next
+                    }
+                    return RecognizedTextBlock(id: block.id, originalText: block.originalText,
+                                               boundingBox: block.boundingBox, rotationAngle: block.rotationAngle,
+                                               charBoxes: boxes)
+                }
+                continuation.resume(returning: OCRResult(normalizedImage: normalized, blocks: enriched))
             }
         }
     }

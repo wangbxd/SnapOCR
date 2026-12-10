@@ -11,12 +11,14 @@ struct APIKeyGuideView: View {
     @State private var stepProgress: Double = 0.0
     @State private var pulseHighlight: Bool = false
     @State private var playerTask: Task<Void, Never>?
+    private let isWanx: Bool
 
     init(initialProvider: AIProviderKind = .doubao) {
+        isWanx = initialProvider == .wanx
         switch initialProvider {
         case .deepSeek:
             _selectedTab = State(initialValue: .deepSeek)
-        case .doubao:
+        case .doubao, .wanx:
             _selectedTab = State(initialValue: .doubao)
         case .openAI, .custom:
             _selectedTab = State(initialValue: .openAI)
@@ -24,6 +26,23 @@ struct APIKeyGuideView: View {
     }
 
     var body: some View {
+        if isWanx {
+            NavigationStack {
+                Form {
+                    Text("在阿里云百炼北京地域创建 API Key，然后在 AI 设置中选择通义万相并粘贴密钥。")
+                    Link("打开百炼 API Key 文档", destination: URL(string: "https://help.aliyun.com/zh/model-studio/get-api-key")!)
+                }
+                .navigationTitle("阿里云百炼 API Key")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                }
+            }
+        } else {
+            existingGuide
+        }
+    }
+
+    private var existingGuide: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -540,9 +559,9 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
                     visualIcon: "person.badge.key.fill"
                 ),
                 GuideStep(
-                    title: "开通 Doubao 与 SeedEdit 模型",
-                    detail: "在左侧「开通管理」勾选开通 Doubao 对话模型和 SeedEdit 图像编辑模型。",
-                    uiPathHint: "左侧菜单 → 开通管理 → 开通 Doubao + SeedEdit",
+                    title: "开通 Doubao 与 Seedream 模型",
+                    detail: "在「开通管理」启用豆包对话和 Seedream 图像编辑模型。",
+                    uiPathHint: "左侧菜单 → 开通管理 → 选择模型",
                     visualIcon: "checkmark.shield.fill"
                 ),
                 GuideStep(
@@ -618,7 +637,7 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
     var importantNote: String {
         switch self {
         case .doubao:
-            return "API Key 仅保存在本机 iOS Keychain 加密区。若调用 AI 修图报错，请确认已在火山方舟控制台「开通管理」里启用了 SeedEdit 模型。"
+            return "API Key 保存在 iOS Keychain。请在火山方舟的「开通管理」确认已启用配置的图像模型。"
         case .deepSeek:
             return "DeepSeek 目前为纯文本模型，适合纠错/翻译/总结；若要使用「AI 无痕改字」，请同时配置豆包或 ChatGPT。"
         case .openAI:

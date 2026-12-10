@@ -7,6 +7,9 @@ enum ImageTextEditError: LocalizedError {
     case aiNotConfigured(String)
     case aiUnsupportedProvider(String)
     case renderingFailed
+    case misalignedResult
+    case textVerificationFailed(String)
+    case needsTextReview(UIImage)
 
     var errorDescription: String? {
         switch self {
@@ -15,9 +18,16 @@ enum ImageTextEditError: LocalizedError {
         case .aiNotConfigured(let providerName):
             return "请先点击「配置 / 切换 AI 服务商」填写 \(providerName) 的 API Key。"
         case .aiUnsupportedProvider(let providerName):
-            return "\(providerName) 暂不支持直接图像修图，请点击「配置 / 切换 AI 服务商」切换至豆包（火山引擎）或 ChatGPT，或使用「本地极速修图」。"
+            return "\(providerName) 暂不支持直接图像修图，请切换到支持图像编辑的服务商，或使用「本地极速修图」。"
         case .renderingFailed:
             return "图片合成失败，请重试。"
+        case .misalignedResult:
+            return "模型返回的画布比例已改变，无法对齐原图。"
+        case .textVerificationFailed(let recognized):
+            return recognized.isEmpty ? "重绘后仍无法识别目标文字，未应用此次修改。" :
+                "重绘后识别为「\(recognized.prefix(80))」，与输入不符，未应用此次修改。"
+        case .needsTextReview:
+            return "设备 OCR 读不清目标文字，请放大核对后决定是否应用。"
         }
     }
 }
@@ -145,7 +155,24 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
             rect: rawRect,
             background: avgBg
         )
-        let finalTextColor = style.customColor ?? detectedTextColor.uiColor
+        var style = style
+        var foreground = detectedTextColor
+        if style.autoMatchStyle {
+            let glyphs = target.charBoxes.map { RecognizedTextBlock.convertVisionRect($0, in: pixelSize) }
+                .filter { !$0.isEmpty && $0.intersects(rawRect) }
+            let estimate = estimateStyle(pixels: pixelData, width: pixelWidth, height: pixelHeight,
+                                         glyphs: glyphs.isEmpty ? [rawRect] : glyphs,
+                                         background: avgBg, foreground: foreground, rotation: target.rotationAngle)
+            style.fontWeight = estimate.weight ?? style.fontWeight
+            style.italicSkew = estimate.skew
+            if let ring = estimate.stroke {
+                foreground = ring.fill
+                style.strokeEnabled = true
+                style.strokeColor = ring.color.uiColor
+                style.strokeWidth = ring.width
+            }
+        }
+        let finalTextColor = style.customColor ?? foreground.uiColor
 
         // 3. Per-pixel bilinear background synthesis + real grain matching + cosine feathered edges
         let featherX = max(4.0, min(CGFloat(patchW) * 0.18, rawRect.height * 0.25))
@@ -415,10 +442,10 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
             return (fullRect, newText)
         }
 
-        var unionBox = target.charBoxes[prefixLen]
-        for idx in (prefixLen + 1)..<oldChangedEnd {
-            unionBox = unionBox.union(target.charBoxes[idx])
-        }
+        let edited = target.charBoxes[prefixLen..<oldChangedEnd]
+        let retained = target.charBoxes.prefix(prefixLen) + target.charBoxes.suffix(suffixLen)
+        guard edited.allSatisfy({ box in !box.isEmpty && !retained.contains(box) }) else { return (fullRect, newText) }
+        let unionBox = edited.reduce(CGRect.null) { $0.union($1) }
 
         let subRect = RecognizedTextBlock.convertVisionRect(unionBox, in: pixelSize)
         guard subRect.width > 2, subRect.height > 2 else {
@@ -661,6 +688,91 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
         return RGBColor(r: sumR / divisor, g: sumG / divisor, b: sumB / divisor)
     }
 
+    private func estimateStyle(
+        pixels: [UInt8], width: Int, height: Int, glyphs: [CGRect], background: RGBColor,
+        foreground: RGBColor, rotation: CGFloat
+    ) -> (weight: ReplacementFontWeight?, skew: CGFloat, stroke: (fill: RGBColor, color: RGBColor, width: CGFloat)?) {
+        let directions = [(1, 0), (0, 1), (-1, 0), (0, -1)]
+        var rings = [Int: (color: RGBColor, fill: RGBColor, count: Int, width: Int, directions: Set<Int>)]()
+        var inkCount = 0, sampleCount = 0
+        var slants = [CGFloat]()
+        func color(_ x: Int, _ y: Int) -> RGBColor {
+            let i = (min(height - 1, max(0, y)) * width + min(width - 1, max(0, x))) * 4
+            return RGBColor(r: CGFloat(pixels[i]), g: CGFloat(pixels[i + 1]), b: CGFloat(pixels[i + 2]))
+        }
+        for glyph in glyphs.prefix(24) {
+            let rect = glyph.integral.intersection(CGRect(x: 0, y: 0, width: width, height: height))
+            guard rect.width >= 4, rect.height >= 6 else { continue }
+            let step = max(1, Int(max(rect.width, rect.height)) / 70)
+            var topX: CGFloat = 0, topY: CGFloat = 0, bottomX: CGFloat = 0, bottomY: CGFloat = 0
+            var topCount: CGFloat = 0, bottomCount: CGFloat = 0
+            for y in stride(from: Int(rect.minY), to: Int(rect.maxY), by: step) {
+                for x in stride(from: Int(rect.minX), to: Int(rect.maxX), by: step) {
+                    sampleCount += 1
+                    let fill = color(x, y)
+                    guard fill.distanceSquared(to: background) > 1500 else { continue }
+                    if fill.distanceSquared(to: foreground) < 2304 {
+                        inkCount += 1
+                        if CGFloat(y) < rect.minY + rect.height * 0.32 {
+                            topX += CGFloat(x)
+                            topY += CGFloat(y)
+                            topCount += 1
+                        }
+                        if CGFloat(y) > rect.maxY - rect.height * 0.32 {
+                            bottomX += CGFloat(x)
+                            bottomY += CGFloat(y)
+                            bottomCount += 1
+                        }
+                    }
+                    for (direction, vector) in directions.enumerated() {
+                        let (dx, dy) = vector
+                        guard color(x - dx, y - dy).distanceSquared(to: fill) < 1600 else { continue }
+                        let edge = color(x + dx, y + dy)
+                        guard edge.distanceSquared(to: fill) > 2304,
+                              edge.distanceSquared(to: background) > 2304 else { continue }
+                        // Reject simple antialiasing between the fill and the background.
+                        let nearBlend = [CGFloat(0.25), 0.5, 0.75].contains { t in
+                            let mix = RGBColor(r: fill.r * t + background.r * (1 - t),
+                                               g: fill.g * t + background.g * (1 - t),
+                                               b: fill.b * t + background.b * (1 - t))
+                            return edge.distanceSquared(to: mix) < 1600
+                        }
+                        guard !nearBlend else { continue }
+                        var run = 1
+                        while run < 5 && edge.distanceSquared(to: color(x + dx * (run + 1), y + dy * (run + 1))) < 1600 {
+                            run += 1
+                        }
+                        guard run >= 2, color(x + dx * (run + 1), y + dy * (run + 1)).distanceSquared(to: background) < 2500 else { continue }
+                        let key = Int(edge.r) / 32 * 64 + Int(edge.g) / 32 * 8 + Int(edge.b) / 32
+                        var group = rings[key] ?? (edge, fill, 0, 0, [])
+                        group.count += 1
+                        group.width += run
+                        group.directions.insert(direction)
+                        rings[key] = group
+                    }
+                }
+            }
+            if topCount >= 4, bottomCount >= 4, rect.width < rect.height * 1.8 {
+                let vertical = bottomY / bottomCount - topY / topCount
+                if vertical > 0 {
+                    slants.append((topX / topCount - bottomX / bottomCount) / vertical - tan(rotation))
+                }
+            }
+        }
+        let density = CGFloat(inkCount) / CGFloat(max(1, sampleCount))
+        let weight: ReplacementFontWeight? = inkCount < 12 ? nil :
+            (density > 0.58 ? .black : density > 0.43 ? .heavy : density > 0.27 ? .semibold : .regular)
+        slants.sort()
+        let median = slants.isEmpty ? 0 : slants[slants.count / 2]
+        let consistent = slants.count >= 2 && slants.filter { abs($0 - median) < 0.09 }.count * 3 >= slants.count * 2
+        let skew = consistent && abs(median) >= 0.10 && abs(median) <= 0.42 ? min(0.35, max(-0.35, median)) : 0
+        let ring = rings.values.filter { $0.count >= max(8, inkCount / 30) && $0.directions.count >= 3 }
+            .max { $0.count < $1.count }
+        let height = glyphs.first?.height ?? 24
+        let stroke = ring.map { (fill: $0.fill, color: $0.color, width: min(5, max(0.5, CGFloat($0.width) / CGFloat($0.count) * 65 / max(8, height)))) }
+        return (weight, skew, stroke)
+    }
+
     private func contrastFallbackColor(for background: RGBColor) -> RGBColor {
         return background.luminance > 128 ? RGBColor(r: 22, g: 22, b: 22) : RGBColor(r: 242, g: 242, b: 242)
     }
@@ -670,6 +782,12 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
 
 struct AIImageTextEditor: ImageTextEditorProtocol {
     let store: AIProviderStore
+    var analyzeStyle = false
+    var fallbackProvider: AIProviderKind? = nil
+    var configOverride: AIProviderConfig? = nil
+    var styleInstruction = ""
+    var onModelUsed: @MainActor (AIProviderConfig) -> Void = { _ in }
+    var onProgress: @MainActor (String) -> Void = { _ in }
 
     func replaceText(
         in image: UIImage,
@@ -677,7 +795,7 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
         newText: String,
         style: TextReplacementStyle
     ) async throws -> UIImage {
-        let config = store.activeConfig
+        let config = configOverride ?? store.activeConfig
         guard config.provider.supportsImageEditing else {
             throw ImageTextEditError.aiUnsupportedProvider(config.provider.displayName)
         }
@@ -688,40 +806,308 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
         }
 
         let upright = image.normalizedUpImage()
-        let maskImage = Self.generateTransparentHoleMask(for: target, in: upright)
+        guard target.currentText != newText else { return upright }
+        await onProgress("裁剪文字与相邻字形…")
+        let edit = try AITextEditRegion(image: upright, target: target, newText: newText)
+        let reference = edit.reference(from: upright)
+        var prompt = edit.prompt
+        if analyzeStyle {
+            await onProgress("分析字体、描边与光影…")
+            do {
+                let diagnosis = try await AIServiceClient.analyzeImageStyle(
+                    image: reference, config: config, apiKey: apiKey
+                )
+                prompt += "\n参考风格：\(diagnosis.prefix(280))"
+            } catch {
+                try Task.checkCancellation()
+                await onProgress("风格分析不可用，使用图中原字作为参考…")
+            }
+        }
+        if !styleInstruction.isEmpty {
+            prompt = "风格微调要求：\(styleInstruction.prefix(120))。\n" + prompt
+        }
+        let backup = fallbackProvider.flatMap { provider -> AIProviderConfig? in
+            guard provider != config.provider, provider.supportsImageEditing,
+                  !store.apiKey(for: provider).isEmpty else { return nil }
+            return store.config(for: provider)
+        }
+        let expected = newText.precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
+        var recognized = ""
+        var unreadable: (image: UIImage, config: AIProviderConfig)?
+        for attempt in 0..<2 {
+            try Task.checkCancellation()
+            let attemptConfig = attempt == 1 ? backup ?? config : config
+            let attemptKey = attemptConfig.provider == config.provider ? apiKey : store.apiKey(for: attemptConfig.provider)
+            await onModelUsed(attemptConfig)
+            var instruction = prompt
+            if attempt == 1 {
+                instruction = "请逐字核对最终文字必须为「\(newText.prefix(160))」，保持字体、位置和周围图像。\n\(prompt)"
+            }
+            await onProgress(attempt == 0 ? "局部重绘文字…" : "使用 \(attemptConfig.provider.displayName) 重新绘制…")
+            let output: UIImage
+            do {
+                output = try await AIServiceClient.editImage(
+                    image: reference,
+                    mask: attemptConfig.provider == .doubao ? nil : edit.requestMask(forWanx: attemptConfig.provider == .wanx),
+                    prompt: instruction,
+                    config: attemptConfig,
+                    apiKey: attemptKey
+                )
+            } catch {
+                try Task.checkCancellation()
+                if attempt == 0, backup != nil { continue }
+                if let unreadable {
+                    await onModelUsed(unreadable.config)
+                    throw ImageTextEditError.needsTextReview(unreadable.image)
+                }
+                throw error
+            }
+            await onProgress("对齐色彩并羽化融合…")
+            let composed: UIImage
+            do {
+                composed = try edit.composite(output, onto: upright)
+            } catch ImageTextEditError.misalignedResult where attempt == 0 {
+                continue
+            }
+            await onProgress("识别并核对重绘文字…")
+            do {
+                let preview = try edit.verificationImage(from: composed)
+                recognized = try await TextRecognizer.recognize(from: preview, forVerification: true).fullText
+            } catch TextRecognitionError.noTextFound {
+                recognized = ""
+            }
+            try Task.checkCancellation()
+            if recognized.precomposedStringWithCanonicalMapping.filter({ !$0.isWhitespace }) == expected {
+                return composed
+            }
+            unreadable = recognized.allSatisfy(\.isWhitespace) ? (composed, attemptConfig) : nil
+        }
+        if let unreadable { throw ImageTextEditError.needsTextReview(unreadable.image) }
+        throw ImageTextEditError.textVerificationFailed(recognized)
+    }
+}
 
-        let prompt = "Replace the text \"\(target.currentText)\" inside the masked area with \"\(newText)\". Keep the exact same font style, color, lighting, perspective, and surrounding background seamlessly unchanged."
+private struct AITextEditRegion {
+    private static let side: CGFloat = 1024
+    let crop: CGRect
+    let verificationRect: CGRect
+    let viewport: CGRect
+    let targets: [CGRect]
+    let protected: [CGRect]
+    let prompt: String
 
-        return try await AIServiceClient.editImage(
-            image: upright,
-            mask: maskImage,
-            prompt: prompt,
-            config: config,
-            apiKey: apiKey
-        )
+    init(image: UIImage, target: RecognizedTextBlock, newText: String) throws {
+        guard let bitmap = image.cgImage else { throw ImageTextEditError.invalidImage }
+        let size = CGSize(width: bitmap.width, height: bitmap.height)
+        let bounds = CGRect(origin: .zero, size: size)
+        let line = target.rect(in: size).intersection(bounds)
+        guard !line.isEmpty else { throw ImageTextEditError.renderingFailed }
+        verificationRect = line.insetBy(dx: -max(2, line.height * 0.15), dy: -max(2, line.height * 0.12))
+            .integral.intersection(bounds)
+        let crop = line.insetBy(dx: -max(line.width * 0.4, line.height),
+                                dy: -max(line.height * 0.6, 8)).integral.intersection(bounds)
+        self.crop = crop
+        let scale = Self.side / max(crop.width, crop.height)
+        let viewport = CGRect(x: (Self.side - crop.width * scale) / 2,
+                              y: (Self.side - crop.height * scale) / 2,
+                              width: crop.width * scale, height: crop.height * scale)
+        self.viewport = viewport
+
+        let before = Array(target.currentText)
+        let after = Array(newText)
+        let boxes = target.charBoxes.map { RecognizedTextBlock.convertVisionRect($0, in: size) }
+        var changed = [CGRect]()
+        var locked = [CGRect]()
+        var instruction = "把原文「\(target.currentText.prefix(160))」改为「\(newText.prefix(160))」。"
+        if target.currentText == target.originalText, boxes.count == before.count {
+            if before.count == after.count {
+                let indices = before.indices.filter { before[$0] != after[$0] }
+                let edits = indices.filter { !boxes[$0].isEmpty }
+                if edits.count == indices.count {
+                    changed = edits.map { boxes[$0] }
+                    locked = before.indices.filter { before[$0] == after[$0] && !changed.contains(boxes[$0]) }.map { boxes[$0] }
+                }
+            } else {
+                let prefix = zip(before, after).prefix(while: { $0.0 == $0.1 }).count
+                let suffix = zip(before.dropFirst(prefix).reversed(), after.dropFirst(prefix).reversed())
+                    .prefix(while: { $0.0 == $0.1 }).count
+                let oldRange = prefix..<(before.count - suffix)
+                let newRange = prefix..<(after.count - suffix)
+                let span = oldRange.reduce(CGRect.null) { $0.union(boxes[$1]) }
+                // A pure insertion has no OCR extent. Redraw the line to give it room.
+                if !span.isEmpty, oldRange.allSatisfy({ !boxes[$0].isEmpty }) {
+                    changed = [span]
+                    let edited = boxes[oldRange]
+                    locked = before.indices.filter { !oldRange.contains($0) && !edited.contains(boxes[$0]) }.map { boxes[$0] }
+                    let replacement = String(after[newRange].prefix(160))
+                    if !before.indices.contains(where: { !oldRange.contains($0) && edited.contains(boxes[$0]) }) {
+                        instruction += replacement.isEmpty ? "移除目标位置的原字。" : "仅在指定区域写入「\(replacement)」。"
+                    }
+                }
+            }
+        }
+        let targets = changed.isEmpty ? [line] : changed
+        self.targets = targets
+        protected = locked.filter { !$0.isEmpty }
+        let regions = targets.prefix(20).map { rect in
+            let x = (rect.midX - crop.minX) * scale + viewport.minX
+            let y = (rect.midY - crop.minY) * scale + viewport.minY
+            return "(\(Int(x)),\(Int(y)))"
+        }.joined(separator: "、")
+        prompt = """
+        \(instruction) 目标中心坐标（以左上为原点、1024×1024）：\(regions)。
+        只编辑目标位置，逐字模仿相邻原字的字形、字重、斜切、描边、阴影、材质、曲面和反光。严格保持画布尺寸比例、原始构图、位置和周边背景，不移动其他文字。
+        """
     }
 
-    /// Generates an RGBA PNG mask where the target text region is transparent (alpha = 0)
-    /// and the rest of the image is opaque white, matching OpenAI /v1/images/edits mask format.
-    static func generateTransparentHoleMask(for target: RecognizedTextBlock, in image: UIImage) -> UIImage {
-        let size = image.size
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = image.scale
-        format.opaque = false
-
-        let renderer = UIGraphicsImageRenderer(size: size, format: format)
-        return renderer.image { ctx in
-            let cgCtx = ctx.cgContext
-            cgCtx.setFillColor(UIColor.white.cgColor)
-            cgCtx.fill(CGRect(origin: .zero, size: size))
-
-            let rawRect = target.rect(in: size)
-            let expanded = rawRect
-                .insetBy(dx: -max(4, rawRect.height * 0.15), dy: -max(4, rawRect.height * 0.15))
-                .intersection(CGRect(origin: .zero, size: size))
-
-            cgCtx.setBlendMode(.clear)
-            cgCtx.fill(expanded)
+    func reference(from image: UIImage) -> UIImage {
+        let scale = viewport.width / crop.width
+        let canvas = CGRect(x: 0, y: 0, width: Self.side, height: Self.side)
+        return renderer(canvas.size).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(canvas)
+            ctx.cgContext.clip(to: viewport)
+            image.draw(in: CGRect(x: viewport.minX - crop.minX * scale,
+                                  y: viewport.minY - crop.minY * scale,
+                                  width: CGFloat(image.cgImage!.width) * scale,
+                                  height: CGFloat(image.cgImage!.height) * scale))
         }
+    }
+
+    func verificationImage(from image: UIImage) throws -> UIImage {
+        guard let line = image.cgImage?.cropping(to: verificationRect) else {
+            throw ImageTextEditError.renderingFailed
+        }
+        // Small glyphs need extra pixels for on-device OCR.
+        let scale = max(1, min(3, 48 / CGFloat(line.height)))
+        let size = CGSize(width: CGFloat(line.width) * scale, height: CGFloat(line.height) * scale)
+        return renderer(size).image { _ in UIImage(cgImage: line).draw(in: CGRect(origin: .zero, size: size)) }
+    }
+
+    func requestMask(forWanx: Bool) -> UIImage {
+        let scale = viewport.width / crop.width
+        let canvas = CGRect(x: 0, y: 0, width: Self.side, height: Self.side)
+        return renderer(canvas.size).image { ctx in
+            (forWanx ? UIColor.black : .white).setFill()
+            ctx.fill(canvas)
+            ctx.cgContext.clip(to: viewport)
+            ctx.cgContext.setShouldAntialias(false)
+            func map(_ rect: CGRect) -> CGRect {
+                CGRect(x: viewport.minX + (rect.minX - crop.minX) * scale,
+                       y: viewport.minY + (rect.minY - crop.minY) * scale,
+                       width: rect.width * scale, height: rect.height * scale)
+            }
+            UIColor.white.setFill()
+            ctx.cgContext.setBlendMode(forWanx ? .normal : .clear)
+            for rect in targets { ctx.fill(map(expand(rect))) }
+            ctx.cgContext.setBlendMode(.normal)
+            (forWanx ? UIColor.black : .white).setFill()
+            for rect in protected { ctx.fill(map(rect)) }
+        }
+    }
+
+    func composite(_ result: UIImage, onto original: UIImage) throws -> UIImage {
+        let result = result.normalizedUpImage()
+        guard let bitmap = result.cgImage, let base = original.cgImage,
+              abs(bitmap.width - bitmap.height) <= 2 else {
+            throw ImageTextEditError.misalignedResult
+        }
+        let scale = Self.side / viewport.width
+        let generated = renderer(crop.size).image { _ in
+            result.draw(in: CGRect(x: -viewport.minX * crop.width / viewport.width,
+                                   y: -viewport.minY * crop.width / viewport.width,
+                                   width: crop.width * scale, height: crop.width * scale))
+        }
+        guard let sourcePatch = base.cropping(to: crop), let generatedPatch = generated.cgImage else {
+            throw ImageTextEditError.renderingFailed
+        }
+        let w = sourcePatch.width, h = sourcePatch.height
+        var alpha = [UInt8](repeating: 0, count: w * h)
+        let offset = CGRect(origin: .zero, size: crop.size)
+        for rect in targets {
+            let area = expand(rect).offsetBy(dx: -crop.minX, dy: -crop.minY)
+            let pixels = area.integral.intersection(offset)
+            guard !pixels.isEmpty else { continue }
+            let feather = max(1, rect.height * 0.10)
+            for y in Int(pixels.minY)..<Int(pixels.maxY) {
+                for x in Int(pixels.minX)..<Int(pixels.maxX) {
+                    let dx = CGFloat(x) + 0.5, dy = CGFloat(y) + 0.5
+                    let depth = min(min(dx - area.minX, area.maxX - dx), min(dy - area.minY, area.maxY - dy))
+                    let t = min(1, max(0, depth / feather))
+                    alpha[y * w + x] = max(alpha[y * w + x], UInt8(255 * t * t * (3 - 2 * t)))
+                }
+            }
+        }
+        for rect in protected {
+            let pixels = rect.offsetBy(dx: -crop.minX, dy: -crop.minY).integral.intersection(offset)
+            guard !pixels.isEmpty else { continue }
+            for y in Int(pixels.minY)..<Int(pixels.maxY) {
+                for x in Int(pixels.minX)..<Int(pixels.maxX) { alpha[y * w + x] = 0 }
+            }
+        }
+        let colorSpace = base.colorSpace?.model == .rgb ? base.colorSpace! : CGColorSpace(name: CGColorSpace.sRGB)!
+        let originalPixels = try pixels(from: sourcePatch, space: colorSpace)
+        let editedPixels = try pixels(from: generatedPatch, space: colorSpace)
+        var delta = [0, 0, 0]
+        var count = 0
+        // Match the color in the feathered transition, where the model should retain background.
+        for index in alpha.indices where alpha[index] > 10 && alpha[index] < 60 {
+            let i = index * 4
+            guard originalPixels[i + 3] == 255, editedPixels[i + 3] == 255 else { continue }
+            for channel in 0..<3 {
+                delta[channel] += min(18, max(-18, Int(originalPixels[i + channel]) - Int(editedPixels[i + channel])))
+            }
+            count += 1
+        }
+        var blended = originalPixels
+        for index in alpha.indices where alpha[index] > 0 {
+            let i = index * 4
+            let a = Int(alpha[index])
+            let resultAlpha = Int(editedPixels[i + 3])
+            for channel in 0..<4 {
+                let correction = channel < 3 ? delta[channel] / max(1, count) : 0
+                let limit = channel < 3 ? resultAlpha : 255
+                let value = min(limit, max(0, Int(editedPixels[i + channel]) + correction))
+                blended[i + channel] = UInt8((value * a + Int(originalPixels[i + channel]) * (255 - a) + 127) / 255)
+            }
+        }
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+        guard let provider = CGDataProvider(data: Data(blended) as CFData),
+              let patch = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                                  space: colorSpace, bitmapInfo: info, provider: provider, decode: nil,
+                                  shouldInterpolate: false, intent: .defaultIntent),
+              let context = CGContext(data: nil, width: base.width, height: base.height,
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace, bitmapInfo: info.rawValue) else {
+            throw ImageTextEditError.renderingFailed
+        }
+        context.setBlendMode(.copy)
+        context.draw(base, in: CGRect(x: 0, y: 0, width: base.width, height: base.height))
+        context.draw(patch, in: CGRect(x: crop.minX, y: CGFloat(base.height) - crop.maxY, width: crop.width, height: crop.height))
+        return UIImage(cgImage: context.makeImage() ?? base, scale: original.scale, orientation: .up)
+    }
+
+    private func expand(_ rect: CGRect) -> CGRect {
+        rect.insetBy(dx: -max(1, rect.height * 0.11), dy: -max(1, rect.height * 0.11))
+    }
+
+    private func renderer(_ size: CGSize) -> UIGraphicsImageRenderer {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.preferredRange = .standard
+        return UIGraphicsImageRenderer(size: size, format: format)
+    }
+
+    private func pixels(from image: CGImage, space: CGColorSpace) throws -> [UInt8] {
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        try pixels.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: image.width, height: image.height,
+                                          bitsPerComponent: 8, bytesPerRow: image.width * 4, space: space, bitmapInfo: info) else {
+                throw ImageTextEditError.renderingFailed
+            }
+            context.setBlendMode(.copy)
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+        return pixels
     }
 }

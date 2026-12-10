@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Photos
 
 enum WorkspaceMode: String, CaseIterable, Identifiable {
     case imageEdit = "图片改字"
@@ -45,6 +46,11 @@ struct ContentView: View {
                     Label("我的", systemImage: "person.crop.circle")
                 }
                 .tag(HomeTab.profile)
+        }
+        .task(id: authManager.currentUser?.id) {
+            if authManager.preferenceSyncEnabled {
+                try? await authManager.syncEditPreferences()
+            }
         }
     }
 }
@@ -404,13 +410,18 @@ struct OCRWorkspaceView: View {
     @State private var pickedRawImage: UIImage?
     @State private var originalImage: UIImage?
     @State private var currentImage: UIImage?
-    @State private var editHistory: [UIImage] = []
+    @State private var editHistory: [(image: UIImage, blocks: [RecognizedTextBlock], feedback: EditFeedbackRecord)] = []
     @State private var textBlocks: [RecognizedTextBlock] = []
     @State private var recognizedText: String = ""
 
     @State private var showTextOverlays: Bool = true
     @State private var showCompareSlider: Bool = false
     @State private var editingBlock: RecognizedTextBlock?
+    @State private var editorSheetVisible = false
+    @State private var pendingEditReview: TextEditReview?
+    @State private var editReview: TextEditReview?
+    @State private var manualEdit: TextEditReview?
+    @State private var initialEditText: String?
     @State private var isProcessing: Bool = false
     @State private var processingHint: String = "正在激光扫描文字..."
 
@@ -456,6 +467,14 @@ struct OCRWorkspaceView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                if workspaceMode == .imageEdit {
+                    Button { errorMessage = EditFeedbackLog.summary } label: {
+                        Image(systemName: "chart.bar")
+                    }
+                    .accessibilityLabel("改字反馈统计")
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     showAISettings = true
                 } label: {
@@ -482,16 +501,53 @@ struct OCRWorkspaceView: View {
         .sheet(isPresented: $showAISettings) {
             AISettingsView(store: aiStore)
         }
-        .sheet(item: $editingBlock) { block in
+        .sheet(item: $editingBlock, onDismiss: {
+            editorSheetVisible = false
+            initialEditText = nil
+            if let review = pendingEditReview {
+                pendingEditReview = nil
+                if currentImage === review.source { editReview = review }
+            }
+        }) { block in
             if let activeImg = currentImage {
                 TextEditSheet(
                     sourceImage: activeImg,
                     block: block,
-                    aiStore: aiStore
-                ) { newText, style, engineMode in
-                    applyTextReplacement(block: block, newText: newText, style: style, engineMode: engineMode)
+                    aiStore: aiStore,
+                    initialText: initialEditText,
+                    preferences: AuthManager.shared.availableEditPreferences
+                ) { newText, style, engineMode, analyzeStyle, fallbackProvider, aiConfig in
+                    applyTextReplacement(block: block, newText: newText, style: style, engineMode: engineMode,
+                                         analyzeStyle: analyzeStyle, fallbackProvider: fallbackProvider, aiConfig: aiConfig)
+                }
+                .onAppear { editorSheetVisible = true }
+            }
+        }
+        .sheet(item: $editReview, onDismiss: {
+            if let edit = manualEdit {
+                manualEdit = nil
+                if currentImage === edit.source {
+                    initialEditText = edit.newText
+                    editingBlock = edit.block
                 }
             }
+        }) { review in
+            EditReviewSheet(review: review) { outcome, instruction in
+                editReview = nil
+                EditFeedbackLog.record(review.feedback, as: outcome)
+                guard currentImage === review.source else { return }
+                if outcome == .confirmed {
+                    applyReviewedEdit(review)
+                } else if outcome == .manualAdjustment {
+                    manualEdit = review
+                } else if outcome == .styleMismatch, !instruction.isEmpty {
+                    applyTextReplacement(block: review.block, newText: review.newText, style: review.style,
+                                         engineMode: .ai, analyzeStyle: review.analyzeStyle,
+                                         fallbackProvider: review.fallbackProvider, aiConfig: review.aiConfig,
+                                         styleInstruction: instruction)
+                }
+            }
+            .interactiveDismissDisabled()
         }
         .onChange(of: pickedRawImage) { newImage in
             guard let image = newImage else { return }
@@ -829,21 +885,54 @@ struct OCRWorkspaceView: View {
         }
     }
 
+    @MainActor
     private func applyTextReplacement(
         block: RecognizedTextBlock,
         newText: String,
         style: TextReplacementStyle,
-        engineMode: ImageEditEngineMode
+        engineMode: ImageEditEngineMode,
+        analyzeStyle: Bool,
+        fallbackProvider: AIProviderKind?,
+        aiConfig: AIProviderConfig,
+        styleInstruction: String = ""
     ) {
-        guard let baseImage = currentImage else { return }
+        guard !isProcessing, let baseImage = currentImage else { return }
+        if engineMode == .ai && newText == block.currentText { return }
         isProcessing = true
         processingHint = engineMode == .local ? "正在暗房像素融合..." : "正在调用 AI 无痕精修..."
-
+        let clock = ContinuousClock()
+        let startedAt = clock.now
+        var feedback = EditFeedbackRecord(engine: engineMode == .local ? "本地" : "AI")
+        if engineMode == .ai {
+            feedback.provider = aiConfig.provider.displayName
+            feedback.model = aiConfig.imageEditModel
+        }
         let editor: ImageTextEditorProtocol = (engineMode == .local)
             ? LocalImageTextEditor()
-            : AIImageTextEditor(store: aiStore)
+            : AIImageTextEditor(
+                store: aiStore, analyzeStyle: analyzeStyle, fallbackProvider: fallbackProvider,
+                configOverride: aiConfig,
+                styleInstruction: styleInstruction,
+                onModelUsed: { config in
+                    feedback.provider = config.provider.displayName
+                    feedback.model = config.imageEditModel
+                },
+                onProgress: { processingHint = $0 }
+            )
 
         Task {
+            defer { isProcessing = false }
+            func finish(_ image: UIImage, ocr: String) {
+                guard currentImage === baseImage, isProcessing else { return }
+                let duration = startedAt.duration(to: clock.now).components
+                feedback.milliseconds = Int(duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000)
+                feedback.ocr = ocr
+                let review = TextEditReview(source: baseImage, candidate: image, block: block, newText: newText,
+                                            style: style, analyzeStyle: analyzeStyle, fallbackProvider: fallbackProvider,
+                                            aiConfig: aiConfig,
+                                            feedback: feedback)
+                if editorSheetVisible { pendingEditReview = review } else { editReview = review }
+            }
             do {
                 let edited = try await editor.replaceText(
                     in: baseImage,
@@ -851,24 +940,33 @@ struct OCRWorkspaceView: View {
                     newText: newText,
                     style: style
                 )
-                await MainActor.run {
-                    editHistory.append(baseImage)
-                    currentImage = edited
-                    if let idx = textBlocks.firstIndex(where: { $0.id == block.id }) {
-                        textBlocks[idx].currentText = newText
-                        recognizedText = textBlocks.map(\.currentText).joined(separator: "\n")
-                    }
-                    isProcessing = false
-                    HapticFeedback.success()
-                    showToast("已替换为「\(newText)」· 可点「对比」滑动查看")
-                }
+                finish(edited, ocr: engineMode == .ai ? "matched" : "not_applicable")
+            } catch ImageTextEditError.needsTextReview(let candidate) {
+                finish(candidate, ocr: "unreadable")
             } catch {
-                await MainActor.run {
-                    isProcessing = false
-                    errorMessage = error.localizedDescription
+                guard currentImage === baseImage, !Task.isCancelled else { return }
+                let duration = startedAt.duration(to: clock.now).components
+                feedback.milliseconds = Int(duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000)
+                if let editError = error as? ImageTextEditError, case .textVerificationFailed = editError {
+                    feedback.ocr = "mismatch"
+                    EditFeedbackLog.record(feedback, as: .wrongText)
+                } else {
+                    EditFeedbackLog.record(feedback, as: .failed)
                 }
+                errorMessage = error.localizedDescription
             }
         }
+    }
+
+    @MainActor
+    private func applyReviewedEdit(_ review: TextEditReview) {
+        guard let index = textBlocks.firstIndex(where: { $0.id == review.block.id }) else { return }
+        editHistory.append((review.source, textBlocks, review.feedback))
+        currentImage = review.candidate
+        textBlocks[index].currentText = review.newText
+        recognizedText = textBlocks.map(\.currentText).joined(separator: "\n")
+        HapticFeedback.success()
+        showToast("已替换为「\(review.newText)」· 可点「对比」滑动查看")
     }
 
     private func runAITextAction(_ action: AITextAction) {
@@ -904,17 +1002,23 @@ struct OCRWorkspaceView: View {
         }
     }
 
+    @MainActor
     private func undoLastEdit() {
         guard let previous = editHistory.popLast() else { return }
-        currentImage = previous
+        EditFeedbackLog.record(previous.feedback, as: .undone)
+        currentImage = previous.image
+        textBlocks = previous.blocks
+        recognizedText = textBlocks.map(\.currentText).joined(separator: "\n")
         if editHistory.isEmpty { showCompareSlider = false }
         HapticFeedback.light()
         showToast("已撤销上一步修图")
     }
 
+    @MainActor
     private func restoreOriginalImage() {
         guard let original = originalImage else { return }
         currentImage = original
+        for edit in editHistory { EditFeedbackLog.record(edit.feedback, as: .undone) }
         editHistory.removeAll()
         showCompareSlider = false
         for idx in textBlocks.indices {
@@ -955,38 +1059,103 @@ struct OCRWorkspaceView: View {
     }
 }
 
+private struct TextEditReview: Identifiable {
+    var id: UUID { feedback.id }
+    let source: UIImage
+    let candidate: UIImage
+    let block: RecognizedTextBlock
+    let newText: String
+    let style: TextReplacementStyle
+    let analyzeStyle: Bool
+    let fallbackProvider: AIProviderKind?
+    let aiConfig: AIProviderConfig
+    let feedback: EditFeedbackRecord
+}
+
+private struct EditReviewSheet: View {
+    let review: TextEditReview
+    let onComplete: (EditFeedbackOutcome, String) -> Void
+    @State private var original = false
+    @State private var adjustingStyle = false
+    @State private var instruction = ""
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Picker("预览", selection: $original) {
+                        Text("改后").tag(false)
+                        Text("原图").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    Image(uiImage: cropped(original ? review.source : review.candidate))
+                        .resizable().scaledToFit().frame(maxHeight: 290)
+                        .frame(maxWidth: .infinity)
+                        .background(Color.black.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                    LabeledContent("目标文字", value: review.newText)
+                    if review.feedback.ocr == "unreadable" {
+                        Text("设备 OCR 读不清目标文字，请核对图片后再应用。")
+                            .font(.subheadline)
+                    }
+                    Button("手动调整") { onComplete(.manualAdjustment, "") }
+                    if review.feedback.provider != nil {
+                        if adjustingStyle {
+                            TextField("希望怎样调整字体、描边或光影", text: $instruction)
+                                .textFieldStyle(.roundedBorder)
+                            Button("按样式要求再试") {
+                                onComplete(.styleMismatch, instruction.trimmingCharacters(in: .whitespacesAndNewlines))
+                            }
+                            .disabled(instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        } else {
+                            Button("样式不匹配") { adjustingStyle = true }
+                        }
+                    } else {
+                        Button("样式不匹配，放弃") { onComplete(.styleMismatch, "") }
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle("核对改字效果")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("放弃") { onComplete(adjustingStyle ? .styleMismatch : .discarded, "") }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确认应用") { onComplete(.confirmed, "") }
+                }
+            }
+        }
+    }
+
+    private func cropped(_ image: UIImage) -> UIImage {
+        guard let bitmap = image.cgImage else { return image }
+        let bounds = CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height)
+        let line = review.block.rect(in: bounds.size)
+        let region = line.insetBy(dx: -line.height * 0.6, dy: -line.height * 0.6).integral.intersection(bounds)
+        guard !region.isEmpty, let crop = bitmap.cropping(to: region) else { return image }
+        return UIImage(cgImage: crop)
+    }
+}
+
 // MARK: - Photo Library Saver Helper
 
-private final class PhotoLibrarySaver: NSObject {
-    private static var activeSavers: [PhotoLibrarySaver] = []
-    private let completion: (Result<Void, Error>) -> Void
-
-    private init(completion: @escaping (Result<Void, Error>) -> Void) {
-        self.completion = completion
-    }
-
+private enum PhotoLibrarySaver {
     static func save(_ image: UIImage, completion: @escaping (Result<Void, Error>) -> Void) {
-        let saver = PhotoLibrarySaver(completion: completion)
-        activeSavers.append(saver)
-        UIImageWriteToSavedPhotosAlbum(
-            image,
-            saver,
-            #selector(saveCompleted(_:didFinishSavingWithError:contextInfo:)),
-            nil
-        )
-    }
-
-    @objc private func saveCompleted(
-        _ image: UIImage,
-        didFinishSavingWithError error: Error?,
-        contextInfo: UnsafeRawPointer?
-    ) {
-        if let error = error {
-            completion(.failure(error))
-        } else {
-            completion(.success(()))
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let png = image.pngData() else {
+                completion(.failure(ImageTextEditError.renderingFailed))
+                return
+            }
+            PHPhotoLibrary.shared().performChanges {
+                let asset = PHAssetCreationRequest.forAsset()
+                let options = PHAssetResourceCreationOptions()
+                options.originalFilename = "SnapOCR.png"
+                asset.addResource(with: .photo, data: png, options: options)
+            } completionHandler: { saved, error in
+                completion(saved ? .success(()) : .failure(error ?? ImageTextEditError.renderingFailed))
+            }
         }
-        Self.activeSavers.removeAll { $0 === self }
     }
 }
 

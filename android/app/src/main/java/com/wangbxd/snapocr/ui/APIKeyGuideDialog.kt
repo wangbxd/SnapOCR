@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,7 +63,7 @@ private enum class GuideTab(
         "https://search.bilibili.com/all?keyword=%E7%81%AB%E5%B1%B1%E5%BC%95%E6%93%8E%E8%B1%86%E5%8C%85API%20Key%E8%8E%B7%E5%8F%96%E6%95%99%E7%A8%8B",
         listOf(
             GuideStep("登录火山引擎方舟控制台", "支持手机号或抖音扫码登录，实名认证可领免费额度。", "控制台 → 火山方舟（Ark）"),
-            GuideStep("开通 Doubao 与 SeedEdit", "在左侧开通管理勾选 Doubao 对话与 SeedEdit 图像编辑模型。", "开通管理 → 勾选开通"),
+            GuideStep("开通 Doubao 与 Seedream", "在开通管理启用豆包对话和 Seedream 图像编辑模型。", "开通管理 → 选择模型"),
             GuideStep("创建并复制 API Key", "进入 API Key 管理新建并复制完整密钥。", "API Key 管理 → 创建"),
             GuideStep("回 App 粘贴并实时拉取模型", "在 AI 配置粘贴 Key 点击实时拉取模型即可。", "App → AI 配置 → 实时拉取")
         )
@@ -97,6 +98,21 @@ fun APIKeyGuideDialog(
     initialProvider: AIProviderKind,
     onDismiss: () -> Unit
 ) {
+    if (initialProvider == AIProviderKind.WANX) {
+        val uriHandler = LocalUriHandler.current
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("阿里云百炼 API Key") },
+            text = { Text("在阿里云百炼北京地域创建 API Key，然后在 AI 设置中选择通义万相并粘贴密钥。") },
+            confirmButton = {
+                TextButton(onClick = { uriHandler.openUri("https://help.aliyun.com/zh/model-studio/get-api-key") }) {
+                    Text("打开百炼文档")
+                }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("完成") } }
+        )
+        return
+    }
     var tab by remember {
         mutableStateOf(
             when (initialProvider) {

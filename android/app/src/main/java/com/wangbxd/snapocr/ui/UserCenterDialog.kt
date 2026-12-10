@@ -3,6 +3,7 @@ package com.wangbxd.snapocr.ui
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -50,9 +52,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.wangbxd.snapocr.model.AuthLoginMethod
 import com.wangbxd.snapocr.model.MembershipTier
+import com.wangbxd.snapocr.model.PersonalEditPreferences
 import com.wangbxd.snapocr.model.UserProfile
 import com.wangbxd.snapocr.service.AuthManager
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -292,6 +296,8 @@ fun UserCenterDialog(
                         Text("云端账号已安全认证（支持密码直登）", fontSize = 12.sp, color = Color(0xFF16A34A))
                     }
 
+                    if (currentUser.isCloudVerified) PersonalPreferencePanel(authManager, currentUser.id)
+
                     Text("会员权益", fontWeight = FontWeight.SemiBold)
                     MembershipTier.entries.forEach { tier ->
                         Column(
@@ -340,6 +346,108 @@ fun UserCenterDialog(
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") }
             }
+        )
+    }
+}
+
+@Composable
+private fun PersonalPreferencePanel(auth: AuthManager, userID: String) {
+    val scope = rememberCoroutineScope()
+    var enabled by remember(userID) { mutableStateOf(auth.preferenceSyncEnabled(userID)) }
+    var draft by remember(userID) { mutableStateOf(auth.availableEditPreferences(userID) ?: PersonalEditPreferences()) }
+    var askToEnable by remember(userID) { mutableStateOf(false) }
+    var busy by remember(userID) { mutableStateOf(false) }
+    var status by remember(userID) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(userID) {
+        if (auth.shouldOfferPreferenceSync(userID)) askToEnable = true
+    }
+
+    fun synchronize(enable: Boolean = false, save: PersonalEditPreferences? = null) {
+        busy = true
+        scope.launch {
+            try {
+                auth.syncEditPreferences(userID, enable, save)
+                enabled = auth.preferenceSyncEnabled(userID)
+                val restored = auth.availableEditPreferences(userID)
+                draft = restored ?: PersonalEditPreferences()
+                status = if (save != null) "已保存到账号。" else if (restored != null) {
+                    "已恢复账号偏好。"
+                } else {
+                    "账号暂无已保存偏好。"
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                status = error.localizedMessage ?: "偏好同步失败，请稍后重试。"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("个人偏好同步", fontWeight = FontWeight.SemiBold)
+        if (enabled) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("默认使用 AI 修图", Modifier.weight(1f))
+                Switch(draft.preferAI, { draft = draft.copy(preferAI = it) }, enabled = !busy)
+            }
+            Text("首选服务商")
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PersonalEditPreferences.providers.forEach { provider ->
+                    FilterChip(draft.provider == provider, {
+                        if (draft.provider != provider) draft = draft.copy(provider = provider, model = "")
+                    }, label = { Text(provider.displayName) }, enabled = !busy)
+                }
+            }
+            OutlinedTextField(draft.model, { draft = draft.copy(model = it) },
+                label = { Text("图像模型 ID（选填）") }, singleLine = true, enabled = !busy,
+                modifier = Modifier.fillMaxWidth())
+            Text("默认本地字体")
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PersonalEditPreferences.fonts.forEach { font ->
+                    FilterChip(draft.font == font, { draft = draft.copy(font = font) },
+                        label = { Text(font) }, enabled = !busy)
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("自动匹配原字样式", Modifier.weight(1f))
+                Switch(draft.autoMatchStyle, { draft = draft.copy(autoMatchStyle = it) }, enabled = !busy)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("开启视觉风格诊断", Modifier.weight(1f))
+                Switch(draft.analyzeStyle, { draft = draft.copy(analyzeStyle = it) }, enabled = !busy)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { synchronize(save = draft.copy(model = draft.model.trim())) }, enabled = !busy) {
+                    Text("保存到账号")
+                }
+                OutlinedButton(onClick = { synchronize() }, enabled = !busy) { Text("拉取偏好") }
+            }
+            TextButton(enabled = !busy, onClick = {
+                auth.stopPreferenceSync(userID)
+                enabled = false
+                draft = PersonalEditPreferences()
+                status = "本机已停止同步。账号保留上次保存的偏好。"
+            }) { Text("在本机停止同步") }
+        } else {
+            Text("开启后可用同一账号恢复常用模型和样式。偏好同步只处理设置，照片、改字记录和 API Key 不参与同步。")
+            Button(onClick = { askToEnable = true }, enabled = !busy) { Text("开启并恢复偏好") }
+        }
+        if (busy) CircularProgressIndicator(modifier = Modifier.size(18.dp))
+        status?.let { Text(it, fontSize = 12.sp) }
+    }
+
+    if (askToEnable) {
+        AlertDialog(
+            onDismissRequest = { askToEnable = false },
+            title = { Text("开启个人偏好同步？") },
+            text = { Text("将从当前账号读取已保存的模型和样式。修改并点「保存到账号」后，其他设备可恢复。") },
+            confirmButton = {
+                TextButton(onClick = { askToEnable = false; synchronize(enable = true) }) { Text("同意并拉取") }
+            },
+            dismissButton = { TextButton(onClick = { askToEnable = false }) { Text("暂不开启") } }
         )
     }
 }

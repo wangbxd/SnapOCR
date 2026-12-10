@@ -5,12 +5,16 @@ struct TextEditSheet: View {
     let sourceImage: UIImage
     let block: RecognizedTextBlock
     @ObservedObject var aiStore: AIProviderStore
-    let onApply: (String, TextReplacementStyle, ImageEditEngineMode) -> Void
+    let onApply: (String, TextReplacementStyle, ImageEditEngineMode, Bool, AIProviderKind?, AIProviderConfig) -> Void
+    let preferences: PersonalEditPreferences?
 
     @Environment(\.dismiss) private var dismiss
 
     @State private var newText: String
     @State private var engineMode: ImageEditEngineMode = .local
+    @State private var analyzeStyle = false
+    @State private var fallbackProvider: AIProviderKind?
+    @State private var autoMatchStyle = true
     @State private var onlyReplaceChangedPart: Bool = true
     @State private var fontSizeScale: Double = 1.0
     @State private var fontWeight: ReplacementFontWeight = .semibold
@@ -47,21 +51,44 @@ struct TextEditSheet: View {
         sourceImage: UIImage,
         block: RecognizedTextBlock,
         aiStore: AIProviderStore,
-        onApply: @escaping (String, TextReplacementStyle, ImageEditEngineMode) -> Void
+        initialText: String? = nil,
+        preferences: PersonalEditPreferences? = nil,
+        onApply: @escaping (String, TextReplacementStyle, ImageEditEngineMode, Bool, AIProviderKind?, AIProviderConfig) -> Void
     ) {
         self.sourceImage = sourceImage
         self.block = block
         self.aiStore = aiStore
+        self.preferences = preferences
         self.onApply = onApply
-        _newText = State(initialValue: block.currentText)
+        _newText = State(initialValue: initialText ?? block.currentText)
+        if let preferences {
+            _fontFamily = State(initialValue: ReplacementFontFamily(rawValue: preferences.font) ?? .system)
+            _analyzeStyle = State(initialValue: preferences.analyzeStyle)
+            _autoMatchStyle = State(initialValue: preferences.autoMatchStyle)
+            if initialText == nil && preferences.preferAI && !aiStore.apiKey(for: preferences.provider).isEmpty {
+                _engineMode = State(initialValue: .ai)
+            }
+        }
     }
 
     private var activeProvider: AIProviderKind {
-        aiStore.selectedProvider
+        preferences?.provider ?? aiStore.selectedProvider
+    }
+
+    private var activeEditConfig: AIProviderConfig {
+        var config = aiStore.config(for: activeProvider)
+        if let model = preferences?.model, !model.isEmpty { config.imageEditModel = model }
+        return config
     }
 
     private var hasActiveAPIKey: Bool {
         !aiStore.apiKey(for: activeProvider).isEmpty
+    }
+
+    private var fallbackOptions: [AIProviderKind] {
+        AIProviderKind.allCases.filter {
+            $0 != activeProvider && $0.supportsImageEditing && !aiStore.apiKey(for: $0).isEmpty
+        }
     }
 
     private var currentStyle: TextReplacementStyle {
@@ -85,7 +112,8 @@ struct TextEditSheet: View {
             offsetX: CGFloat(offsetX),
             offsetY: CGFloat(offsetY),
             blendSoftness: CGFloat(blendSoftness),
-            textOpacity: CGFloat(textOpacity)
+            textOpacity: CGFloat(textOpacity),
+            autoMatchStyle: autoMatchStyle
         )
     }
 
@@ -136,6 +164,7 @@ struct TextEditSheet: View {
 
                     if engineMode == .local {
                         Section("艺术字与排版") {
+                            Toggle("自动匹配原字的粗细、描边与斜度", isOn: $autoMatchStyle)
                             Picker("字体风格", selection: $fontFamily) {
                                 ForEach(ReplacementFontFamily.allCases) { family in
                                     Text(family.rawValue).tag(family)
@@ -147,6 +176,7 @@ struct TextEditSheet: View {
                                     Text(weight.rawValue).tag(weight)
                                 }
                             }
+                            .disabled(autoMatchStyle)
 
                             Picker("对齐方式", selection: $alignment) {
                                 ForEach(ReplacementTextAlignment.allCases) { item in
@@ -178,6 +208,7 @@ struct TextEditSheet: View {
                                 range: -0.35...0.35,
                                 step: 0.05
                             )
+                            .disabled(autoMatchStyle)
                         }
 
                         Section("角度与位置微调") {
@@ -218,7 +249,8 @@ struct TextEditSheet: View {
                             }
 
                             Toggle("文字外描边（包装 / 海报）", isOn: $strokeEnabled)
-                            if strokeEnabled {
+                                .disabled(autoMatchStyle)
+                            if strokeEnabled && !autoMatchStyle {
                                 ColorPicker("描边颜色", selection: $strokeColor, supportsOpacity: false)
                                 sliderRow(
                                     title: "描边粗细",
@@ -261,9 +293,10 @@ struct TextEditSheet: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("应用保存") {
+                    Button("预览结果") {
                         previewTask?.cancel()
-                        onApply(newText, currentStyle, engineMode)
+                        let backup = fallbackProvider.flatMap { fallbackOptions.contains($0) ? $0 : nil }
+                        onApply(newText, currentStyle, engineMode, analyzeStyle, backup, activeEditConfig)
                         dismiss()
                     }
                     .disabled(newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -282,6 +315,7 @@ struct TextEditSheet: View {
                 )
             }
             .onChange(of: newText) { _ in triggerUserEditPreview() }
+            .onChange(of: autoMatchStyle) { _ in triggerUserEditPreview() }
             .onChange(of: engineMode) { _ in if hasUserEdited { scheduleLivePreview() } }
             .onChange(of: onlyReplaceChangedPart) { _ in triggerUserEditPreview() }
             .onChange(of: fontSizeScale) { _ in triggerUserEditPreview() }
@@ -434,9 +468,29 @@ struct TextEditSheet: View {
                     .font(.caption)
                     .foregroundStyle(Color.orange)
             } else {
-                Text("已就绪，点击右上角「应用保存」将调用 \(activeProvider.displayName) 进行云端无痕局部重绘。")
+                Text("点击「预览结果」会调用 \(activeProvider.displayName) 重绘局部图。")
                     .font(.caption)
                     .foregroundStyle(Color.secondary)
+            }
+
+            Toggle("视觉风格诊断（额外调用模型）", isOn: $analyzeStyle)
+                .disabled(!activeProvider.supportsImageEditing || !hasActiveAPIKey)
+            Text("应用前核对重绘文字，最多调用两次图像模型。")
+                .font(.caption)
+                .foregroundStyle(Color.secondary)
+
+            if !fallbackOptions.isEmpty && activeProvider.supportsImageEditing && hasActiveAPIKey {
+                Picker("重试时使用", selection: $fallbackProvider) {
+                    Text("当前服务商").tag(nil as AIProviderKind?)
+                    ForEach(fallbackOptions) { provider in
+                        Text(provider.displayName).tag(Optional(provider))
+                    }
+                }
+                if let fallbackProvider, fallbackOptions.contains(fallbackProvider) {
+                    Text("首次重绘失败或核验未通过时，局部图会发送至 \(fallbackProvider.displayName)。")
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
+                }
             }
 
             HStack(spacing: 8) {

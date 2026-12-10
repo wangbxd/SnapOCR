@@ -54,14 +54,13 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" SnapOCR-Android.apk --clobber
           else
-            cat <<'EOF' > android-release-notes.md
-          ## SnapOCR Release (iOS + Android 双端同步发布)
-
-          ### 下载说明
-          - **Android 手机**：直接点击下方 **Assets** 中的 SnapOCR-Android.apk 下载安装（无需签名工具）
-          - **iPhone 手机**：下载 SnapOCR.ipa 后通过 Sideloadly 覆盖安装到 iPhone
-          EOF
-            gh release create "$TAG" SnapOCR-Android.apk \
+            NOTES="docs/releases/$TAG.md"
+            notes_args=(--generate-notes)
+            if [[ -f "$NOTES" ]]; then
+              notes_args=(--notes-file "$NOTES")
+            fi
+            gh release create "$TAG" SnapOCR-Android.apk --verify-tag \
               --title "SnapOCR $TAG" \
-              --notes-file android-release-notes.md
+              "${notes_args[@]}" ||
+              gh release upload "$TAG" SnapOCR-Android.apk --clobber
           fi

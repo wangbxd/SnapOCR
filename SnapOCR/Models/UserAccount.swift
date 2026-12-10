@@ -1,5 +1,24 @@
 import Foundation
 
+struct PersonalEditPreferences: Codable, Equatable {
+    static let metadataKey = "snapocr_edit_preferences_v1"
+    static let providers: [AIProviderKind] = [.doubao, .openAI, .wanx]
+    static let fonts = ["黑体", "宋体", "海报粗体", "综艺粗体", "特粗圆体", "特粗黑体"]
+
+    var provider: AIProviderKind = .doubao
+    var model = ""
+    var font = "黑体"
+    var preferAI = false
+    var analyzeStyle = false
+    var autoMatchStyle = true
+
+    var isValid: Bool {
+        Self.providers.contains(provider) && Self.fonts.contains(font) &&
+            (model.isEmpty || (!model.lowercased().hasPrefix("sk-") &&
+                model.range(of: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$", options: .regularExpression) != nil))
+    }
+}
+
 enum AuthLoginMethod: String, CaseIterable, Identifiable, Codable {
     case phone = "手机号"
     case email = "邮箱"

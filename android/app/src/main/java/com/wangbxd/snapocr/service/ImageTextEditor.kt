@@ -26,6 +26,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
+import kotlin.math.tan
 
 object ImageTextEditor {
 
@@ -99,7 +100,12 @@ object ImageTextEditor {
         val noiseSigma = estimateNoiseSigma(pixels, width, minX, maxX, topY, bottomY, topStrip, bottomStrip)
 
         val detectedFg = sampleForegroundColor(pixels, width, height, rawRect, avgBg)
-        val finalTextColor = style.customColor ?: detectedFg.toIntColor()
+        val estimate = if (style.autoMatchStyle) {
+            val glyphs = target.charBoxes.filterNotNull().distinct().filter { RectF.intersects(it, rawRect) }
+            estimateStyle(pixels, width, height, glyphs.ifEmpty { listOf(rawRect) }, avgBg, detectedFg,
+                target.rotationDegrees)
+        } else null
+        val finalTextColor = style.customColor ?: (estimate?.stroke?.fill ?: detectedFg).toIntColor()
 
         // Column-wise bilinear background synthesis + grain matching + cosine feathered edges
         val featherX = max(4f, min(patchW * 0.18f, rawRect.height() * 0.25f))
@@ -144,8 +150,8 @@ object ImageTextEditor {
         if (trimmed.isNotEmpty()) {
             val canvas = Canvas(mutable)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                typeface = style.fontFamily.toTypeface(style.isBold)
-                textSkewX = -style.italicSkew
+                typeface = style.fontFamily.toTypeface(estimate?.weight ?: if (style.isBold) 700 else 400)
+                textSkewX = -(estimate?.skew ?: style.italicSkew)
                 letterSpacing = style.letterSpacing * 0.04f
                 alpha = (style.textOpacity.coerceIn(0.6f, 1.0f) * 255).toInt()
             }
@@ -185,12 +191,13 @@ object ImageTextEditor {
             val drawX = -finalW * 0.5f
             val baselineY = textHeight * 0.5f - fm.descent
 
-            if (style.strokeEnabled) {
+            if (style.strokeEnabled || estimate?.stroke != null) {
+                val automaticStroke = estimate?.stroke
                 val strokePaint = Paint(paint).apply {
                     this.style = Paint.Style.STROKE
-                    strokeWidth = max(2f, style.strokeWidth * (textSize / 20f))
+                    strokeWidth = automaticStroke?.width?.times(2f) ?: max(2f, style.strokeWidth * (textSize / 20f))
                     strokeJoin = Paint.Join.ROUND
-                    color = style.strokeColor
+                    color = automaticStroke?.edge?.toIntColor() ?: style.strokeColor
                 }
                 canvas.drawText(trimmed, drawX, baselineY, strokePaint)
             }
@@ -223,32 +230,13 @@ object ImageTextEditor {
         mutable
     }
 
-    fun generateTransparentHoleMask(target: RecognizedTextBlock, source: Bitmap): Bitmap {
-        val mask = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(mask)
-        canvas.drawColor(Color.WHITE)
-
-        val expand = max(4f, target.boundingBox.height() * 0.15f)
-        val hole = RectF(
-            max(0f, target.boundingBox.left - expand),
-            max(0f, target.boundingBox.top - expand),
-            min(source.width.toFloat(), target.boundingBox.right + expand),
-            min(source.height.toFloat(), target.boundingBox.bottom + expand)
-        )
-        val clearPaint = Paint().apply {
-            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
-        }
-        canvas.drawRect(hole, clearPaint)
-        return mask
-    }
-
     suspend fun saveBitmapToGallery(context: Context, bitmap: Bitmap): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val filename = "SnapOCR_${System.currentTimeMillis()}.jpg"
+                val filename = "SnapOCR_" + System.currentTimeMillis() + ".png"
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SnapOCR")
                         put(MediaStore.Images.Media.IS_PENDING, 1)
@@ -257,14 +245,20 @@ object ImageTextEditor {
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                     ?: error("无法创建相册文件")
-                resolver.openOutputStream(uri)?.use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
-                } ?: error("无法写入图片数据")
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    values.clear()
-                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
+                var saved = false
+                try {
+                    val written = resolver.openOutputStream(uri)?.use { out ->
+                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    } ?: false
+                    check(written) { "无法写入图片数据" }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        values.clear()
+                        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                        check(resolver.update(uri, values, null, null) > 0) { "无法将图片发布到相册" }
+                    }
+                    saved = true
+                } finally {
+                    if (!saved) runCatching { resolver.delete(uri, null, null) }
                 }
                 "已保存到系统相册（Pictures/SnapOCR）"
             }
@@ -382,6 +376,96 @@ object ImageTextEditor {
             sr += candidates[i].first.r; sg += candidates[i].first.g; sb += candidates[i].first.b
         }
         return RGB(sr / topCount, sg / topCount, sb / topCount)
+    }
+
+    private data class StrokeSample(val fill: RGB, val edge: RGB, var count: Int = 0,
+                                    var totalWidth: Int = 0, val directions: MutableSet<Int> = mutableSetOf()) {
+        val width: Float get() = totalWidth.toFloat() / count
+    }
+
+    private data class DetectedStyle(val weight: Int?, val skew: Float, val stroke: StrokeSample?)
+
+    private fun estimateStyle(
+        pixels: IntArray, width: Int, height: Int, glyphs: List<RectF>, background: RGB,
+        foreground: RGB, rotationDegrees: Float
+    ): DetectedStyle {
+        val directions = listOf(1 to 0, 0 to 1, -1 to 0, 0 to -1)
+        val rings = mutableMapOf<Int, StrokeSample>()
+        val slants = mutableListOf<Float>()
+        var sampleCount = 0
+        var inkCount = 0
+        fun color(x: Int, y: Int): RGB =
+            RGB.fromInt(pixels[y.coerceIn(0, height - 1) * width + x.coerceIn(0, width - 1)])
+        for (glyph in glyphs.take(24)) {
+            val left = floor(glyph.left).toInt().coerceIn(0, width)
+            val right = ceil(glyph.right).toInt().coerceIn(0, width)
+            val top = floor(glyph.top).toInt().coerceIn(0, height)
+            val bottom = ceil(glyph.bottom).toInt().coerceIn(0, height)
+            val glyphHeight = bottom - top
+            if (right - left < 4 || glyphHeight < 6) continue
+            val step = max(1, max(right - left, glyphHeight) / 70)
+            var topX = 0f
+            var topY = 0f
+            var bottomX = 0f
+            var bottomY = 0f
+            var topCount = 0
+            var bottomCount = 0
+            for (y in top until bottom step step) for (x in left until right step step) {
+                sampleCount++
+                val fill = color(x, y)
+                if (fill.distSq(background) <= 1500f) continue
+                if (fill.distSq(foreground) < 2304f) {
+                    inkCount++
+                    if (y < top + glyphHeight * 0.32f) {
+                        topX += x
+                        topY += y
+                        topCount++
+                    }
+                    if (y > bottom - glyphHeight * 0.32f) {
+                        bottomX += x
+                        bottomY += y
+                        bottomCount++
+                    }
+                }
+                for ((direction, vector) in directions.withIndex()) {
+                    val (dx, dy) = vector
+                    if (color(x - dx, y - dy).distSq(fill) >= 1600f) continue
+                    val edge = color(x + dx, y + dy)
+                    if (edge.distSq(fill) <= 2304f || edge.distSq(background) <= 2304f) continue
+                    if (listOf(0.25f, 0.5f, 0.75f).any { edge.distSq(RGB.lerp(background, fill, it)) < 1600f }) continue
+                    var run = 1
+                    while (run < 5 && edge.distSq(color(x + dx * (run + 1), y + dy * (run + 1))) < 1600f) run++
+                    if (run < 2 || color(x + dx * (run + 1), y + dy * (run + 1)).distSq(background) >= 2500f) continue
+                    val key = edge.r.toInt() / 32 * 64 + edge.g.toInt() / 32 * 8 + edge.b.toInt() / 32
+                    val group = rings.getOrPut(key) { StrokeSample(fill, edge) }
+                    group.count++
+                    group.totalWidth += run
+                    group.directions.add(direction)
+                }
+            }
+            if (topCount >= 4 && bottomCount >= 4 && right - left < glyphHeight * 1.8f) {
+                val vertical = bottomY / bottomCount - topY / topCount
+                if (vertical > 0f) {
+                    slants += (topX / topCount - bottomX / bottomCount) / vertical -
+                        tan(Math.toRadians(rotationDegrees.toDouble())).toFloat()
+                }
+            }
+        }
+        val density = inkCount.toFloat() / max(1, sampleCount)
+        val weight = when {
+            inkCount < 12 -> null
+            density > 0.58f -> 900
+            density > 0.43f -> 800
+            density > 0.27f -> 600
+            else -> 400
+        }
+        slants.sort()
+        val median = if (slants.isEmpty()) 0f else slants[slants.size / 2]
+        val consistent = slants.size >= 2 && slants.count { abs(it - median) < 0.09f } * 3 >= slants.size * 2
+        val skew = if (consistent && abs(median) in 0.10f..0.42f) median.coerceIn(-0.35f, 0.35f) else 0f
+        val stroke = rings.values.filter { it.count >= max(8, inkCount / 30) && it.directions.size >= 3 }
+            .maxByOrNull { it.count }
+        return DetectedStyle(weight, skew, stroke)
     }
 
     private fun contrastFallback(bg: RGB): RGB =

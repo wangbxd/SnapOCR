@@ -29,6 +29,8 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -65,6 +67,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.wangbxd.snapocr.model.ImageEditEngineMode
+import com.wangbxd.snapocr.model.AIProviderConfig
+import com.wangbxd.snapocr.model.AIProviderKind
+import com.wangbxd.snapocr.model.PersonalEditPreferences
 import com.wangbxd.snapocr.model.RecognizedTextBlock
 import com.wangbxd.snapocr.model.ReplacementFontFamily
 import com.wangbxd.snapocr.model.ReplacementTextAlignment
@@ -93,11 +98,28 @@ fun TextEditDialog(
     onDismiss: () -> Unit,
     onOpenAISettings: () -> Unit,
     onOpenGuide: () -> Unit,
-    onApply: (String, TextReplacementStyle, ImageEditEngineMode) -> Unit
+    initialText: String? = null,
+    preferences: PersonalEditPreferences? = null,
+    onApply: (String, TextReplacementStyle, ImageEditEngineMode, Boolean, AIProviderKind?, AIProviderConfig) -> Unit
 ) {
-    var newText by remember { mutableStateOf(block.currentText) }
-    var engineMode by remember { mutableStateOf(ImageEditEngineMode.LOCAL) }
-    var style by remember { mutableStateOf(TextReplacementStyle()) }
+    val provider = preferences?.provider ?: aiStore.selectedProvider
+    val config = aiStore.getConfig(provider).let {
+        val model = preferences?.model.orEmpty()
+        if (model.isBlank()) it else it.copy(imageEditModel = model)
+    }
+    val hasKey = aiStore.getApiKey(provider).isNotBlank()
+    var newText by remember(block.id, initialText) { mutableStateOf(initialText ?: block.currentText) }
+    var engineMode by remember {
+        mutableStateOf(if (initialText == null && preferences?.preferAI == true && hasKey) ImageEditEngineMode.AI
+            else ImageEditEngineMode.LOCAL)
+    }
+    var analyzeStyle by remember { mutableStateOf(preferences?.analyzeStyle ?: false) }
+    var fallbackProvider by remember { mutableStateOf<AIProviderKind?>(null) }
+    var showFallbackMenu by remember { mutableStateOf(false) }
+    var style by remember {
+        mutableStateOf(TextReplacementStyle(autoMatchStyle = preferences?.autoMatchStyle ?: true,
+            fontFamily = ReplacementFontFamily.entries.firstOrNull { it.label == preferences?.font } ?: ReplacementFontFamily.SANS))
+    }
     var hasUserEdited by remember { mutableStateOf(false) }
 
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -130,10 +152,10 @@ fun TextEditDialog(
                     },
                     actions = {
                         Button(
-                            onClick = { onApply(newText, style, engineMode) },
+                            onClick = { onApply(newText, style, engineMode, analyzeStyle, fallbackProvider, config) },
                             enabled = newText.trim().isNotEmpty(),
                             modifier = Modifier.padding(end = 8.dp)
-                        ) { Text("应用保存") }
+                        ) { Text("预览结果") }
                     }
                 )
             }
@@ -260,8 +282,6 @@ fun TextEditDialog(
                     }
 
                     if (engineMode == ImageEditEngineMode.AI) {
-                        val provider = aiStore.selectedProvider
-                        val hasKey = aiStore.activeApiKey.isNotBlank()
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -273,13 +293,42 @@ fun TextEditDialog(
                             Text("当前 AI 服务商：${provider.displayName}", fontWeight = FontWeight.SemiBold)
                             Text(
                                 text = when {
-                                    !provider.supportsImageEditing -> "${provider.displayName} 暂不支持直接修图，请切换至豆包或 ChatGPT。"
+                                    !provider.supportsImageEditing -> "请选择支持图像编辑的服务商。"
                                     !hasKey -> "尚未填写 API Key，请先配置。"
-                                    else -> "已就绪，点击右上角「应用保存」调用云端无痕重绘。"
+                                    else -> "点击「预览结果」会调用当前服务商重绘局部图。"
                                 },
                                 fontSize = 12.sp,
                                 color = if (provider.supportsImageEditing && hasKey) Color.Gray else Color(0xFFD97706)
                             )
+                            ToggleRow("视觉风格诊断（额外调用模型）", analyzeStyle) { analyzeStyle = it }
+                            Text("应用前核对重绘文字，最多调用两次图像模型。", fontSize = 12.sp, color = Color.Gray)
+                            val backups = AIProviderKind.entries.filter {
+                                it != provider && it.supportsImageEditing && aiStore.getApiKey(it).isNotBlank()
+                            }
+                            if (backups.isNotEmpty() && provider.supportsImageEditing && hasKey) {
+                                val selected = fallbackProvider?.takeIf { it in backups }
+                                Box {
+                                    OutlinedButton(onClick = { showFallbackMenu = true }) {
+                                        Text("重试时使用 ${selected?.displayName ?: "当前服务商"}")
+                                    }
+                                    DropdownMenu(expanded = showFallbackMenu, onDismissRequest = { showFallbackMenu = false }) {
+                                        DropdownMenuItem(
+                                            text = { Text("当前服务商") },
+                                            onClick = { fallbackProvider = null; showFallbackMenu = false }
+                                        )
+                                        backups.forEach { backup ->
+                                            DropdownMenuItem(
+                                                text = { Text(backup.displayName) },
+                                                onClick = { fallbackProvider = backup; showFallbackMenu = false }
+                                            )
+                                        }
+                                    }
+                                }
+                                if (selected != null) {
+                                    Text("首次重绘失败或核验未通过时，局部图会发送至 ${selected.displayName}。",
+                                        fontSize = 12.sp, color = Color.Gray)
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = onOpenAISettings, modifier = Modifier.weight(1f)) {
                                     Text("配置 / 切换 AI", fontSize = 12.sp)
@@ -290,6 +339,10 @@ fun TextEditDialog(
                             }
                         }
                     } else {
+                        ToggleRow("自动匹配原字的粗细、描边与斜度", style.autoMatchStyle) {
+                            style = style.copy(autoMatchStyle = it)
+                            hasUserEdited = true
+                        }
                         Text("艺术字风格", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -323,8 +376,12 @@ fun TextEditDialog(
                         LabeledSlider("旋转角度", "%+.0f°".format(style.rotationOffsetDegrees), style.rotationOffsetDegrees, -45f..45f) {
                             style = style.copy(rotationOffsetDegrees = it); hasUserEdited = true
                         }
-                        LabeledSlider("艺术斜体", "%+.0f%%".format(style.italicSkew * 100), style.italicSkew, -0.35f..0.35f) {
-                            style = style.copy(italicSkew = it); hasUserEdited = true
+                        if (!style.autoMatchStyle) {
+                            LabeledSlider("艺术斜体", "%+.0f%%".format(style.italicSkew * 100), style.italicSkew, -0.35f..0.35f) {
+                                style = style.copy(italicSkew = it); hasUserEdited = true
+                            }
+                            ToggleRow("粗体加厚", style.isBold) { style = style.copy(isBold = it); hasUserEdited = true }
+                            ToggleRow("文字外描边", style.strokeEnabled) { style = style.copy(strokeEnabled = it); hasUserEdited = true }
                         }
                         LabeledSlider("自然柔和度", "${(style.blendSoftness * 100).toInt()}%", style.blendSoftness, 0f..1f) {
                             style = style.copy(blendSoftness = it); hasUserEdited = true
@@ -336,9 +393,7 @@ fun TextEditDialog(
                             style = style.copy(offsetY = it); hasUserEdited = true
                         }
 
-                        ToggleRow("粗体加厚", style.isBold) { style = style.copy(isBold = it); hasUserEdited = true }
                         ToggleRow("双色渐变艺术字", style.gradientEnabled) { style = style.copy(gradientEnabled = it); hasUserEdited = true }
-                        ToggleRow("文字外描边", style.strokeEnabled) { style = style.copy(strokeEnabled = it); hasUserEdited = true }
                         ToggleRow("立体阴影", style.shadowEnabled) { style = style.copy(shadowEnabled = it); hasUserEdited = true }
                         ToggleRow("霓虹外发光", style.neonGlowEnabled) { style = style.copy(neonGlowEnabled = it); hasUserEdited = true }
 
@@ -408,7 +463,7 @@ private fun ToggleRow(title: String, checked: Boolean, onCheckedChange: (Boolean
     }
 }
 
-private fun cropTargetPreview(bitmap: Bitmap, block: RecognizedTextBlock): Bitmap {
+internal fun cropTargetPreview(bitmap: Bitmap, block: RecognizedTextBlock): Bitmap {
     val rect = block.boundingBox
     val marginX = max(rect.width() * 0.9f, bitmap.width * 0.14f)
     val marginY = max(rect.height() * 2.4f, bitmap.height * 0.12f)
