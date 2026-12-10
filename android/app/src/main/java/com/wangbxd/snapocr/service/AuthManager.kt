@@ -1,7 +1,6 @@
 package com.wangbxd.snapocr.service
 
 import android.content.Context
-import com.wangbxd.snapocr.model.AuthBackendMode
 import com.wangbxd.snapocr.model.AuthLoginMethod
 import com.wangbxd.snapocr.model.MembershipTier
 import com.wangbxd.snapocr.model.UserProfile
@@ -11,7 +10,6 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
-import kotlin.random.Random
 
 class AuthManager(context: Context) {
     companion object {
@@ -20,27 +18,6 @@ class AuthManager(context: Context) {
     }
 
     private val prefs = context.getSharedPreferences("snapocr_auth_prefs", Context.MODE_PRIVATE)
-    private var pendingDemoCode: String? = null
-    private var pendingIdentifier: String? = null
-    private var pendingExpiryMs: Long = 0L
-
-    var backendMode: AuthBackendMode
-        get() = if (prefs.getString("backend_mode", "cloud") == "demo") {
-            AuthBackendMode.DEMO_LOCAL
-        } else {
-            AuthBackendMode.SUPABASE_CLOUD
-        }
-        set(value) {
-            prefs.edit().putString("backend_mode", if (value == AuthBackendMode.DEMO_LOCAL) "demo" else "cloud").apply()
-        }
-
-    var supabaseUrl: String
-        get() = prefs.getString("supabase_url", DEFAULT_SUPABASE_URL).orEmpty().ifBlank { DEFAULT_SUPABASE_URL }
-        set(value) { prefs.edit().putString("supabase_url", value.trim()).apply() }
-
-    var supabaseAnonKey: String
-        get() = prefs.getString("supabase_key", DEFAULT_SUPABASE_PUBLISHABLE_KEY).orEmpty().ifBlank { DEFAULT_SUPABASE_PUBLISHABLE_KEY }
-        set(value) { prefs.edit().putString("supabase_key", value.trim()).apply() }
 
     fun loadCurrentUser(): UserProfile? {
         val raw = prefs.getString("user_profile_json", null) ?: return null
@@ -91,76 +68,36 @@ class AuthManager(context: Context) {
         }
     }
 
-    suspend fun sendVerificationCode(method: AuthLoginMethod, rawIdentifier: String): String =
-        withContext(Dispatchers.IO) {
-            val identifier = normalizeIdentifier(method, rawIdentifier)
-            if (backendMode == AuthBackendMode.DEMO_LOCAL) {
-                val code = Random.nextInt(100000, 999999).toString()
-                pendingDemoCode = code
-                pendingIdentifier = identifier
-                pendingExpiryMs = System.currentTimeMillis() + 300_000L
-                return@withContext code
-            }
-
-            val base = supabaseUrl.trimEnd('/')
-            val key = supabaseAnonKey
-            val payload = JSONObject().apply {
-                if (method == AuthLoginMethod.PHONE) put("phone", identifier) else put("email", identifier)
-                put("create_user", true)
-            }
-            supabasePost("$base/auth/v1/otp", key, payload)
-            ""
-        }
-
-    suspend fun verifyAndSignIn(
+    /** 1. Direct Password Login (Email/Phone + Password) */
+    suspend fun signInWithPassword(
         method: AuthLoginMethod,
         rawIdentifier: String,
-        code: String,
-        nickname: String
+        password: String
     ): UserProfile = withContext(Dispatchers.IO) {
         val identifier = normalizeIdentifier(method, rawIdentifier)
-        val trimmedCode = code.trim()
-        require(trimmedCode.length == 6 && trimmedCode.all { it.isDigit() }) { "请输入 6 位数字验证码" }
+        val trimmedPwd = password.trim()
+        require(trimmedPwd.length >= 6) { "登录密码至少需要 6 位字符" }
 
-        val defaultNick = nickname.trim().ifEmpty {
-            if (method == AuthLoginMethod.PHONE) "手机用户 ${identifier.takeLast(4)}"
-            else identifier.substringBefore("@")
-        }
-
-        if (backendMode == AuthBackendMode.DEMO_LOCAL) {
-            if (pendingDemoCode != trimmedCode || pendingIdentifier != identifier || System.currentTimeMillis() > pendingExpiryMs) {
-                throw IllegalArgumentException("验证码错误或已过期，请重新获取")
-            }
-            val profile = UserProfile(
-                id = UUID.randomUUID().toString(),
-                nickname = defaultNick,
-                phone = if (method == AuthLoginMethod.PHONE) identifier else null,
-                email = if (method == AuthLoginMethod.EMAIL) identifier else null,
-                isCloudVerified = false
-            )
-            saveUser(profile, "demo_local_token")
-            pendingDemoCode = null
-            return@withContext profile
-        }
-
-        val base = supabaseUrl.trimEnd('/')
-        val key = supabaseAnonKey
         val payload = JSONObject().apply {
-            if (method == AuthLoginMethod.PHONE) {
-                put("phone", identifier)
-                put("type", "sms")
-            } else {
-                put("email", identifier)
-                put("type", "email")
-            }
-            put("token", trimmedCode)
+            if (method == AuthLoginMethod.PHONE) put("phone", identifier) else put("email", identifier)
+            put("password", trimmedPwd)
         }
-        val respBody = supabasePost("$base/auth/v1/verify", key, payload)
+        val respBody = supabaseRequest(
+            method = "POST",
+            urlStr = "$DEFAULT_SUPABASE_URL/auth/v1/token?grant_type=password",
+            payload = payload,
+            bearerToken = null,
+            loginMethod = method
+        )
         val obj = JSONObject(respBody)
         val userObj = obj.optJSONObject("user")
+        val savedNick = userObj?.optJSONObject("user_metadata")?.optString("nickname").orEmpty().trim()
+        val fallbackNick = if (method == AuthLoginMethod.PHONE) "手机用户 ${identifier.takeLast(4)}"
+        else identifier.substringBefore("@")
+
         val profile = UserProfile(
             id = userObj?.optString("id").orEmpty().ifBlank { UUID.randomUUID().toString() },
-            nickname = defaultNick,
+            nickname = savedNick.ifEmpty { fallbackNick },
             phone = userObj?.optString("phone")?.takeIf { it.isNotBlank() }
                 ?: if (method == AuthLoginMethod.PHONE) identifier else null,
             email = userObj?.optString("email")?.takeIf { it.isNotBlank() }
@@ -171,13 +108,93 @@ class AuthManager(context: Context) {
         profile
     }
 
-    fun updateNickname(newNick: String): UserProfile? {
-        val current = loadCurrentUser() ?: return null
-        val trimmed = newNick.trim()
-        if (trimmed.isEmpty()) return current
-        val updated = current.copy(nickname = trimmed)
-        saveUser(updated, null)
-        return updated
+    /** 2. Send 6-Digit Verification Code (For Registration / Password Reset) */
+    suspend fun sendVerificationCode(method: AuthLoginMethod, rawIdentifier: String) =
+        withContext(Dispatchers.IO) {
+            val identifier = normalizeIdentifier(method, rawIdentifier)
+            val payload = JSONObject().apply {
+                if (method == AuthLoginMethod.PHONE) put("phone", identifier) else put("email", identifier)
+                put("create_user", true)
+            }
+            supabaseRequest(
+                method = "POST",
+                urlStr = "$DEFAULT_SUPABASE_URL/auth/v1/otp",
+                payload = payload,
+                bearerToken = null,
+                loginMethod = method
+            )
+        }
+
+    /** 3. Verify 6-Digit OTP + Set User Password (Registration / Password Reset) */
+    suspend fun verifyOTPAndSetPassword(
+        method: AuthLoginMethod,
+        rawIdentifier: String,
+        code: String,
+        password: String,
+        confirmPassword: String,
+        nickname: String
+    ): UserProfile = withContext(Dispatchers.IO) {
+        val identifier = normalizeIdentifier(method, rawIdentifier)
+        val trimmedCode = code.trim()
+        require(trimmedCode.length == 6 && trimmedCode.all { it.isDigit() }) { "请输入 6 位数字验证码" }
+        val trimmedPwd = password.trim()
+        require(trimmedPwd.length >= 6) { "登录密码至少需要 6 位字符" }
+        require(trimmedPwd == confirmPassword.trim()) { "两次输入的密码不一致，请检查后重试" }
+
+        // Step A: Verify 6-digit OTP
+        val verifyPayload = JSONObject().apply {
+            if (method == AuthLoginMethod.PHONE) {
+                put("phone", identifier)
+                put("type", "sms")
+            } else {
+                put("email", identifier)
+                put("type", "email")
+            }
+            put("token", trimmedCode)
+        }
+        val verifyBody = supabaseRequest(
+            method = "POST",
+            urlStr = "$DEFAULT_SUPABASE_URL/auth/v1/verify",
+            payload = verifyPayload,
+            bearerToken = null,
+            loginMethod = method
+        )
+        val verifyObj = JSONObject(verifyBody)
+        val accessToken = verifyObj.optString("access_token")
+        require(accessToken.isNotBlank()) { "验证成功但未获取到登录凭证，请重试" }
+
+        val userObj = verifyObj.optJSONObject("user")
+        val finalNick = nickname.trim().ifEmpty {
+            userObj?.optJSONObject("user_metadata")?.optString("nickname").orEmpty().trim().ifEmpty {
+                if (method == AuthLoginMethod.PHONE) "手机用户 ${identifier.takeLast(4)}"
+                else identifier.substringBefore("@")
+            }
+        }
+
+        // Step B: Bind password & nickname to the verified user
+        val updatePayload = JSONObject().apply {
+            put("password", trimmedPwd)
+            put("data", JSONObject().put("nickname", finalNick))
+        }
+        supabaseRequest(
+            method = "PUT",
+            urlStr = "$DEFAULT_SUPABASE_URL/auth/v1/user",
+            payload = updatePayload,
+            bearerToken = accessToken,
+            loginMethod = method
+        )
+
+        val profile = UserProfile(
+            id = userObj?.optString("id").orEmpty().ifBlank { UUID.randomUUID().toString() },
+            nickname = finalNick,
+            phone = userObj?.optString("phone")?.takeIf { it.isNotBlank() }
+                ?: if (method == AuthLoginMethod.PHONE) identifier else null,
+            email = userObj?.optString("email")?.takeIf { it.isNotBlank() }
+                ?: if (method == AuthLoginMethod.EMAIL) identifier else null,
+            isCloudVerified = true
+        )
+        saveUser(profile, accessToken)
+        profile
     }
 
     fun signOut() {
@@ -185,21 +202,25 @@ class AuthManager(context: Context) {
     }
 
     fun deleteAccount() {
-        pendingDemoCode = null
-        pendingIdentifier = null
         prefs.edit().remove("user_profile_json").remove("access_token").apply()
     }
 
-    private fun supabasePost(urlStr: String, apiKey: String, payload: JSONObject): String {
+    private fun supabaseRequest(
+        method: String,
+        urlStr: String,
+        payload: JSONObject,
+        bearerToken: String?,
+        loginMethod: AuthLoginMethod
+    ): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
+            requestMethod = method
             doOutput = true
             connectTimeout = 15000
             readTimeout = 25000
             setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("apikey", apiKey)
-            if (!apiKey.startsWith("sb_publishable_")) {
-                setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("apikey", DEFAULT_SUPABASE_PUBLISHABLE_KEY)
+            if (!bearerToken.isNullOrBlank()) {
+                setRequestProperty("Authorization", "Bearer $bearerToken")
             }
         }
         conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
@@ -209,10 +230,14 @@ class AuthManager(context: Context) {
         if (code !in 200..299) {
             val lower = body.lowercase()
             val friendly = when {
-                lower.contains("hook") || lower.contains("unexpected_failure") || lower.contains("sms") ->
-                    "短信通道正在运营商企业资质审核中，请先切换上方「邮箱」使用 6 位邮箱验证码登录。"
+                lower.contains("invalid_credentials") || lower.contains("invalid login credentials") ->
+                    "账号或密码错误，请检查后重试（首次使用请切换到「注册」验证邮箱并设置密码）。"
+                loginMethod == AuthLoginMethod.PHONE && (lower.contains("hook") || lower.contains("unexpected_failure") || lower.contains("sms")) ->
+                    "短信通道正在运营商企业资质审核中，请先切换上方「邮箱」使用 6 位邮箱验证码。"
                 lower.contains("rate_limit") || code == 429 ->
                     "发送过于频繁，请 60 秒后再试。"
+                lower.contains("same_password") ->
+                    "新密码不能与旧密码相同。"
                 lower.contains("expired") || lower.contains("invalid") || lower.contains("token") ->
                     "验证码错误或已过期，请重新获取。"
                 else -> "服务暂时不可用，请检查网络或稍后重试。"

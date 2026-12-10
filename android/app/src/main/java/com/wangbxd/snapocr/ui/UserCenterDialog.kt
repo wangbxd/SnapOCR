@@ -40,11 +40,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.wangbxd.snapocr.model.AuthBackendMode
 import com.wangbxd.snapocr.model.AuthLoginMethod
 import com.wangbxd.snapocr.model.MembershipTier
 import com.wangbxd.snapocr.model.UserProfile
@@ -61,8 +61,11 @@ fun UserCenterDialog(
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    var isRegisterMode by remember { mutableStateOf(false) }
     var method by remember { mutableStateOf(AuthLoginMethod.EMAIL) }
     var identifier by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var nickname by remember { mutableStateOf("") }
     var agreed by remember { mutableStateOf(true) }
@@ -87,7 +90,16 @@ fun UserCenterDialog(
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text(if (currentUser != null) "个人中心" else "登录 / 注册", fontSize = 17.sp) },
+                    title = {
+                        Text(
+                            text = when {
+                                currentUser != null -> "个人中心"
+                                isRegisterMode -> "注册 / 重置密码"
+                                else -> "账号登录"
+                            },
+                            fontSize = 17.sp
+                        )
+                    },
                     actions = { TextButton(onClick = onDismiss) { Text("完成") } }
                 )
             }
@@ -101,8 +113,18 @@ fun UserCenterDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (currentUser == null) {
-                    Text("欢迎使用 SnapOCR", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Text("支持邮箱与手机号 6 位验证码登录/注册，与 iOS 端共用同一云端账号。", fontSize = 12.sp, color = Color.Gray)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !isRegisterMode,
+                            onClick = { isRegisterMode = false; errorMsg = null; hintMsg = null },
+                            label = { Text("密码登录") }
+                        )
+                        FilterChip(
+                            selected = isRegisterMode,
+                            onClick = { isRegisterMode = true; errorMsg = null; hintMsg = null },
+                            label = { Text("注册 / 重置密码") }
+                        )
+                    }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         AuthLoginMethod.entries.forEach { m ->
@@ -114,9 +136,9 @@ fun UserCenterDialog(
                         }
                     }
 
-                    if (method == AuthLoginMethod.PHONE) {
+                    if (method == AuthLoginMethod.PHONE && isRegisterMode) {
                         Text(
-                            text = "注：国内手机短信通道正在企业资质审核中，推荐优先使用「邮箱」获取 6 位验证码。",
+                            text = "注：国内手机短信通道正在企业资质审核中，推荐优先使用「邮箱」接收 6 位验证码。",
                             fontSize = 11.sp,
                             color = Color(0xFFD97706)
                         )
@@ -130,69 +152,120 @@ fun UserCenterDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (!isRegisterMode) {
                         OutlinedTextField(
-                            value = code,
-                            onValueChange = { if (it.length <= 6) code = it },
-                            label = { Text("6 位验证码") },
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("请输入登录密码") },
+                            visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        OutlinedButton(
+
+                        Button(
                             onClick = {
-                                isBusy = true; errorMsg = null; hintMsg = null
+                                isBusy = true; errorMsg = null
                                 scope.launch {
-                                    runCatching { authManager.sendVerificationCode(method, identifier) }
-                                        .onSuccess { demo ->
-                                            countdown = 60
-                                            if (demo.isNotEmpty()) {
-                                                code = demo
-                                                hintMsg = "【演示模式】验证码：$demo"
-                                            } else {
-                                                hintMsg = "6 位验证码已发送，请查收${if (method == AuthLoginMethod.EMAIL) "邮件" else "短信"}"
-                                            }
+                                    runCatching { authManager.signInWithPassword(method, identifier, password) }
+                                        .onSuccess { user ->
+                                            onUserChanged(user)
+                                            password = ""
                                         }
                                         .onFailure { errorMsg = it.message }
                                     isBusy = false
                                 }
                             },
-                            enabled = !isBusy && countdown == 0 && identifier.isNotBlank()
+                            enabled = !isBusy && identifier.isNotBlank() && password.length >= 6,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(if (countdown > 0) "${countdown}s" else "获取验证码")
+                            if (isBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            else Text("登录")
                         }
-                    }
 
-                    OutlinedTextField(
-                        value = nickname,
-                        onValueChange = { nickname = it },
-                        label = { Text("昵称（选填，首次注册生效）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = agreed, onCheckedChange = { agreed = it })
-                        Text("我已阅读并同意《用户协议》与《隐私政策》", fontSize = 12.sp, color = Color.Gray)
-                    }
-
-                    Button(
-                        onClick = {
-                            isBusy = true; errorMsg = null
-                            scope.launch {
-                                runCatching { authManager.verifyAndSignIn(method, identifier, code, nickname) }
-                                    .onSuccess { user ->
-                                        onUserChanged(user)
-                                        code = ""
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            TextButton(onClick = { isRegisterMode = true }) { Text("还没有账号？去注册", fontSize = 12.sp) }
+                            TextButton(onClick = { isRegisterMode = true }) { Text("忘记密码？", fontSize = 12.sp, color = Color.Gray) }
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = code,
+                                onValueChange = { if (it.length <= 6) code = it },
+                                label = { Text("6 位验证码") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    isBusy = true; errorMsg = null; hintMsg = null
+                                    scope.launch {
+                                        runCatching { authManager.sendVerificationCode(method, identifier) }
+                                            .onSuccess {
+                                                countdown = 60
+                                                hintMsg = "6 位验证码已发送，请查收${if (method == AuthLoginMethod.EMAIL) "邮件" else "短信"}"
+                                            }
+                                            .onFailure { errorMsg = it.message }
+                                        isBusy = false
                                     }
-                                    .onFailure { errorMsg = it.message }
-                                isBusy = false
+                                },
+                                enabled = !isBusy && countdown == 0 && identifier.isNotBlank()
+                            ) {
+                                Text(if (countdown > 0) "${countdown}s" else "获取验证码")
                             }
-                        },
-                        enabled = !isBusy && agreed && code.trim().length == 6,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (isBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        else Text("验证并登录 / 注册")
+                        }
+
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("设置登录密码（至少 6 位）") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = confirmPassword,
+                            onValueChange = { confirmPassword = it },
+                            label = { Text("再次确认登录密码") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = nickname,
+                            onValueChange = { nickname = it },
+                            label = { Text("昵称（选填）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = agreed, onCheckedChange = { agreed = it })
+                            Text("我已阅读并同意《用户协议》与《隐私政策》", fontSize = 12.sp, color = Color.Gray)
+                        }
+
+                        Button(
+                            onClick = {
+                                isBusy = true; errorMsg = null
+                                scope.launch {
+                                    runCatching {
+                                        authManager.verifyOTPAndSetPassword(
+                                            method, identifier, code, password, confirmPassword, nickname
+                                        )
+                                    }.onSuccess { user ->
+                                        onUserChanged(user)
+                                        code = ""; password = ""; confirmPassword = ""
+                                    }.onFailure { errorMsg = it.message }
+                                    isBusy = false
+                                }
+                            },
+                            enabled = !isBusy && agreed && code.trim().length == 6 && password.length >= 6 && confirmPassword.length >= 6,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            else Text("验证并完成注册 / 设置密码")
+                        }
                     }
 
                     hintMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFF2563EB)) }
@@ -208,14 +281,10 @@ fun UserCenterDialog(
                     ) {
                         Text(currentUser.nickname, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         Text(currentUser.displayAccount, fontSize = 13.sp, color = Color.Gray)
-                        Text(
-                            text = if (currentUser.isCloudVerified) "Supabase 云端已认证（双端互通）" else "本地演示账号",
-                            fontSize = 12.sp,
-                            color = if (currentUser.isCloudVerified) Color(0xFF16A34A) else Color(0xFFD97706)
-                        )
+                        Text("云端账号已安全认证（支持密码直登）", fontSize = 12.sp, color = Color(0xFF16A34A))
                     }
 
-                    Text("会员权益与收费方案（预留）", fontWeight = FontWeight.SemiBold)
+                    Text("会员权益", fontWeight = FontWeight.SemiBold)
                     MembershipTier.entries.forEach { tier ->
                         Column(
                             modifier = Modifier

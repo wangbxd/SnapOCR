@@ -151,7 +151,8 @@ d:\app\
       - Supabase Edge Function Secrets 已写入 **3 / 4**：`ALIYUN_SMS_TEMPLATE_CODE`（`SMS_340560546`，阿里云免费赠送已通过）、`ALIYUN_ACCESS_KEY_ID`、`ALIYUN_ACCESS_KEY_SECRET`。
       - **唯一剩余外部条件**：阿里云国内短信强制要求企业营业执照资质报备签名（个人账号自用资质被拒）；未来拿到审核通过的企业短信签名后，在 Supabase `Edge Functions → Secrets` 补填 `ALIYUN_SMS_SIGN_NAME`（不带 `【】`）即刻生效，App 无需重打（若个人免执照发国内短信可改接 Twilio）。
   - **已发布 `v0.2.1`（详见 `docs/V0.2.1-plan.md`）**：App 默认启用 Supabase 云端认证并预置公开 URL/Publishable Key，开箱即用 6 位真实邮箱验证码登录。
-  - **进行中 `v0.3.0`（详见 `docs/V0.3.0-android-plan.md`）**：同步推出 Android 版（`android/`），对齐 iOS 全部核心功能并新增 `.github/workflows/android-build.yml` 自动打包发布 `SnapOCR-Android.apk`。
+  - **已发布 `v0.3.0`（详见 `docs/V0.3.0-android-plan.md`）**：同步推出 Android 版（`android/`，`SnapOCR-Android.apk`），重构首页为底部 3 Tab 分类工作台，修复开屏底栏并隐藏开发者后端设置。
+  - **进行中 `v0.3.1`（详见 `docs/V0.3.1-plan.md`）**：登录与注册彻底拆分（登录走账号+密码 `/auth/v1/token?grant_type=password`，注册/重置走 6 位验证码 + `PUT /auth/v1/user` 设密），并同步换装全新趣味 3D AppIcon（iOS + Android）。
 - **后续可迭代方向（V0.2+）**：
   - 识别与修图历史记录本地持久化（查看/重新编辑/删除）
   - 拍照/选图前的图片裁剪与旋转预处理

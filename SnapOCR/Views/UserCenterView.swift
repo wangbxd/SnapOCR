@@ -1,12 +1,22 @@
 import SwiftUI
 
+private enum AuthPageMode: String, CaseIterable, Identifiable {
+    case login = "密码登录"
+    case register = "注册 / 重置密码"
+
+    var id: String { rawValue }
+}
+
 struct UserCenterView: View {
     @ObservedObject var authManager: AuthManager
     var embeddedInTab: Bool = false
     @Environment(\.dismiss) private var dismiss
 
+    @State private var pageMode: AuthPageMode = .login
     @State private var loginMethod: AuthLoginMethod = .email
     @State private var identifierInput: String = ""
+    @State private var passwordInput: String = ""
+    @State private var confirmPasswordInput: String = ""
     @State private var codeInput: String = ""
     @State private var nicknameInput: String = ""
     @State private var agreedToTerms: Bool = true
@@ -28,10 +38,10 @@ struct UserCenterView: View {
                 if let user = authManager.currentUser {
                     loggedInView(user: user)
                 } else {
-                    loginRegisterView
+                    authContainerView
                 }
             }
-            .navigationTitle(authManager.isLoggedIn ? "个人中心" : "登录 / 注册")
+            .navigationTitle(authManager.isLoggedIn ? "个人中心" : (pageMode == .login ? "账号登录" : "注册账号"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if !embeddedInTab {
@@ -78,21 +88,26 @@ struct UserCenterView: View {
         }
     }
 
-    // MARK: - Login / Register View (Clean Customer-Facing UI)
+    // MARK: - Split Login (Password) & Register (6-Digit OTP + Set Password)
 
-    private var loginRegisterView: some View {
+    private var authContainerView: some View {
         Form {
             Section {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("欢迎使用 SnapOCR")
-                        .font(.headline)
-                    Text("支持邮箱与手机号 6 位验证码快捷登录/注册，未注册账号验证通过后自动创建。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                Picker("模式", selection: $pageMode) {
+                    ForEach(AuthPageMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
                 }
-                .padding(.vertical, 4)
+                .pickerStyle(.segmented)
+                .onChange(of: pageMode) { _ in
+                    codeInput = ""
+                    passwordInput = ""
+                    confirmPasswordInput = ""
+                    errorMessage = nil
+                    infoMessage = nil
+                }
 
-                Picker("验证方式", selection: $loginMethod) {
+                Picker("账号类型", selection: $loginMethod) {
                     Text("邮箱（推荐）").tag(AuthLoginMethod.email)
                     Text("手机号").tag(AuthLoginMethod.phone)
                 }
@@ -102,8 +117,8 @@ struct UserCenterView: View {
                     codeInput = ""
                 }
 
-                if loginMethod == .phone {
-                    Text("注：国内手机短信通道正在企业资质审核中，推荐优先使用「邮箱」获取 6 位验证码。")
+                if loginMethod == .phone && pageMode == .register {
+                    Text("注：国内手机短信通道正在企业资质审核中，推荐优先使用「邮箱」接收 6 位验证码。")
                         .font(.caption2)
                         .foregroundStyle(Color.orange)
                 }
@@ -113,52 +128,106 @@ struct UserCenterView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
 
-                HStack {
-                    TextField("6 位验证码", text: $codeInput)
-                        .keyboardType(.numberPad)
+                if pageMode == .login {
+                    SecureField("请输入登录密码", text: $passwordInput)
                         .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
 
                     Button {
-                        sendOTP()
+                        submitPasswordLogin()
                     } label: {
-                        Text(countdownSeconds > 0 ? "\(countdownSeconds)s 后重发" : "获取验证码")
-                            .font(.subheadline)
-                            .fontWeight(.medium)
+                        HStack {
+                            Spacer()
+                            if isBusy {
+                                ProgressView()
+                            } else {
+                                Text("登录")
+                                    .fontWeight(.semibold)
+                            }
+                            Spacer()
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(isBusy || countdownSeconds > 0 || identifierInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isBusy || identifierInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || passwordInput.count < 6)
 
-                TextField("昵称（选填，首次注册生效）", text: $nicknameInput)
-
-                if let hint = authManager.lastDemoCodeHint {
-                    Text(hint)
+                    HStack {
+                        Button("还没有账号？去注册") {
+                            pageMode = .register
+                        }
                         .font(.caption)
-                        .foregroundStyle(Color.blue)
-                }
 
-                Toggle(isOn: $agreedToTerms) {
-                    Text("我已阅读并同意《用户协议》与《隐私政策》")
+                        Spacer()
+
+                        Button("忘记密码？") {
+                            pageMode = .register
+                        }
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                }
-
-                Button {
-                    submitVerifyAndLogin()
-                } label: {
-                    HStack {
-                        Spacer()
-                        if isBusy {
-                            ProgressView()
-                        } else {
-                            Text("验证并登录 / 注册")
-                                .fontWeight(.semibold)
-                        }
-                        Spacer()
                     }
+                } else {
+                    HStack {
+                        TextField("6 位验证码", text: $codeInput)
+                            .keyboardType(.numberPad)
+                            .textInputAutocapitalization(.never)
+
+                        Button {
+                            sendOTP()
+                        } label: {
+                            Text(countdownSeconds > 0 ? "\(countdownSeconds)s 后重发" : "获取验证码")
+                                .font(.subheadline)
+                                .fontWeight(.medium)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isBusy || countdownSeconds > 0 || identifierInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    SecureField("设置登录密码（至少 6 位）", text: $passwordInput)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    SecureField("再次确认登录密码", text: $confirmPasswordInput)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    TextField("昵称（选填）", text: $nicknameInput)
+
+                    if let hint = authManager.lastDemoCodeHint {
+                        Text(hint)
+                            .font(.caption)
+                            .foregroundStyle(Color.blue)
+                    }
+
+                    Toggle(isOn: $agreedToTerms) {
+                        Text("我已阅读并同意《用户协议》与《隐私政策》")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Button {
+                        submitRegisterAndSetPassword()
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isBusy {
+                                ProgressView()
+                            } else {
+                                Text("验证并完成注册 / 设置密码")
+                                    .fontWeight(.semibold)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(
+                        isBusy ||
+                        !agreedToTerms ||
+                        codeInput.trimmingCharacters(in: .whitespacesAndNewlines).count != 6 ||
+                        passwordInput.count < 6 ||
+                        confirmPasswordInput.count < 6
+                    )
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(isBusy || !agreedToTerms || codeInput.trimmingCharacters(in: .whitespacesAndNewlines).count != 6)
+            } header: {
+                Text(pageMode == .login ? "输入账号与密码直接登录" : "先通过 6 位验证码验证，再设置登录密码")
             }
 
             if let info = infoMessage {
@@ -196,7 +265,7 @@ struct UserCenterView: View {
                         Text(user.displayAccount)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("云端账号已安全认证")
+                        Text("云端账号已安全认证（支持密码直登）")
                             .font(.caption2)
                             .foregroundStyle(Color.green)
                     }
@@ -243,21 +312,42 @@ struct UserCenterView: View {
 
     // MARK: - Actions
 
+    private func submitPasswordLogin() {
+        isBusy = true
+        errorMessage = nil
+        infoMessage = nil
+        Task {
+            do {
+                try await authManager.signInWithPassword(
+                    method: loginMethod,
+                    rawIdentifier: identifierInput,
+                    password: passwordInput
+                )
+                await MainActor.run {
+                    isBusy = false
+                    passwordInput = ""
+                }
+            } catch {
+                await MainActor.run {
+                    isBusy = false
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
     private func sendOTP() {
         isBusy = true
         errorMessage = nil
         infoMessage = nil
         Task {
             do {
-                let demoCode = try await authManager.sendVerificationCode(
+                try await authManager.sendVerificationCode(
                     method: loginMethod,
                     rawIdentifier: identifierInput
                 )
                 await MainActor.run {
                     isBusy = false
-                    if !demoCode.isEmpty {
-                        codeInput = demoCode
-                    }
                     startCountdown()
                 }
             } catch {
@@ -269,21 +359,25 @@ struct UserCenterView: View {
         }
     }
 
-    private func submitVerifyAndLogin() {
+    private func submitRegisterAndSetPassword() {
         isBusy = true
         errorMessage = nil
         infoMessage = nil
         Task {
             do {
-                try await authManager.verifyAndSignIn(
+                try await authManager.verifyOTPAndSetPassword(
                     method: loginMethod,
                     rawIdentifier: identifierInput,
                     code: codeInput,
+                    password: passwordInput,
+                    confirmPassword: confirmPasswordInput,
                     nickname: nicknameInput
                 )
                 await MainActor.run {
                     isBusy = false
                     codeInput = ""
+                    passwordInput = ""
+                    confirmPasswordInput = ""
                 }
             } catch {
                 await MainActor.run {

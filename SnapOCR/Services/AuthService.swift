@@ -5,6 +5,8 @@ enum AuthError: LocalizedError {
     case invalidPhone
     case invalidEmail
     case invalidCode
+    case weakPassword
+    case passwordMismatch
     case codeExpiredOrMismatch
     case missingSupabaseConfig
     case serverError(String)
@@ -17,12 +19,16 @@ enum AuthError: LocalizedError {
             return "请输入有效的邮箱地址。"
         case .invalidCode:
             return "请输入 6 位数字验证码。"
+        case .weakPassword:
+            return "登录密码至少需要 6 位字符。"
+        case .passwordMismatch:
+            return "两次输入的密码不一致，请检查后重试。"
         case .codeExpiredOrMismatch:
             return "验证码错误或已过期，请重新获取。"
         case .missingSupabaseConfig:
-            return "尚未配置 Supabase Project URL 或 Anon Key，请先填写或切换回「本地演示模式」。"
+            return "认证服务暂未配置，请稍后再试。"
         case .serverError(let msg):
-            return "云端认证失败：\(msg)"
+            return msg
         }
     }
 }
@@ -51,10 +57,6 @@ final class AuthManager: ObservableObject {
         }
     }
     @Published var lastDemoCodeHint: String?
-
-    private var pendingDemoCode: String?
-    private var pendingIdentifier: String?
-    private var pendingCodeExpiry: Date?
 
     private init() {
         let savedMode = UserDefaults.standard.string(forKey: backendModeDefaultsKey)
@@ -114,61 +116,111 @@ final class AuthManager: ObservableObject {
         }
     }
 
-    // MARK: - Send OTP Verification Code
+    // MARK: - 1. Password Login (Account + Password)
 
-    func sendVerificationCode(method: AuthLoginMethod, rawIdentifier: String) async throws -> String {
+    func signInWithPassword(
+        method: AuthLoginMethod,
+        rawIdentifier: String,
+        password: String
+    ) async throws {
         let identifier = try normalizedIdentifier(method: method, raw: rawIdentifier)
+        let trimmedPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedPassword.count >= 6 else {
+            throw AuthError.weakPassword
+        }
 
-        switch backendMode {
-        case .demoLocal:
-            let code = String(format: "%06d", Int.random(in: 100000...999999))
-            pendingDemoCode = code
-            pendingIdentifier = identifier
-            pendingCodeExpiry = Date().addingTimeInterval(300)
-            await MainActor.run {
-                lastDemoCodeHint = "【演示模式】验证码为 \(code)（5 分钟有效；接入 Supabase 后将下发真实短信/邮件）"
-            }
-            return code
+        let base = supabaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let anonKey = supabaseAnonKey
+        guard !base.isEmpty, !anonKey.isEmpty,
+              let url = URL(string: "\(base)/auth/v1/token?grant_type=password") else {
+            throw AuthError.missingSupabaseConfig
+        }
 
-        case .supabaseCloud:
-            let base = supabaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-            let anonKey = supabaseAnonKey
-            guard !base.isEmpty, !anonKey.isEmpty, let url = URL(string: "\(base)/auth/v1/otp") else {
-                throw AuthError.missingSupabaseConfig
-            }
+        let payload: [String: Any] = (method == .phone)
+            ? ["phone": identifier, "password": trimmedPassword]
+            : ["email": identifier, "password": trimmedPassword]
 
-            let payload: [String: Any] = (method == .phone)
-                ? ["phone": identifier, "create_user": true]
-                : ["email": identifier, "create_user": true]
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 25
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(anonKey, forHTTPHeaderField: "apikey")
+        if !anonKey.hasPrefix("sb_publishable_") {
+            request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.timeoutInterval = 25
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue(anonKey, forHTTPHeaderField: "apikey")
-            if !anonKey.hasPrefix("sb_publishable_") {
-                request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
-            }
-            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let rawMsg = String(data: data, encoding: .utf8) ?? ""
+            throw AuthError.serverError(friendlyAuthErrorMessage(raw: rawMsg, method: method))
+        }
 
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                let rawMsg = String(data: data, encoding: .utf8) ?? ""
-                throw AuthError.serverError(friendlyAuthErrorMessage(raw: rawMsg, method: method))
-            }
-            await MainActor.run {
-                lastDemoCodeHint = "验证码已发送至 \(identifier)，请查收\(method == .phone ? "短信" : "邮件")。"
-            }
-            return ""
+        let decoded = try JSONDecoder().decode(SupabaseAuthResponse.self, from: data)
+        let uid = decoded.user?.id ?? UUID().uuidString
+        let savedNick = decoded.user?.user_metadata?["nickname"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackNick = (method == .phone)
+            ? "手机用户 \(identifier.suffix(4))"
+            : String(identifier.split(separator: "@").first ?? "用户")
+
+        let profile = UserProfile(
+            id: uid,
+            nickname: (savedNick?.isEmpty == false) ? savedNick! : fallbackNick,
+            phone: decoded.user?.phone ?? (method == .phone ? identifier : nil),
+            email: decoded.user?.email ?? (method == .email ? identifier : nil),
+            tier: .free,
+            createdAt: Date(),
+            isCloudVerified: true
+        )
+        saveProfile(profile, token: decoded.access_token ?? "")
+        await MainActor.run {
+            lastDemoCodeHint = nil
         }
     }
 
-    // MARK: - Verify OTP & Login / Register
+    // MARK: - 2. Send 6-Digit OTP (For Registration / Password Reset)
 
-    func verifyAndSignIn(
+    func sendVerificationCode(method: AuthLoginMethod, rawIdentifier: String) async throws {
+        let identifier = try normalizedIdentifier(method: method, raw: rawIdentifier)
+        let base = supabaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let anonKey = supabaseAnonKey
+        guard !base.isEmpty, !anonKey.isEmpty, let url = URL(string: "\(base)/auth/v1/otp") else {
+            throw AuthError.missingSupabaseConfig
+        }
+
+        let payload: [String: Any] = (method == .phone)
+            ? ["phone": identifier, "create_user": true]
+            : ["email": identifier, "create_user": true]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 25
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(anonKey, forHTTPHeaderField: "apikey")
+        if !anonKey.hasPrefix("sb_publishable_") {
+            request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let rawMsg = String(data: data, encoding: .utf8) ?? ""
+            throw AuthError.serverError(friendlyAuthErrorMessage(raw: rawMsg, method: method))
+        }
+
+        await MainActor.run {
+            lastDemoCodeHint = "6 位验证码已发送至 \(identifier)，请查收\(method == .phone ? "短信" : "邮件")。"
+        }
+    }
+
+    // MARK: - 3. Verify 6-Digit OTP + Set Password (Register or Reset Password)
+
+    func verifyOTPAndSetPassword(
         method: AuthLoginMethod,
         rawIdentifier: String,
         code: String,
+        password: String,
+        confirmPassword: String,
         nickname: String? = nil
     ) async throws {
         let identifier = try normalizedIdentifier(method: method, raw: rawIdentifier)
@@ -176,90 +228,85 @@ final class AuthManager: ObservableObject {
         guard trimmedCode.count == 6, trimmedCode.allSatisfy(\.isNumber) else {
             throw AuthError.invalidCode
         }
+        let trimmedPassword = password.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedPassword.count >= 6 else {
+            throw AuthError.weakPassword
+        }
+        guard trimmedPassword == confirmPassword.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            throw AuthError.passwordMismatch
+        }
 
-        switch backendMode {
-        case .demoLocal:
-            guard let expected = pendingDemoCode,
-                  let expiry = pendingCodeExpiry,
-                  pendingIdentifier == identifier,
-                  Date() <= expiry,
-                  trimmedCode == expected else {
-                throw AuthError.codeExpiredOrMismatch
-            }
+        let base = supabaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let anonKey = supabaseAnonKey
+        guard !base.isEmpty, !anonKey.isEmpty,
+              let verifyURL = URL(string: "\(base)/auth/v1/verify"),
+              let updateUserURL = URL(string: "\(base)/auth/v1/user") else {
+            throw AuthError.missingSupabaseConfig
+        }
 
-            let defaultNick = (nickname?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-                ?? (method == .phone ? "手机用户 \(identifier.suffix(4))" : String(identifier.split(separator: "@").first ?? "用户"))
+        // Step A: Verify 6-digit OTP to get authenticated user access_token
+        let verifyPayload: [String: Any] = (method == .phone)
+            ? ["phone": identifier, "token": trimmedCode, "type": "sms"]
+            : ["email": identifier, "token": trimmedCode, "type": "email"]
 
-            let profile = UserProfile(
-                id: UUID().uuidString,
-                nickname: defaultNick,
-                phone: method == .phone ? identifier : nil,
-                email: method == .email ? identifier : nil,
-                tier: .free,
-                createdAt: Date(),
-                isCloudVerified: false
-            )
-            saveProfile(profile, token: "demo_local_token")
-            pendingDemoCode = nil
-            await MainActor.run {
-                lastDemoCodeHint = nil
-            }
+        var verifyReq = URLRequest(url: verifyURL)
+        verifyReq.httpMethod = "POST"
+        verifyReq.timeoutInterval = 25
+        verifyReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        verifyReq.setValue(anonKey, forHTTPHeaderField: "apikey")
+        if !anonKey.hasPrefix("sb_publishable_") {
+            verifyReq.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+        }
+        verifyReq.httpBody = try JSONSerialization.data(withJSONObject: verifyPayload)
 
-        case .supabaseCloud:
-            let base = supabaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-            let anonKey = supabaseAnonKey
-            guard !base.isEmpty, !anonKey.isEmpty, let url = URL(string: "\(base)/auth/v1/verify") else {
-                throw AuthError.missingSupabaseConfig
-            }
+        let (verifyData, verifyResp) = try await URLSession.shared.data(for: verifyReq)
+        guard let http = verifyResp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let rawMsg = String(data: verifyData, encoding: .utf8) ?? ""
+            throw AuthError.serverError(friendlyAuthErrorMessage(raw: rawMsg, method: method))
+        }
 
-            let payload: [String: Any] = (method == .phone)
-                ? ["phone": identifier, "token": trimmedCode, "type": "sms"]
-                : ["email": identifier, "token": trimmedCode, "type": "email"]
+        let decoded = try JSONDecoder().decode(SupabaseAuthResponse.self, from: verifyData)
+        guard let accessToken = decoded.access_token, !accessToken.isEmpty else {
+            throw AuthError.serverError("验证成功但未获取到登录凭证，请重试。")
+        }
 
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.timeoutInterval = 25
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue(anonKey, forHTTPHeaderField: "apikey")
-            if !anonKey.hasPrefix("sb_publishable_") {
-                request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
-            }
-            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let finalNick = (nickname?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? decoded.user?.user_metadata?["nickname"]
+            ?? (method == .phone ? "手机用户 \(identifier.suffix(4))" : String(identifier.split(separator: "@").first ?? "用户"))
 
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                let rawMsg = String(data: data, encoding: .utf8) ?? ""
-                throw AuthError.serverError(friendlyAuthErrorMessage(raw: rawMsg, method: method))
-            }
+        // Step B: Bind password & nickname to the verified Supabase user account
+        let updatePayload: [String: Any] = [
+            "password": trimmedPassword,
+            "data": ["nickname": finalNick]
+        ]
 
-            struct SupabaseVerifyResponse: Decodable {
-                struct UserObj: Decodable {
-                    let id: String
-                    let email: String?
-                    let phone: String?
-                }
-                let access_token: String?
-                let user: UserObj?
-            }
+        var updateReq = URLRequest(url: updateUserURL)
+        updateReq.httpMethod = "PUT"
+        updateReq.timeoutInterval = 25
+        updateReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        updateReq.setValue(anonKey, forHTTPHeaderField: "apikey")
+        updateReq.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        updateReq.httpBody = try JSONSerialization.data(withJSONObject: updatePayload)
 
-            let decoded = try JSONDecoder().decode(SupabaseVerifyResponse.self, from: data)
-            let uid = decoded.user?.id ?? UUID().uuidString
-            let defaultNick = (nickname?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-                ?? (method == .phone ? "手机用户 \(identifier.suffix(4))" : String(identifier.split(separator: "@").first ?? "用户"))
+        let (updateData, updateResp) = try await URLSession.shared.data(for: updateReq)
+        guard let updateHttp = updateResp as? HTTPURLResponse, (200..<300).contains(updateHttp.statusCode) else {
+            let rawMsg = String(data: updateData, encoding: .utf8) ?? ""
+            throw AuthError.serverError(friendlyAuthErrorMessage(raw: rawMsg, method: method))
+        }
 
-            let profile = UserProfile(
-                id: uid,
-                nickname: defaultNick,
-                phone: decoded.user?.phone ?? (method == .phone ? identifier : nil),
-                email: decoded.user?.email ?? (method == .email ? identifier : nil),
-                tier: .free,
-                createdAt: Date(),
-                isCloudVerified: true
-            )
-            saveProfile(profile, token: decoded.access_token ?? "")
-            await MainActor.run {
-                lastDemoCodeHint = nil
-            }
+        let uid = decoded.user?.id ?? UUID().uuidString
+        let profile = UserProfile(
+            id: uid,
+            nickname: finalNick,
+            phone: decoded.user?.phone ?? (method == .phone ? identifier : nil),
+            email: decoded.user?.email ?? (method == .email ? identifier : nil),
+            tier: .free,
+            createdAt: Date(),
+            isCloudVerified: true
+        )
+        saveProfile(profile, token: accessToken)
+        await MainActor.run {
+            lastDemoCodeHint = nil
         }
     }
 
@@ -285,21 +332,36 @@ final class AuthManager: ObservableObject {
     func deleteAccount() {
         KeychainStore.delete(account: profileKeychainAccount)
         KeychainStore.delete(account: tokenKeychainAccount)
-        pendingDemoCode = nil
-        pendingIdentifier = nil
         DispatchQueue.main.async {
             self.currentUser = nil
             self.lastDemoCodeHint = nil
         }
     }
 
+    private struct SupabaseAuthResponse: Decodable {
+        struct UserObj: Decodable {
+            let id: String
+            let email: String?
+            let phone: String?
+            let user_metadata: [String: String]?
+        }
+        let access_token: String?
+        let user: UserObj?
+    }
+
     private func friendlyAuthErrorMessage(raw: String, method: AuthLoginMethod) -> String {
         let lower = raw.lowercased()
+        if lower.contains("invalid_credentials") || lower.contains("invalid login credentials") {
+            return "账号或密码错误，请检查后重试（首次使用请切换到「注册」验证邮箱并设置密码）。"
+        }
         if method == .phone && (lower.contains("hook") || lower.contains("unexpected_failure") || lower.contains("sms")) {
-            return "短信通道正在运营商企业资质审核中，请先切换上方「邮箱」使用 6 位邮箱验证码登录。"
+            return "短信通道正在运营商企业资质审核中，请先切换上方「邮箱」使用 6 位邮箱验证码。"
         }
         if lower.contains("rate_limit") || lower.contains("over_email_send_rate_limit") || lower.contains("429") {
             return "发送过于频繁，请 60 秒后再试。"
+        }
+        if lower.contains("same_password") {
+            return "新密码不能与旧密码相同。"
         }
         if lower.contains("expired") || lower.contains("invalid") || lower.contains("token") {
             return "验证码错误或已过期，请重新获取。"
