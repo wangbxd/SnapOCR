@@ -57,12 +57,10 @@ jobs:
           cat <<'EOF' > release-notes.md
           ## SnapOCR Release (iOS + Android 双端同步发布)
 
-          ### 更新内容（V0.4.0 高级质感 UI 重塑 · 双端同步）
-          - **沉浸式暗房修图工作台 + Before/After 滑动对比线**：深黑暗房画布占比 75%+，底部悬浮毛玻璃专业工具栏，修图后支持手指左右拖动发光竖线丝滑对比原图与修后效果
-          - **OCR 科技激光扫描动效 + 触感反馈**：识图时在照片上扫过科技青蓝激光线，搭配 iPhone 线性马达微震动反馈
-          - **登录页与个人中心大厂视觉重塑**：居中 3D 萌趣新图标 + 柔光光环登录卡片，登录后展示黑金渐变 VIP 权益卡片
-          - **首页最近作品画廊（本地历史持久化）**：自动记录最近识字/修图作品，支持一键回看继续编辑
-          - **Android 同步升级**：安卓端同步升级为底部 3 Tab 分类工作台、暗房沉浸画布与激光扫描动效
+          ### 更新内容（V0.4.1 Google 一键登录 · 告别接码烦恼）
+          - **Google 账号一键登录（iOS + Android 双端同步）**：基于 Supabase OAuth 与系统原生安全登录窗口（`ASWebAuthenticationSession` / Deep Link `snapocr://auth/callback`），无需第三方 SDK、兼容 Windows 免费 Sideloadly 装机
+          - **精简登录/注册界面**：隐藏未开通的国内手机号短信入口，默认提供「Google 一键登录」+「邮箱 6 位验证码注册 / 密码登录」
+          - **完整保留 V0.4.0 旗舰视觉体验**：暗房沉浸式修图工作台、Before/After 滑动对比线、激光扫描动效、黑金 VIP 卡与首页作品画廊
 
           ### 安装方式
           - **Android 手机**：直接下载下方 **Assets** 中的 SnapOCR-Android.apk 点开安装即可

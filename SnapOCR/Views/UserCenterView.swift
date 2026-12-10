@@ -135,6 +135,53 @@ struct UserCenterView: View {
 
             // Main Auth Card
             VStack(spacing: 16) {
+                // Google One-Tap OAuth Button
+                Button {
+                    HapticFeedback.light()
+                    submitGoogleLogin()
+                } label: {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: 24, height: 24)
+                            Text("G")
+                                .font(.system(size: 14, weight: .black, design: .rounded))
+                                .foregroundStyle(
+                                    LinearGradient(
+                                        colors: [Color.red, Color.orange, Color.green, Color.blue],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        }
+                        if isBusy {
+                            ProgressView().tint(Color.primary)
+                        } else {
+                            Text("使用 Google 账号一键登录")
+                                .font(.subheadline)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(Color.primary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+                    )
+                }
+                .disabled(isBusy)
+
+                HStack(spacing: 10) {
+                    Rectangle().fill(Color.secondary.opacity(0.22)).frame(height: 0.8)
+                    Text("或使用邮箱账号")
+                        .font(.caption2)
+                        .foregroundStyle(Color.secondary)
+                    Rectangle().fill(Color.secondary.opacity(0.22)).frame(height: 0.8)
+                }
+
                 Picker("模式", selection: $pageMode) {
                     ForEach(AuthPageMode.allCases) { mode in
                         Text(mode.rawValue).tag(mode)
@@ -149,27 +196,11 @@ struct UserCenterView: View {
                     infoMessage = nil
                 }
 
-                HStack(spacing: 8) {
-                    methodPill(title: "邮箱（推荐）", icon: "envelope.fill", method: .email)
-                    methodPill(title: "手机号", icon: "iphone", method: .phone)
-                }
-
-                if loginMethod == .phone && pageMode == .register {
-                    HStack(spacing: 6) {
-                        Image(systemName: "info.circle.fill")
-                            .foregroundStyle(Color.orange)
-                        Text("国内短信通道企业资质审核中，推荐优先使用「邮箱」注册。")
-                            .font(.caption2)
-                            .foregroundStyle(Color.orange)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
                 styledInputField(
-                    icon: loginMethod == .email ? "envelope" : "phone",
-                    placeholder: loginMethod.placeholder,
+                    icon: "envelope",
+                    placeholder: "请输入邮箱地址（如 name@example.com）",
                     text: $identifierInput,
-                    keyboard: loginMethod == .phone ? .phonePad : .emailAddress
+                    keyboard: .emailAddress
                 )
 
                 if pageMode == .login {
@@ -545,6 +576,30 @@ struct UserCenterView: View {
     }
 
     // MARK: - Actions
+
+    private func submitGoogleLogin() {
+        isBusy = true
+        errorMessage = nil
+        infoMessage = nil
+        Task {
+            do {
+                try await authManager.signInWithGoogle()
+                await MainActor.run {
+                    isBusy = false
+                    HapticFeedback.success()
+                }
+            } catch AuthError.oauthCancelled {
+                await MainActor.run {
+                    isBusy = false
+                }
+            } catch {
+                await MainActor.run {
+                    isBusy = false
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
 
     private func submitPasswordLogin() {
         isBusy = true

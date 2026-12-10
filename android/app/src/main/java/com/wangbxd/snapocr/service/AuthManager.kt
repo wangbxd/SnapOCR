@@ -1,6 +1,7 @@
 package com.wangbxd.snapocr.service
 
 import android.content.Context
+import android.net.Uri
 import com.wangbxd.snapocr.model.AuthLoginMethod
 import com.wangbxd.snapocr.model.MembershipTier
 import com.wangbxd.snapocr.model.UserProfile
@@ -9,6 +10,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.util.UUID
 
 class AuthManager(context: Context) {
@@ -195,6 +197,75 @@ class AuthManager(context: Context) {
         )
         saveUser(profile, accessToken)
         profile
+    }
+
+    /** 4. Google OAuth One-Tap Sign In */
+    fun googleOAuthUrl(): String {
+        return "$DEFAULT_SUPABASE_URL/auth/v1/authorize?provider=google&redirect_to=snapocr%3A%2F%2Fauth%2Fcallback"
+    }
+
+    suspend fun completeOAuthCallback(uri: Uri): UserProfile = withContext(Dispatchers.IO) {
+        val params = parseOAuthParams(uri)
+        val errDesc = params["error_description"] ?: params["error"]
+        if (!errDesc.isNullOrBlank()) {
+            error("Google 登录失败：$errDesc")
+        }
+        val accessToken = params["access_token"]
+        require(!accessToken.isNullOrBlank()) {
+            "未获取到登录凭证，请确认 Supabase 已开启 Google 登录并配置了回调地址 snapocr://auth/callback。"
+        }
+
+        val conn = (URL("$DEFAULT_SUPABASE_URL/auth/v1/user").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15000
+            readTimeout = 25000
+            setRequestProperty("apikey", DEFAULT_SUPABASE_PUBLISHABLE_KEY)
+            setRequestProperty("Authorization", "Bearer $accessToken")
+        }
+        val code = conn.responseCode
+        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader()?.readText().orEmpty()
+        if (code !in 200..299) {
+            error("拉取 Google 用户信息失败，请稍后重试。")
+        }
+
+        val userObj = JSONObject(body)
+        val emailStr = userObj.optString("email").takeIf { it.isNotBlank() }
+        val meta = userObj.optJSONObject("user_metadata")
+        val displayNick = listOfNotNull(
+            meta?.optString("full_name")?.takeIf { it.isNotBlank() },
+            meta?.optString("name")?.takeIf { it.isNotBlank() },
+            meta?.optString("nickname")?.takeIf { it.isNotBlank() },
+            emailStr?.substringBefore("@")
+        ).firstOrNull() ?: "Google 用户"
+
+        val profile = UserProfile(
+            id = userObj.optString("id").ifBlank { UUID.randomUUID().toString() },
+            nickname = displayNick,
+            phone = userObj.optString("phone").takeIf { it.isNotBlank() },
+            email = emailStr,
+            isCloudVerified = true
+        )
+        saveUser(profile, accessToken)
+        profile
+    }
+
+    private fun parseOAuthParams(uri: Uri): Map<String, String> {
+        val result = mutableMapOf<String, String>()
+        fun parsePairs(raw: String?) {
+            if (raw.isNullOrBlank()) return
+            raw.split("&").forEach { pair ->
+                val idx = pair.indexOf('=')
+                if (idx > 0) {
+                    val k = URLDecoder.decode(pair.substring(0, idx), "UTF-8")
+                    val v = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                    result[k] = v
+                }
+            }
+        }
+        parsePairs(uri.encodedQuery)
+        parsePairs(uri.encodedFragment)
+        return result
     }
 
     fun signOut() {

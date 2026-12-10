@@ -1,5 +1,7 @@
+import AuthenticationServices
 import Combine
 import Foundation
+import UIKit
 
 enum AuthError: LocalizedError {
     case invalidPhone
@@ -9,6 +11,7 @@ enum AuthError: LocalizedError {
     case passwordMismatch
     case codeExpiredOrMismatch
     case missingSupabaseConfig
+    case oauthCancelled
     case serverError(String)
 
     var errorDescription: String? {
@@ -27,9 +30,21 @@ enum AuthError: LocalizedError {
             return "验证码错误或已过期，请重新获取。"
         case .missingSupabaseConfig:
             return "认证服务暂未配置，请稍后再试。"
+        case .oauthCancelled:
+            return "已取消登录。"
         case .serverError(let msg):
             return msg
         }
+    }
+}
+
+private final class WebAuthPresentationContext: NSObject, ASWebAuthenticationPresentationContextProviding {
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let keyWindow = scenes.flatMap({ $0.windows }).first(where: { $0.isKeyWindow }) {
+            return keyWindow
+        }
+        return scenes.first?.windows.first ?? ASPresentationAnchor()
     }
 }
 
@@ -308,6 +323,148 @@ final class AuthManager: ObservableObject {
         await MainActor.run {
             lastDemoCodeHint = nil
         }
+    }
+
+    private var activeWebAuthSession: ASWebAuthenticationSession?
+    private let webAuthContextProvider = WebAuthPresentationContext()
+
+    // MARK: - 4. Google OAuth One-Tap Sign In (Supabase + ASWebAuthenticationSession)
+
+    func signInWithGoogle() async throws {
+        let base = supabaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let anonKey = supabaseAnonKey
+        guard !base.isEmpty, !anonKey.isEmpty else {
+            throw AuthError.missingSupabaseConfig
+        }
+
+        let callbackScheme = "snapocr"
+        let redirectEncoded = "snapocr%3A%2F%2Fauth%2Fcallback"
+        guard let authorizeURL = URL(string: "\(base)/auth/v1/authorize?provider=google&redirect_to=\(redirectEncoded)") else {
+            throw AuthError.missingSupabaseConfig
+        }
+
+        let callbackURL: URL = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.main.async {
+                let session = ASWebAuthenticationSession(
+                    url: authorizeURL,
+                    callbackURLScheme: callbackScheme
+                ) { [weak self] url, error in
+                    self?.activeWebAuthSession = nil
+                    if let authError = error as? ASWebAuthenticationSessionError,
+                       authError.code == .canceledLogin {
+                        continuation.resume(throwing: AuthError.oauthCancelled)
+                        return
+                    }
+                    if let error = error {
+                        continuation.resume(throwing: AuthError.serverError("Google 登录未完成：\(error.localizedDescription)"))
+                        return
+                    }
+                    guard let callback = url else {
+                        continuation.resume(throwing: AuthError.serverError("未收到登录回调，请重试。"))
+                        return
+                    }
+                    continuation.resume(returning: callback)
+                }
+                session.presentationContextProvider = self.webAuthContextProvider
+                session.prefersEphemeralWebBrowserSession = false
+                self.activeWebAuthSession = session
+                if !session.start() {
+                    self.activeWebAuthSession = nil
+                    continuation.resume(throwing: AuthError.serverError("无法拉起系统安全登录窗口，请稍后重试。"))
+                }
+            }
+        }
+
+        try await completeOAuthCallback(url: callbackURL)
+    }
+
+    func completeOAuthCallback(url: URL) async throws {
+        let params = extractOAuthParams(from: url)
+        if let errDesc = params["error_description"] ?? params["error"], !errDesc.isEmpty {
+            let decoded = errDesc.replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? errDesc
+            throw AuthError.serverError("Google 登录失败：\(decoded)")
+        }
+
+        guard let accessToken = params["access_token"], !accessToken.isEmpty else {
+            throw AuthError.serverError("未从回调中获取到登录凭证，请确认 Supabase 已开启 Google 登录并配置了回调地址 snapocr://auth/callback。")
+        }
+
+        let base = supabaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let anonKey = supabaseAnonKey
+        guard let userURL = URL(string: "\(base)/auth/v1/user") else {
+            throw AuthError.missingSupabaseConfig
+        }
+
+        var req = URLRequest(url: userURL)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 25
+        req.setValue(anonKey, forHTTPHeaderField: "apikey")
+        req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let rawMsg = String(data: data, encoding: .utf8) ?? ""
+            throw AuthError.serverError("拉取 Google 用户信息失败：\(rawMsg.isEmpty ? "请稍后重试" : rawMsg)")
+        }
+
+        let userObj = try JSONDecoder().decode(SupabaseOAuthUser.self, from: data)
+        let emailStr = userObj.email
+        let fallbackNick = emailStr.flatMap { String($0.split(separator: "@").first ?? "Google 用户") } ?? "Google 用户"
+        let displayNick = [
+            userObj.user_metadata?.full_name,
+            userObj.user_metadata?.name,
+            userObj.user_metadata?.nickname
+        ]
+        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .first(where: { !$0.isEmpty }) ?? fallbackNick
+
+        let profile = UserProfile(
+            id: userObj.id,
+            nickname: displayNick,
+            phone: userObj.phone,
+            email: emailStr,
+            tier: .free,
+            createdAt: Date(),
+            isCloudVerified: true
+        )
+        saveProfile(profile, token: accessToken)
+        await MainActor.run {
+            lastDemoCodeHint = nil
+        }
+    }
+
+    private func extractOAuthParams(from url: URL) -> [String: String] {
+        var result: [String: String] = [:]
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let queryItems = components.queryItems {
+            for item in queryItems {
+                if let value = item.value {
+                    result[item.name] = value
+                }
+            }
+        }
+        if let fragment = url.fragment, !fragment.isEmpty {
+            var fragComponents = URLComponents()
+            fragComponents.query = fragment
+            for item in fragComponents.queryItems ?? [] {
+                if let value = item.value {
+                    result[item.name] = value
+                }
+            }
+        }
+        return result
+    }
+
+    private struct SupabaseOAuthUser: Decodable {
+        struct Meta: Decodable {
+            let full_name: String?
+            let name: String?
+            let nickname: String?
+        }
+        let id: String
+        let email: String?
+        let phone: String?
+        let user_metadata: Meta?
     }
 
     // MARK: - Profile Update, Sign Out & Delete Account

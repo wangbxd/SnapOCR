@@ -67,6 +67,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -109,13 +110,29 @@ import kotlin.math.min
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScreen() {
+fun MainScreen(
+    oauthCallbackUri: Uri? = null,
+    onOAuthHandled: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val aiStore = remember { AIProviderStore(context) }
     val authManager = remember { AuthManager(context) }
 
     var currentUser by remember { mutableStateOf(authManager.loadCurrentUser()) }
+
+    LaunchedEffect(oauthCallbackUri) {
+        val uri = oauthCallbackUri ?: return@LaunchedEffect
+        onOAuthHandled()
+        runCatching { authManager.completeOAuthCallback(uri) }
+            .onSuccess { user ->
+                currentUser = user
+                Toast.makeText(context, "Google 账号登录成功，欢迎 ${user.nickname}", Toast.LENGTH_SHORT).show()
+            }
+            .onFailure { err ->
+                Toast.makeText(context, err.message ?: "Google 登录失败", Toast.LENGTH_LONG).show()
+            }
+    }
     var bottomTab by remember { mutableIntStateOf(0) } // 0 = 工作台, 1 = AI中心, 2 = 我的
     var activeStudioMode by remember { mutableStateOf<Int?>(null) } // null = Home Hub, 0 = 图片改字, 1 = 文字提取
 

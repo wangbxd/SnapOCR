@@ -1,5 +1,7 @@
 package com.wangbxd.snapocr.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -39,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -60,9 +63,10 @@ fun UserCenterDialog(
     onUserChanged: (UserProfile?) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isRegisterMode by remember { mutableStateOf(false) }
-    var method by remember { mutableStateOf(AuthLoginMethod.EMAIL) }
+    val method = AuthLoginMethod.EMAIL
     var identifier by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
@@ -113,6 +117,28 @@ fun UserCenterDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (currentUser == null) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(authManager.googleOAuthUrl()))
+                                context.startActivity(intent)
+                            }.onFailure {
+                                errorMsg = "无法打开系统浏览器进行 Google 登录"
+                            }
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("G  使用 Google 账号一键登录", fontWeight = FontWeight.SemiBold)
+                    }
+
+                    Text(
+                        text = "— 或使用邮箱账号 —",
+                        fontSize = 11.sp,
+                        color = Color.Gray,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    )
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = !isRegisterMode,
@@ -126,28 +152,10 @@ fun UserCenterDialog(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AuthLoginMethod.entries.forEach { m ->
-                            FilterChip(
-                                selected = method == m,
-                                onClick = { method = m; identifier = ""; code = ""; errorMsg = null },
-                                label = { Text(if (m == AuthLoginMethod.EMAIL) "邮箱（推荐）" else "手机号") }
-                            )
-                        }
-                    }
-
-                    if (method == AuthLoginMethod.PHONE && isRegisterMode) {
-                        Text(
-                            text = "注：国内手机短信通道正在企业资质审核中，推荐优先使用「邮箱」接收 6 位验证码。",
-                            fontSize = 11.sp,
-                            color = Color(0xFFD97706)
-                        )
-                    }
-
                     OutlinedTextField(
                         value = identifier,
                         onValueChange = { identifier = it },
-                        label = { Text(method.placeholder) },
+                        label = { Text("请输入邮箱地址（如 name@example.com）") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
