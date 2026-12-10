@@ -33,7 +33,7 @@
 4. **已踩过的编译坑点（避免重犯）**：
    - 使用 `ObservableObject` / `@Published` 的文件必须显式 `import Combine`（不能只 `import Foundation`）。
    - SwiftUI `.foregroundStyle` 三元表达式混用 `.secondary` 和颜色时，必须显式写 `Color.secondary : Color.orange`，避免与 `HierarchicalShapeStyle` 类型冲突。
-   - GitHub Actions 必须使用 `runs-on: macos-latest` 或 `macos-15-intel`（`macos-14` 已下线；若 `macos-latest` arm64 排队超时可切 `macos-15-intel`，当前 `ios-build.yml` 已采用 `macos-15-intel`）；YAML 中 `run: |` 多行内容必须严格保持缩进。
+   - GitHub Actions 使用 `runs-on: macos-latest` 或 `macos-15-intel`。当前 `ios-build.yml` 使用 `macos-latest`。YAML 中 `run: |` 多行内容必须保持缩进。
    - API Key 严禁硬编码到代码或提交到 Git，必须通过 `KeychainStore` 在真机运行期读写。
 5. **分支开发强制规范（必遵守）**：
    - **禁止直接在 `main` 分支开发功能代码**。

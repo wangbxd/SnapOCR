@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Photos
 
 enum WorkspaceMode: String, CaseIterable, Identifiable {
     case imageEdit = "图片改字"
@@ -965,36 +966,22 @@ struct OCRWorkspaceView: View {
 
 // MARK: - Photo Library Saver Helper
 
-private final class PhotoLibrarySaver: NSObject {
-    private static var activeSavers: [PhotoLibrarySaver] = []
-    private let completion: (Result<Void, Error>) -> Void
-
-    private init(completion: @escaping (Result<Void, Error>) -> Void) {
-        self.completion = completion
-    }
-
+private enum PhotoLibrarySaver {
     static func save(_ image: UIImage, completion: @escaping (Result<Void, Error>) -> Void) {
-        let saver = PhotoLibrarySaver(completion: completion)
-        activeSavers.append(saver)
-        UIImageWriteToSavedPhotosAlbum(
-            image,
-            saver,
-            #selector(saveCompleted(_:didFinishSavingWithError:contextInfo:)),
-            nil
-        )
-    }
-
-    @objc private func saveCompleted(
-        _ image: UIImage,
-        didFinishSavingWithError error: Error?,
-        contextInfo: UnsafeRawPointer?
-    ) {
-        if let error = error {
-            completion(.failure(error))
-        } else {
-            completion(.success(()))
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let png = image.pngData() else {
+                completion(.failure(ImageTextEditError.renderingFailed))
+                return
+            }
+            PHPhotoLibrary.shared().performChanges {
+                let asset = PHAssetCreationRequest.forAsset()
+                let options = PHAssetResourceCreationOptions()
+                options.originalFilename = "SnapOCR.png"
+                asset.addResource(with: .photo, data: png, options: options)
+            } completionHandler: { saved, error in
+                completion(saved ? .success(()) : .failure(error ?? ImageTextEditError.renderingFailed))
+            }
         }
-        Self.activeSavers.removeAll { $0 === self }
     }
 }
 

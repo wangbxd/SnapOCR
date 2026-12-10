@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -58,7 +58,7 @@ jobs:
           ## SnapOCR Release (iOS + Android 双端同步发布)
 
           ### 更新内容（V0.5.0 高保真原位改字）
-          - **AI 无痕精修**：裁剪局部参考图，优先使用逐字差异蒙版，可选视觉风格诊断，重绘结果经色彩对齐和羽化后贴回原图。
+          - **AI 无痕精修**：裁剪局部参考图，优先使用逐字差异蒙版，可选视觉风格诊断，重绘结果经色彩对齐和羽化后贴回原图。双端相册以 PNG 保存。
           - **图像模型**：新增通义万相（`wanx2.1-imageedit`），豆包默认改用 Seedream 5.0 Pro，支持 OpenAI `gpt-image-1`。
           - **本地极速修图**：自动估算笔画粗细、描边颜色与宽度、斜体倾斜度，新增综艺粗体、特粗圆体和特粗黑体预设。
           - 双端应用版本 `1.4.0`，构建号 `11`。

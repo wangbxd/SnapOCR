@@ -233,10 +233,10 @@ object ImageTextEditor {
     suspend fun saveBitmapToGallery(context: Context, bitmap: Bitmap): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val filename = "SnapOCR_${System.currentTimeMillis()}.jpg"
+                val filename = "SnapOCR_`{System.currentTimeMillis()}.png"
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SnapOCR")
                         put(MediaStore.Images.Media.IS_PENDING, 1)
@@ -245,14 +245,20 @@ object ImageTextEditor {
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                     ?: error("无法创建相册文件")
-                resolver.openOutputStream(uri)?.use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
-                } ?: error("无法写入图片数据")
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    values.clear()
-                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
+                var saved = false
+                try {
+                    val written = resolver.openOutputStream(uri)?.use { out ->
+                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    } ?: false
+                    check(written) { "无法写入图片数据" }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        values.clear()
+                        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                        check(resolver.update(uri, values, null, null) > 0) { "无法将图片发布到相册" }
+                    }
+                    saved = true
+                } finally {
+                    if (!saved) runCatching { resolver.delete(uri, null, null) }
                 }
                 "已保存到系统相册（Pictures/SnapOCR）"
             }
