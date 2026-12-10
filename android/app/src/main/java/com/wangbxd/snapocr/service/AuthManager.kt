@@ -307,6 +307,14 @@ class AuthManager(context: Context) {
         if (preferenceSyncEnabled(userID)) PersonalEditPreferences.decode(
             prefs.getString("${preferenceKey(userID)}.snapshot", null)) else null
 
+    fun shouldOfferPreferenceSync(userID: String): Boolean = synchronized(prefs) {
+        val key = "${preferenceKey(userID)}.offered"
+        if (loadCurrentUser()?.let { it.id == userID && it.isCloudVerified } != true ||
+            preferenceSyncEnabled(userID) || prefs.getBoolean(key, false)) return@synchronized false
+        prefs.edit().putBoolean(key, true).apply()
+        true
+    }
+
     fun stopPreferenceSync(userID: String) {
         synchronized(prefs) {
             if (loadCurrentUser()?.id != userID) return

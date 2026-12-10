@@ -760,7 +760,10 @@ private struct PersonalPreferenceSection: View {
             Text("将从当前账号读取已保存的模型和样式。修改并点「保存到账号」后，其他设备可恢复。")
         }
         .disabled(auth.preferenceSyncBusy)
-        .onAppear { draft = auth.availableEditPreferences ?? PersonalEditPreferences() }
+        .onAppear {
+            draft = auth.availableEditPreferences ?? PersonalEditPreferences()
+            if auth.shouldOfferPreferenceSync() { confirmEnable = true }
+        }
     }
 
     private func synchronize(enable: Bool = false, save: PersonalEditPreferences? = nil) {

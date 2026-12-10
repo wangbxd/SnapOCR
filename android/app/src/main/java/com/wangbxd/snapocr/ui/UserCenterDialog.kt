@@ -359,6 +359,10 @@ private fun PersonalPreferencePanel(auth: AuthManager, userID: String) {
     var busy by remember(userID) { mutableStateOf(false) }
     var status by remember(userID) { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(userID) {
+        if (auth.shouldOfferPreferenceSync(userID)) askToEnable = true
+    }
+
     fun synchronize(enable: Boolean = false, save: PersonalEditPreferences? = null) {
         busy = true
         scope.launch {

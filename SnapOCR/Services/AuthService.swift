@@ -569,6 +569,14 @@ extension AuthManager {
         return prefs
     }
 
+    func shouldOfferPreferenceSync() -> Bool {
+        guard let user = currentUser, user.isCloudVerified, backendMode == .supabaseCloud, !preferenceSyncEnabled else { return false }
+        let promptKey = preferenceKey(for: user.id) + ".offered"
+        guard !UserDefaults.standard.bool(forKey: promptKey) else { return false }
+        UserDefaults.standard.set(true, forKey: promptKey)
+        return true
+    }
+
     func stopPreferenceSync() {
         guard !preferenceSyncBusy, let id = currentUser?.id else { return }
         objectWillChange.send()
