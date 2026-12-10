@@ -114,8 +114,10 @@ import com.wangbxd.snapocr.service.EditNeedsTextReview
 import com.wangbxd.snapocr.service.EditTextMismatch
 import com.wangbxd.snapocr.service.ImageTextEditor
 import com.wangbxd.snapocr.service.TextRecognizerService
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import java.io.File
+import kotlin.math.min
 
 private data class WorkspaceEdit(
     val block: RecognizedTextBlock,
@@ -138,9 +140,6 @@ private data class WorkspaceEditHistory(
     val blocks: List<RecognizedTextBlock>,
     val feedback: EditFeedback
 )
-import java.io.File
-import kotlin.math.min
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(
