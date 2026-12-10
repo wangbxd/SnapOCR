@@ -27,7 +27,7 @@ struct AISettingsView: View {
 
                     Text(store.selectedProvider.capabilitySummary)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(store.selectedProvider.supportsImageEditing ? Color.secondary : Color.orange)
                 }
 
                 Section {
@@ -43,6 +43,8 @@ struct AISettingsView: View {
                     }
                 } header: {
                     Text("API Key（使用 iOS Keychain 加密保存）")
+                } footer: {
+                    Text(apiKeyGuideText(for: store.selectedProvider))
                 }
 
                 Section("接口与模型配置") {
@@ -88,11 +90,11 @@ struct AISettingsView: View {
                     if let message = testResultMessage {
                         Text(message)
                             .font(.caption)
-                            .foregroundStyle(testSucceeded ? .green : .red)
+                            .foregroundStyle(testSucceeded ? Color.green : Color.red)
                     }
                 }
             }
-            .navigationTitle("AI 模型设置")
+            .navigationTitle("AI 模型配置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -105,6 +107,19 @@ struct AISettingsView: View {
             .onAppear {
                 loadFields(for: store.selectedProvider)
             }
+        }
+    }
+
+    private func apiKeyGuideText(for provider: AIProviderKind) -> String {
+        switch provider {
+        case .deepSeek:
+            return "在 platform.deepseek.com 创建 API Key（适合文字纠错/翻译/总结，暂不支持 AI 图像修图）。"
+        case .doubao:
+            return "在火山引擎方舟 console.volcengine.com/ark 创建 API Key，并在控制台开通 SeedEdit 图像编辑与 Doubao 对话模型（国内直连，支持 AI 无痕改字）。"
+        case .openAI:
+            return "在 platform.openai.com 创建 API Key，支持 gpt-4o 文本处理与 gpt-image-1 无痕改字。"
+        case .custom:
+            return "填写任意兼容 OpenAI 接口协议的 Base URL、模型名与 API Key。"
         }
     }
 

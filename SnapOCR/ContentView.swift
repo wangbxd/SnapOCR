@@ -63,7 +63,14 @@ struct ContentView: View {
                     Button {
                         showAISettings = true
                     } label: {
-                        Label("AI 设置", systemImage: "slider.horizontal.3")
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles")
+                            Text("AI 配置")
+                                .font(.subheadline)
+                            Circle()
+                                .fill(aiStore.apiKey(for: aiStore.selectedProvider).isEmpty ? Color.orange : Color.green)
+                                .frame(width: 7, height: 7)
+                        }
                     }
                 }
             }
@@ -77,7 +84,7 @@ struct ContentView: View {
             .sheet(item: $editingBlock) { block in
                 TextEditSheet(
                     block: block,
-                    activeProvider: aiStore.selectedProvider
+                    aiStore: aiStore
                 ) { newText, style, engineMode in
                     applyTextReplacement(block: block, newText: newText, style: style, engineMode: engineMode)
                 }

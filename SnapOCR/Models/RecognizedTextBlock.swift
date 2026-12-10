@@ -49,17 +49,36 @@ enum ReplacementFontWeight: String, CaseIterable, Identifiable {
     }
 }
 
+enum ReplacementTextAlignment: String, CaseIterable, Identifiable {
+    case left = "左对齐"
+    case center = "居中"
+    case right = "右对齐"
+
+    var id: String { rawValue }
+
+    var nsTextAlignment: NSTextAlignment {
+        switch self {
+        case .left: return .left
+        case .center: return .center
+        case .right: return .right
+        }
+    }
+}
+
 struct TextReplacementStyle: Equatable {
     /// Multiplier applied to auto-estimated font size (0.6 ... 1.6)
     var fontSizeScale: CGFloat = 1.0
     var fontWeight: ReplacementFontWeight = .regular
+    var alignment: ReplacementTextAlignment = .left
     /// Optional user-chosen color; nil means auto-sampled foreground color
     var customColor: UIColor? = nil
     /// Fine-tuning offset in normalized fraction of bounding box size (-0.5 ... 0.5)
     var offsetX: CGFloat = 0.0
     var offsetY: CGFloat = 0.0
-    /// Edge feathering radius in pixels for background patch blending
-    var backgroundFeather: CGFloat = 2.0
+    /// Optical softness for natural photo blending (0.0 = sharp digital, 0.45 = natural photo, 1.0 = soft)
+    var blendSoftness: CGFloat = 0.45
+    /// Slight translucency so text absorbs underlying lighting (0.75 ... 1.0)
+    var textOpacity: CGFloat = 0.94
 }
 
 enum ImageEditEngineMode: String, CaseIterable, Identifiable {

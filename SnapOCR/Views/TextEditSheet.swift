@@ -3,7 +3,7 @@ import UIKit
 
 struct TextEditSheet: View {
     let block: RecognizedTextBlock
-    let activeProvider: AIProviderKind
+    @ObservedObject var aiStore: AIProviderStore
     let onApply: (String, TextReplacementStyle, ImageEditEngineMode) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -12,20 +12,31 @@ struct TextEditSheet: View {
     @State private var engineMode: ImageEditEngineMode = .local
     @State private var fontSizeScale: Double = 1.0
     @State private var fontWeight: ReplacementFontWeight = .regular
+    @State private var alignment: ReplacementTextAlignment = .left
+    @State private var blendSoftness: Double = 0.45
     @State private var useCustomColor: Bool = false
     @State private var pickedColor: Color = .black
     @State private var offsetX: Double = 0.0
     @State private var offsetY: Double = 0.0
+    @State private var showAISettings: Bool = false
 
     init(
         block: RecognizedTextBlock,
-        activeProvider: AIProviderKind,
+        aiStore: AIProviderStore,
         onApply: @escaping (String, TextReplacementStyle, ImageEditEngineMode) -> Void
     ) {
         self.block = block
-        self.activeProvider = activeProvider
+        self.aiStore = aiStore
         self.onApply = onApply
         _newText = State(initialValue: block.currentText)
+    }
+
+    private var activeProvider: AIProviderKind {
+        aiStore.selectedProvider
+    }
+
+    private var hasActiveAPIKey: Bool {
+        !aiStore.apiKey(for: activeProvider).isEmpty
     }
 
     var body: some View {
@@ -41,7 +52,7 @@ struct TextEditSheet: View {
                         .autocorrectionDisabled()
                 }
 
-                Section {
+                Section("修图方式") {
                     Picker("修图引擎", selection: $engineMode) {
                         ForEach(ImageEditEngineMode.allCases) { mode in
                             Text(mode.rawValue).tag(mode)
@@ -50,20 +61,67 @@ struct TextEditSheet: View {
                     .pickerStyle(.segmented)
 
                     if engineMode == .local {
-                        Text("纯本地离线处理：自动采样背景擦除原字、自动匹配原字颜色与字号，速度快、零费用。")
+                        Text("离线像素级背景融合 + 噪点匹配：自动保留原图反光与渐变，零费用、秒级出图。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
-                        Text("使用当前 AI 服务商（\(activeProvider.displayName)）进行云端局部重绘，适合复杂背景与真实光影。")
-                            .font(.caption)
-                            .foregroundStyle(activeProvider.supportsImageEditing ? Color.secondary : Color.orange)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(activeProvider.supportsImageEditing && hasActiveAPIKey ? Color.green : Color.orange)
+                                    .frame(width: 8, height: 8)
+                                Text("当前服务商：\(activeProvider.displayName)")
+                                    .font(.subheadline)
+                                    .fontWeight(.medium)
+                            }
+
+                            if !activeProvider.supportsImageEditing {
+                                Text("\(activeProvider.displayName) 暂不支持直接修图，请点击下方按钮切换至「豆包（火山引擎）」或「ChatGPT」并填入 API Key。")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.orange)
+                            } else if !hasActiveAPIKey {
+                                Text("尚未填写 \(activeProvider.displayName) 的 API Key，请先配置后再使用 AI 无痕精修。")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.orange)
+                            } else {
+                                Text("已就绪，将调用 \(activeProvider.displayName) 进行云端局部重绘，适合复杂光影与真实拍照背景。")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.secondary)
+                            }
+
+                            Button {
+                                showAISettings = true
+                            } label: {
+                                Label("配置 / 切换 AI 服务商", systemImage: "sparkles")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .padding(.top, 2)
+                        }
+                        .padding(.vertical, 4)
                     }
-                } header: {
-                    Text("修图方式")
                 }
 
                 if engineMode == .local {
-                    Section("样式微调（可选）") {
+                    Section("自然度与样式微调") {
+                        Picker("对齐方式", selection: $alignment) {
+                            ForEach(ReplacementTextAlignment.allCases) { item in
+                                Text(item.rawValue).tag(item)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        VStack(alignment: .leading) {
+                            HStack {
+                                Text("自然柔和度（匹配拍照虚焦）")
+                                Spacer()
+                                Text("\(Int(blendSoftness * 100))%")
+                                    .foregroundStyle(.secondary)
+                            }
+                            Slider(value: $blendSoftness, in: 0.0...1.0, step: 0.05)
+                        }
+
                         VStack(alignment: .leading) {
                             HStack {
                                 Text("字号缩放")
@@ -118,15 +176,20 @@ struct TextEditSheet: View {
                         let style = TextReplacementStyle(
                             fontSizeScale: CGFloat(fontSizeScale),
                             fontWeight: fontWeight,
+                            alignment: alignment,
                             customColor: useCustomColor ? UIColor(pickedColor) : nil,
                             offsetX: CGFloat(offsetX),
-                            offsetY: CGFloat(offsetY)
+                            offsetY: CGFloat(offsetY),
+                            blendSoftness: CGFloat(blendSoftness)
                         )
                         onApply(newText, style, engineMode)
                         dismiss()
                     }
                     .disabled(newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+            }
+            .sheet(isPresented: $showAISettings) {
+                AISettingsView(store: aiStore)
             }
         }
     }
