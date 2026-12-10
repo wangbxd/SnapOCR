@@ -488,8 +488,8 @@ struct OCRWorkspaceView: View {
                     sourceImage: activeImg,
                     block: block,
                     aiStore: aiStore
-                ) { newText, style, engineMode in
-                    applyTextReplacement(block: block, newText: newText, style: style, engineMode: engineMode)
+                ) { newText, style, engineMode, analyzeStyle in
+                    applyTextReplacement(block: block, newText: newText, style: style, engineMode: engineMode, analyzeStyle: analyzeStyle)
                 }
             }
         }
@@ -833,15 +833,17 @@ struct OCRWorkspaceView: View {
         block: RecognizedTextBlock,
         newText: String,
         style: TextReplacementStyle,
-        engineMode: ImageEditEngineMode
+        engineMode: ImageEditEngineMode,
+        analyzeStyle: Bool
     ) {
-        guard let baseImage = currentImage else { return }
+        guard !isProcessing, let baseImage = currentImage else { return }
+        if engineMode == .ai && newText == block.currentText { return }
         isProcessing = true
         processingHint = engineMode == .local ? "正在暗房像素融合..." : "正在调用 AI 无痕精修..."
 
         let editor: ImageTextEditorProtocol = (engineMode == .local)
             ? LocalImageTextEditor()
-            : AIImageTextEditor(store: aiStore)
+            : AIImageTextEditor(store: aiStore, analyzeStyle: analyzeStyle) { processingHint = $0 }
 
         Task {
             do {
@@ -852,6 +854,10 @@ struct OCRWorkspaceView: View {
                     style: style
                 )
                 await MainActor.run {
+                    guard currentImage === baseImage else {
+                        isProcessing = false
+                        return
+                    }
                     editHistory.append(baseImage)
                     currentImage = edited
                     if let idx = textBlocks.firstIndex(where: { $0.id == block.id }) {

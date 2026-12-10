@@ -49,6 +49,7 @@ enum ReplacementFontWeight: String, CaseIterable, Identifiable {
     case semibold = "半粗"
     case bold = "粗体"
     case heavy = "特粗"
+    case black = "超粗"
 
     var id: String { rawValue }
 
@@ -59,6 +60,7 @@ enum ReplacementFontWeight: String, CaseIterable, Identifiable {
         case .semibold: return .semibold
         case .bold: return .bold
         case .heavy: return .heavy
+        case .black: return .black
         }
     }
 }
@@ -70,6 +72,9 @@ enum ReplacementFontFamily: String, CaseIterable, Identifiable {
     case kaiti = "楷体"
     case handwriting = "手写艺术"
     case poster = "海报粗体"
+    case display = "综艺粗体"
+    case roundedHeavy = "特粗圆体"
+    case blackSans = "特粗黑体"
     case script = "英文花体"
     case retro = "复古衬线"
 
@@ -97,6 +102,14 @@ enum ReplacementFontFamily: String, CaseIterable, Identifiable {
         case .poster:
             return firstAvailable(["PingFangSC-Semibold", "Arial-BoldMT", "Impact", "HelveticaNeue-CondensedBlack"], size: size)
                 ?? UIFont.systemFont(ofSize: size, weight: .heavy)
+        case .display:
+            return firstAvailable(["PingFangSC-Semibold", "Heiti SC Medium"], size: size)
+                ?? UIFont.systemFont(ofSize: size, weight: .black)
+        case .roundedHeavy:
+            let base = UIFont.systemFont(ofSize: size, weight: .black)
+            return base.fontDescriptor.withDesign(.rounded).map { UIFont(descriptor: $0, size: size) } ?? base
+        case .blackSans:
+            return UIFont.systemFont(ofSize: size, weight: .black)
         case .script:
             return firstAvailable(["SnellRoundhand-Bold", "Zapfino", "SavoyeLetPlain"], size: size)
                 ?? UIFont.italicSystemFont(ofSize: size)
@@ -166,6 +179,7 @@ struct TextReplacementStyle: Equatable {
     var blendSoftness: CGFloat = 0.35
     /// Slight translucency so text absorbs underlying lighting (0.60 ... 1.0)
     var textOpacity: CGFloat = 0.94
+    var autoMatchStyle: Bool = true
 }
 
 enum ImageEditEngineMode: String, CaseIterable, Identifiable {

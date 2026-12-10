@@ -546,8 +546,9 @@ fun MainScreen(
                 onDismiss = { editingBlock = null },
                 onOpenAISettings = { showAISettings = true },
                 onOpenGuide = { guideProvider = aiStore.selectedProvider },
-                onApply = { newText, style, editMode ->
+                onApply = applyEdit@{ newText, style, editMode, analyzeStyle ->
                     editingBlock = null
+                    if (isProcessing || (editMode == ImageEditEngineMode.AI && newText == block.currentText)) return@applyEdit
                     isProcessing = true
                     processingHint = if (editMode == ImageEditEngineMode.LOCAL) "正在暗房像素融合..." else "正在调用 AI 无痕精修..."
                     scope.launch {
@@ -555,9 +556,11 @@ fun MainScreen(
                             if (editMode == ImageEditEngineMode.LOCAL) {
                                 ImageTextEditor.replaceTextLocal(bmp, block, newText, style)
                             } else {
-                                AIServiceClient.editImage(bmp, block, newText, aiStore.activeConfig, aiStore.activeApiKey)
+                                AIServiceClient.editImage(bmp, block, newText, aiStore.activeConfig, aiStore.activeApiKey,
+                                    analyzeStyle) { processingHint = it }
                             }
                         }.onSuccess { edited ->
+                            if (currentBitmap !== bmp) return@onSuccess
                             editHistory = editHistory + bmp
                             currentBitmap = edited
                             textBlocks = textBlocks.map { if (it.id == block.id) it.copy(currentText = newText) else it }

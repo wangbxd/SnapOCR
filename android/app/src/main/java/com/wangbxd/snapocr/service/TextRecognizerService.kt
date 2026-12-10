@@ -71,11 +71,35 @@ object TextRecognizerService {
                 val box = line.boundingBox ?: continue
                 if (trimmed.isEmpty()) continue
                 val angle = if (abs(line.angle) < 1.2f) 0f else line.angle
+                // ML Kit reports symbol boxes in the upright bitmap and line text uses UTF-16 indices.
+                val boxes = MutableList<RectF?>(line.text.length) { null }
+                var nextIndex = 0
+                for (element in line.elements) {
+                    val start = line.text.indexOf(element.text, nextIndex)
+                    if (start < 0) continue
+                    nextIndex = start + element.text.length
+                    var symbolIndex = start
+                    for (symbol in element.symbols) {
+                        val index = line.text.indexOf(symbol.text, symbolIndex)
+                        if (index < 0 || index + symbol.text.length > nextIndex) break
+                        val rect = symbol.boundingBox
+                        symbolIndex = index + symbol.text.length
+                        if (rect != null) for (i in index until symbolIndex) boxes[i] = RectF(rect)
+                    }
+                    if (element.text.codePointCount(0, element.text.length) == 1) {
+                        val rect = element.boundingBox
+                        if (rect != null) for (i in start until nextIndex) {
+                            if (boxes[i] == null) boxes[i] = RectF(rect)
+                        }
+                    }
+                }
+                val trimStart = line.text.indexOf(trimmed)
                 blocks.add(
                     RecognizedTextBlock(
                         originalText = trimmed,
                         boundingBox = RectF(box),
-                        rotationDegrees = angle
+                        rotationDegrees = angle,
+                        charBoxes = boxes.subList(trimStart, trimStart + trimmed.length).toList()
                     )
                 )
             }

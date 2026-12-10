@@ -61,7 +61,8 @@ jobs:
           - **Android 手机**：直接点击下方 **Assets** 中的 SnapOCR-Android.apk 下载安装（无需签名工具）
           - **iPhone 手机**：下载 SnapOCR.ipa 后通过 Sideloadly 覆盖安装到 iPhone
           EOF
-            gh release create "$TAG" SnapOCR-Android.apk \
+            gh release create "$TAG" SnapOCR-Android.apk --verify-tag \
               --title "SnapOCR $TAG" \
-              --notes-file android-release-notes.md
+              --notes-file android-release-notes.md ||
+              gh release upload "$TAG" SnapOCR-Android.apk --clobber
           fi

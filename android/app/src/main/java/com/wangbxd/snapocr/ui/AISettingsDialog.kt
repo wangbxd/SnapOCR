@@ -69,7 +69,7 @@ fun AISettingsDialog(
         selectedProvider = p
         store.selectedProvider = p
         val cfg = store.getConfig(p)
-        baseURL = if (p == AIProviderKind.CUSTOM) cfg.baseURL else p.defaultBaseURL
+        baseURL = cfg.baseURL
         chatModel = cfg.chatModel
         imageModel = cfg.imageEditModel
         apiKey = store.getApiKey(p)
@@ -79,7 +79,9 @@ fun AISettingsDialog(
     }
 
     fun saveAll() {
-        val effUrl = if (selectedProvider == AIProviderKind.CUSTOM) baseURL.trim() else selectedProvider.defaultBaseURL
+        val effUrl = if (selectedProvider in listOf(AIProviderKind.CUSTOM, AIProviderKind.WANX)) {
+            baseURL.trim()
+        } else selectedProvider.defaultBaseURL
         store.selectedProvider = selectedProvider
         store.saveConfig(AIProviderConfig(selectedProvider, effUrl, chatModel.trim(), imageModel.trim()))
         store.setApiKey(selectedProvider, apiKey)
@@ -111,27 +113,20 @@ fun AISettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("选择 AI 服务商", fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AIProviderKind.entries.take(2).forEach { p ->
-                        FilterChip(
-                            selected = selectedProvider == p,
-                            onClick = { loadProvider(p) },
-                            label = { Text(p.displayName, fontSize = 12.sp) }
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AIProviderKind.entries.drop(2).forEach { p ->
-                        FilterChip(
-                            selected = selectedProvider == p,
-                            onClick = { loadProvider(p) },
-                            label = { Text(p.displayName, fontSize = 12.sp) }
-                        )
+                AIProviderKind.entries.chunked(2).forEach { providers ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        providers.forEach { p ->
+                            FilterChip(
+                                selected = selectedProvider == p,
+                                onClick = { loadProvider(p) },
+                                label = { Text(p.displayName, fontSize = 12.sp) }
+                            )
+                        }
                     }
                 }
                 Text(selectedProvider.capabilitySummary, fontSize = 12.sp, color = Color.Gray)
 
-                if (selectedProvider == AIProviderKind.CUSTOM) {
+                if (selectedProvider == AIProviderKind.CUSTOM || selectedProvider == AIProviderKind.WANX) {
                     OutlinedTextField(
                         value = baseURL,
                         onValueChange = { baseURL = it },

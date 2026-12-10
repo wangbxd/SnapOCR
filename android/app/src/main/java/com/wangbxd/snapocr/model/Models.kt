@@ -3,6 +3,7 @@ package com.wangbxd.snapocr.model
 import android.graphics.Color
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Build
 import java.util.UUID
 
 data class RecognizedTextBlock(
@@ -12,7 +13,8 @@ data class RecognizedTextBlock(
     /** Pixel-space bounding box in the upright bitmap */
     val boundingBox: RectF,
     /** Auto-detected clockwise rotation angle in degrees */
-    val rotationDegrees: Float = 0f
+    val rotationDegrees: Float = 0f,
+    val charBoxes: List<RectF?> = emptyList()
 )
 
 enum class ReplacementFontFamily(val label: String) {
@@ -20,9 +22,13 @@ enum class ReplacementFontFamily(val label: String) {
     SERIF("宋体"),
     MONO("等宽"),
     BOLD_POSTER("海报粗体"),
-    ITALIC_ART("斜体艺术");
+    ITALIC_ART("斜体艺术"),
+    DISPLAY("综艺粗体"),
+    ROUNDED_HEAVY("特粗圆体"),
+    BLACK_SANS("特粗黑体");
 
-    fun toTypeface(isBold: Boolean): Typeface {
+    fun toTypeface(weight: Int): Typeface {
+        val isBold = weight >= 600
         val style = when {
             this == BOLD_POSTER -> Typeface.BOLD
             this == ITALIC_ART -> if (isBold) Typeface.BOLD_ITALIC else Typeface.ITALIC
@@ -30,10 +36,20 @@ enum class ReplacementFontFamily(val label: String) {
             else -> Typeface.NORMAL
         }
         val base = when (this) {
-            SANS, BOLD_POSTER, ITALIC_ART -> Typeface.SANS_SERIF
+            SANS, BOLD_POSTER, ITALIC_ART, BLACK_SANS -> Typeface.SANS_SERIF
             SERIF -> Typeface.SERIF
             MONO -> Typeface.MONOSPACE
+            DISPLAY -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
+            ROUNDED_HEAVY -> Typeface.create("sans-serif-rounded", Typeface.BOLD)
         }
+        val effectiveWeight = when (this) {
+            DISPLAY, ROUNDED_HEAVY, BLACK_SANS -> 900
+            BOLD_POSTER -> maxOf(weight, 700)
+            else -> weight
+        }
+        if (Build.VERSION.SDK_INT >= 28) return Typeface.create(base, effectiveWeight, this == ITALIC_ART)
+        if (effectiveWeight >= 800 && this in listOf(SANS, BLACK_SANS)) return Typeface.create("sans-serif-black", Typeface.NORMAL)
+        if (this == DISPLAY || this == ROUNDED_HEAVY) return base
         return Typeface.create(base, style)
     }
 }
@@ -63,7 +79,8 @@ data class TextReplacementStyle(
     val offsetX: Float = 0.0f,
     val offsetY: Float = 0.0f,
     val blendSoftness: Float = 0.35f,
-    val textOpacity: Float = 0.94f
+    val textOpacity: Float = 0.94f,
+    val autoMatchStyle: Boolean = true
 )
 
 enum class ImageEditEngineMode(val label: String) {
@@ -94,9 +111,9 @@ enum class AIProviderKind(
         displayName = "豆包（火山引擎）",
         defaultBaseURL = "https://ark.cn-beijing.volces.com/api/v3",
         defaultChatModel = "doubao-1-5-pro-32k-250115",
-        defaultImageEditModel = "doubao-seededit-3-0-i2i-250628",
+        defaultImageEditModel = "doubao-seedream-5-0-pro-260628",
         supportsImageEditing = true,
-        capabilitySummary = "支持文本增强与 SeedEdit 图像局部重绘（国内直连）"
+        capabilitySummary = "支持文本增强与 Seedream 图像局部重绘"
     ),
     OPENAI(
         key = "openai",
@@ -106,6 +123,15 @@ enum class AIProviderKind(
         defaultImageEditModel = "gpt-image-1",
         supportsImageEditing = true,
         capabilitySummary = "支持文本增强与 gpt-image-1 蒙版无痕改字"
+    ),
+    WANX(
+        key = "wanx",
+        displayName = "通义万相（阿里云百炼）",
+        defaultBaseURL = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        defaultChatModel = "qwen3-vl-plus",
+        defaultImageEditModel = "wanx2.1-imageedit",
+        supportsImageEditing = true,
+        capabilitySummary = "支持千问视觉诊断与通义万相蒙版重绘"
     ),
     CUSTOM(
         key = "custom",
@@ -129,6 +155,13 @@ data class AIProviderConfig(
     val chatModel: String,
     val imageEditModel: String
 ) {
+    val visionModel: String
+        get() = when (provider) {
+            AIProviderKind.DOUBAO -> "doubao-seed-2-1-lite-260915"
+            AIProviderKind.OPENAI -> "gpt-4o-mini"
+            else -> chatModel
+        }
+
     companion object {
         fun defaultFor(provider: AIProviderKind) = AIProviderConfig(
             provider = provider,

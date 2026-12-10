@@ -58,7 +58,7 @@ d:\app\
 │   ├── V0.3.1-plan.md                     # V0.3.1 登录/注册拆分与趣味 3D AppIcon 方案
 │   ├── V0.4.0-plan.md                     # V0.4.0 暗房画布、Before/After 对比滑块、黑金 VIP 卡与作品画廊
 │   ├── V0.4.1-plan.md                     # V0.4.1 Google 一键登录（Supabase OAuth）与免短信精简方案
-│   ├── V0.5.0-plan.md                     # V0.5.0 高保真原位改字方案（视觉模仿 Agent + 本地样式自动提取，待开发）
+│   ├── V0.5.0-plan.md                     # V0.5.0 高保真原位改字（双端局部重绘与离线样式匹配）
 │   └── supabase-aliyun-setup.md           # Supabase 保活、备份与阿里云短信完整对接手册
 ├── .env.local                             # 仅本机存放（已 gitignore，含 DB 密码/SMTP 授权码/阿里云 Key/Google OAuth Secret，严禁提交 Git）
 ├── .github/workflows/
@@ -107,7 +107,7 @@ d:\app\
 - **双引擎修图扩展**：所有图片文字替换实现均遵循 `ImageTextEditorProtocol`，在 `ContentView.applyTextReplacement` 中按 `ImageEditEngineMode` 路由。
 - **多模型能力路由**：
   - 文本能力（纠错/翻译/总结/排版）：DeepSeek、豆包、ChatGPT、自定义接口全部走 `AIServiceClient.runTextAction`（`/chat/completions`）。
-  - 图像编辑能力：DeepSeek 为纯文本模型（`supportsImageEditing = false`）；豆包走火山引擎 `/images/generations`（SeedEdit）；ChatGPT/自定义走 `/images/edits`（`multipart/form-data` + 透明孔洞 Mask）。
+  - 图像编辑能力：DeepSeek 仅支持文本。豆包 Seedream 走火山引擎 `/images/generations`，通义万相走 DashScope 异步任务与黑白蒙版，ChatGPT／自定义走 `/images/edits`（multipart 与透明孔洞蒙版）。
 
 ---
 
@@ -177,16 +177,13 @@ d:\app\
     - **Supabase 配置**：`Auth → URL Configuration → Redirect URLs` 已添加 `snapocr://auth/callback`；`Auth → Providers → Google` 已开启并填入 Client ID / Client Secret（凭据已存档于本机 gitignored 的 `.env.local`）。
     - **测试用户**：`wangboxin288@gmail.com` 已加入 Google 测试用户白名单（`1/100`），可直接在 iOS / Android 真机一键登录。
   - **已发布 `v0.4.1`（详见 `docs/V0.4.1-plan.md`）**：独立分支 `V0.4.1` 双端 CI 绿勾后合并 `main` 发版——双端新增 Google 一键登录（Supabase OAuth + `snapocr://auth/callback` 零依赖原生实现，兼容免费 Sideloadly 装机），隐藏未开通的国内手机号接码入口，保留邮箱 6 位验证码注册与密码登录。
+  - **`v0.5.0`（`1.4.0` / `11`）**：iOS 与 Android 实现局部上下文裁剪、差异蒙版、可选视觉风格诊断及羽化回贴，支持通义万相、豆包 Seedream 5.0 Pro 与 OpenAI 图像编辑。离线自动估算字重、描边和斜度，并提供粗体字形预设。
 
 ---
 
 ## 7. 待处理事项与下一阶段交接（Pending / Next）
 
-1. **【下一开发主线】`V0.5.0` 高保真原位改字（详见 `docs/V0.5.0-plan.md`）**：
-   - 独立开发分支 **`V0.5.0`** 已建立并已同步合并 `main`（含 `v0.4.1` 全部代码），新 AI 可直接在 `V0.5.0` 分支开始编码：
-     - **阶段一（核心）**：将「AI 无痕精修」升级为视觉模仿 Agent 流水线（局部上下文裁剪保留相邻原字作范本 → Vision/ML Kit 差异羽化 Mask → 视觉风格诊断 + 接入阿里通义万相 `wanx2.1-imageedit` / 豆包 SeedEdit 3.0 / OpenAI `gpt-image-1` 局部重绘 → 羽化回贴原图保证其余 99% 区域零失真）。
-     - **阶段二（离线增强）**：给 `LocalImageTextEditor` 新增描边色自动吸取、字重自动估算、斜体剪切角检测。
-     - **阶段三（后期商业化）**：云端智能路由 Agent + 按字子集化字体下发 + VIP 次数包变现。
+1. **【后续迭代】高保真原位改字阶段三（详见 `docs/V0.5.0-plan.md`）**：云端智能路由、按字子集化字体下发与 VIP 次数包。
 2. **【待处理】iPhone 原生「通过 Apple 登录（Sign in with Apple / 刷 Face ID 直登）」**：
    - **现状与卡点**：`Sign in with Apple` 强制要求付费 **\$99/年 Apple Developer 正式开发者账号**签名权限（`com.apple.developer.applesignin`），当前 Windows + Sideloadly 免费个人 Apple ID 无法签入（强加会在真机报 `Error 1000`）。
    - **后续动作**：待购买正式 Apple Developer 账号并准备上架 App Store 时，在 Xcode 开启 `Sign in with Apple` Capability，并在 Supabase `Auth → Providers → Apple` 填入配置即可对接。

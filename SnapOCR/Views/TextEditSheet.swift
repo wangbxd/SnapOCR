@@ -5,12 +5,14 @@ struct TextEditSheet: View {
     let sourceImage: UIImage
     let block: RecognizedTextBlock
     @ObservedObject var aiStore: AIProviderStore
-    let onApply: (String, TextReplacementStyle, ImageEditEngineMode) -> Void
+    let onApply: (String, TextReplacementStyle, ImageEditEngineMode, Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
     @State private var newText: String
     @State private var engineMode: ImageEditEngineMode = .local
+    @State private var analyzeStyle = false
+    @State private var autoMatchStyle = true
     @State private var onlyReplaceChangedPart: Bool = true
     @State private var fontSizeScale: Double = 1.0
     @State private var fontWeight: ReplacementFontWeight = .semibold
@@ -47,7 +49,7 @@ struct TextEditSheet: View {
         sourceImage: UIImage,
         block: RecognizedTextBlock,
         aiStore: AIProviderStore,
-        onApply: @escaping (String, TextReplacementStyle, ImageEditEngineMode) -> Void
+        onApply: @escaping (String, TextReplacementStyle, ImageEditEngineMode, Bool) -> Void
     ) {
         self.sourceImage = sourceImage
         self.block = block
@@ -85,7 +87,8 @@ struct TextEditSheet: View {
             offsetX: CGFloat(offsetX),
             offsetY: CGFloat(offsetY),
             blendSoftness: CGFloat(blendSoftness),
-            textOpacity: CGFloat(textOpacity)
+            textOpacity: CGFloat(textOpacity),
+            autoMatchStyle: autoMatchStyle
         )
     }
 
@@ -136,6 +139,7 @@ struct TextEditSheet: View {
 
                     if engineMode == .local {
                         Section("艺术字与排版") {
+                            Toggle("自动匹配原字的粗细、描边与斜度", isOn: $autoMatchStyle)
                             Picker("字体风格", selection: $fontFamily) {
                                 ForEach(ReplacementFontFamily.allCases) { family in
                                     Text(family.rawValue).tag(family)
@@ -147,6 +151,7 @@ struct TextEditSheet: View {
                                     Text(weight.rawValue).tag(weight)
                                 }
                             }
+                            .disabled(autoMatchStyle)
 
                             Picker("对齐方式", selection: $alignment) {
                                 ForEach(ReplacementTextAlignment.allCases) { item in
@@ -178,6 +183,7 @@ struct TextEditSheet: View {
                                 range: -0.35...0.35,
                                 step: 0.05
                             )
+                            .disabled(autoMatchStyle)
                         }
 
                         Section("角度与位置微调") {
@@ -218,7 +224,8 @@ struct TextEditSheet: View {
                             }
 
                             Toggle("文字外描边（包装 / 海报）", isOn: $strokeEnabled)
-                            if strokeEnabled {
+                                .disabled(autoMatchStyle)
+                            if strokeEnabled && !autoMatchStyle {
                                 ColorPicker("描边颜色", selection: $strokeColor, supportsOpacity: false)
                                 sliderRow(
                                     title: "描边粗细",
@@ -263,7 +270,7 @@ struct TextEditSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("应用保存") {
                         previewTask?.cancel()
-                        onApply(newText, currentStyle, engineMode)
+                        onApply(newText, currentStyle, engineMode, analyzeStyle)
                         dismiss()
                     }
                     .disabled(newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -282,6 +289,7 @@ struct TextEditSheet: View {
                 )
             }
             .onChange(of: newText) { _ in triggerUserEditPreview() }
+            .onChange(of: autoMatchStyle) { _ in triggerUserEditPreview() }
             .onChange(of: engineMode) { _ in if hasUserEdited { scheduleLivePreview() } }
             .onChange(of: onlyReplaceChangedPart) { _ in triggerUserEditPreview() }
             .onChange(of: fontSizeScale) { _ in triggerUserEditPreview() }
@@ -438,6 +446,9 @@ struct TextEditSheet: View {
                     .font(.caption)
                     .foregroundStyle(Color.secondary)
             }
+
+            Toggle("视觉风格诊断（额外调用模型）", isOn: $analyzeStyle)
+                .disabled(!activeProvider.supportsImageEditing || !hasActiveAPIKey)
 
             HStack(spacing: 8) {
                 Button {

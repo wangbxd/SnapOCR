@@ -11,12 +11,14 @@ struct APIKeyGuideView: View {
     @State private var stepProgress: Double = 0.0
     @State private var pulseHighlight: Bool = false
     @State private var playerTask: Task<Void, Never>?
+    private let isWanx: Bool
 
     init(initialProvider: AIProviderKind = .doubao) {
+        isWanx = initialProvider == .wanx
         switch initialProvider {
         case .deepSeek:
             _selectedTab = State(initialValue: .deepSeek)
-        case .doubao:
+        case .doubao, .wanx:
             _selectedTab = State(initialValue: .doubao)
         case .openAI, .custom:
             _selectedTab = State(initialValue: .openAI)
@@ -24,6 +26,23 @@ struct APIKeyGuideView: View {
     }
 
     var body: some View {
+        if isWanx {
+            NavigationStack {
+                Form {
+                    Text("在阿里云百炼北京地域创建 API Key，然后在 AI 设置中选择通义万相并粘贴密钥。")
+                    Link("打开百炼 API Key 文档", destination: URL(string: "https://help.aliyun.com/zh/model-studio/get-api-key")!)
+                }
+                .navigationTitle("阿里云百炼 API Key")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                }
+            }
+        } else {
+            existingGuide
+        }
+    }
+
+    private var existingGuide: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {

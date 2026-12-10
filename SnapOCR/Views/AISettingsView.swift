@@ -22,7 +22,7 @@ struct AISettingsView: View {
     @State private var showAPIKeyGuide: Bool = false
 
     private var isCustomProvider: Bool {
-        store.selectedProvider == .custom
+        store.selectedProvider == .custom || store.selectedProvider == .wanx
     }
 
     private var availableChatOptions: [String] {
@@ -165,7 +165,7 @@ struct AISettingsView: View {
                         }
                     } else {
                         LabeledContent("修图模型") {
-                            Text("暂不支持（请选豆包或 ChatGPT）")
+                            Text("请选择支持图像编辑的服务商")
                                 .font(.caption)
                                 .foregroundStyle(Color.orange)
                         }
@@ -222,7 +222,7 @@ struct AISettingsView: View {
 
     private func loadFields(for provider: AIProviderKind) {
         let cfg = store.config(for: provider)
-        baseURL = provider == .custom ? cfg.baseURL : provider.defaultBaseURL
+        baseURL = (provider == .custom || provider == .wanx) ? cfg.baseURL : provider.defaultBaseURL
         chatModel = cfg.chatModel
         imageEditModel = cfg.imageEditModel
         apiKeyInput = store.apiKey(for: provider)
