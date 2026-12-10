@@ -30,7 +30,10 @@
 3. **新增/删除/重命名文件必做事项**：
    - 本项目使用原生 `SnapOCR.xcodeproj/project.pbxproj`（非 XcodeGen 自动生成）。
    - **每当新增、删除或移动 `.swift` / 资源文件时，必须同步更新 `SnapOCR.xcodeproj/project.pbxproj`** 中的 `PBXFileReference`、`PBXBuildFile`、`PBXGroup` 与 `PBXSourcesBuildPhase`，否则云端 Xcode 不会编译新文件！
-4. **已踩过的编译坑点（避免重犯）**：
+5. **分支开发强制规范（必遵守）**：
+   - **禁止直接在 `main` 分支直接开发功能代码**。
+   - 每次新版本或新需求开发，**必须先从 `main` 切出独立版本分支**（命名如 `V0.3.2`、`V0.4.0`），在独立分支上完成需求文档更新、编码、提交推送与 CI 编译验证，确认无误后再合并回 `main` 分支，最后在 `main` 上打 `v*` 标签推送触发 GitHub Releases 正式发版。
+   - 备注：GitHub Actions 若遇 `macos-latest`（arm64）排队超时，可使用 `macos-15-intel` 独立 Intel 池编译 iOS `arm64` `.ipa`（当前 `ios-build.yml` 已采用 `macos-15-intel`）。
    - 使用 `ObservableObject` / `@Published` 的文件必须显式 `import Combine`（不能只 `import Foundation`）。
    - SwiftUI `.foregroundStyle` 三元表达式混用 `.secondary` 和颜色时，必须显式写 `Color.secondary : Color.orange`，避免与 `HierarchicalShapeStyle` 类型冲突。
    - GitHub Actions 必须使用 `runs-on: macos-latest`（`macos-14` 已下线）；YAML 中 `run: |` 多行内容必须严格保持缩进。
@@ -103,8 +106,9 @@ d:\app\
 
 ## 5. 分支管理、发版与装机流程
 
-1. **开发分支规范**：
-   - 新版本开发建议从 `main` 切出版本分支（如 `V0.2`），验证通过后合并回 `main`。
+1. **开发分支规范（强制）**：
+   - **必须先从 `main` 切出独立版本分支**（如 `git checkout -b V0.4.0`）进行开发、推送与 CI 验证；
+   - 验证通过后再切回 `main` 合并（`git checkout main && git merge V0.4.0`），推送 `main` 与独立分支，最后打 `v*` 标签发版。
 2. **自动打包与发布 Release**：
    - 推送任意分支（`main` / `V0.1`）会触发编译并上传 `SnapOCR-iOS-IPA` Artifact。
    - **正式发版**：在目标提交打上 `v*` 标签并推送，GitHub Actions 会自动编译 `SnapOCR.ipa` 并发布到 **GitHub Releases**（`Assets` 中可直接下载 `SnapOCR.ipa`）：
@@ -152,7 +156,7 @@ d:\app\
       - **唯一剩余外部条件**：阿里云国内短信强制要求企业营业执照资质报备签名（个人账号自用资质被拒）；未来拿到审核通过的企业短信签名后，在 Supabase `Edge Functions → Secrets` 补填 `ALIYUN_SMS_SIGN_NAME`（不带 `【】`）即刻生效，App 无需重打（若个人免执照发国内短信可改接 Twilio）。
   - **已发布 `v0.2.1`（详见 `docs/V0.2.1-plan.md`）**：App 默认启用 Supabase 云端认证并预置公开 URL/Publishable Key，开箱即用 6 位真实邮箱验证码登录。
   - **已发布 `v0.3.0`（详见 `docs/V0.3.0-android-plan.md`）**：同步推出 Android 版（`android/`，`SnapOCR-Android.apk`），重构首页为底部 3 Tab 分类工作台，修复开屏底栏并隐藏开发者后端设置。
-  - **进行中 `v0.3.1`（详见 `docs/V0.3.1-plan.md`）**：登录与注册彻底拆分（登录走账号+密码 `/auth/v1/token?grant_type=password`，注册/重置走 6 位验证码 + `PUT /auth/v1/user` 设密），并同步换装全新趣味 3D AppIcon（iOS + Android）。
+  - **已发布 `v0.3.1`（详见 `docs/V0.3.1-plan.md`）**：登录与注册彻底拆分（登录走账号+密码 `/auth/v1/token?grant_type=password`，注册/重置走 6 位验证码 + `PUT /auth/v1/user` 设密），并同步换装全新趣味 3D AppIcon（iOS `SnapOCR.ipa` + Android `SnapOCR-Android.apk` 均已双端发版）。
 - **后续可迭代方向（V0.2+）**：
   - 识别与修图历史记录本地持久化（查看/重新编辑/删除）
   - 拍照/选图前的图片裁剪与旋转预处理
