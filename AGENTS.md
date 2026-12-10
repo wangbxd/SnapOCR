@@ -30,14 +30,14 @@
 3. **新增/删除/重命名文件必做事项**：
    - 本项目使用原生 `SnapOCR.xcodeproj/project.pbxproj`（非 XcodeGen 自动生成）。
    - **每当新增、删除或移动 `.swift` / 资源文件时，必须同步更新 `SnapOCR.xcodeproj/project.pbxproj`** 中的 `PBXFileReference`、`PBXBuildFile`、`PBXGroup` 与 `PBXSourcesBuildPhase`，否则云端 Xcode 不会编译新文件！
-5. **分支开发强制规范（必遵守）**：
-   - **禁止直接在 `main` 分支直接开发功能代码**。
-   - 每次新版本或新需求开发，**必须先从 `main` 切出独立版本分支**（命名如 `V0.3.2`、`V0.4.0`），在独立分支上完成需求文档更新、编码、提交推送与 CI 编译验证，确认无误后再合并回 `main` 分支，最后在 `main` 上打 `v*` 标签推送触发 GitHub Releases 正式发版。
-   - 备注：GitHub Actions 若遇 `macos-latest`（arm64）排队超时，可使用 `macos-15-intel` 独立 Intel 池编译 iOS `arm64` `.ipa`（当前 `ios-build.yml` 已采用 `macos-15-intel`）。
+4. **已踩过的编译坑点（避免重犯）**：
    - 使用 `ObservableObject` / `@Published` 的文件必须显式 `import Combine`（不能只 `import Foundation`）。
    - SwiftUI `.foregroundStyle` 三元表达式混用 `.secondary` 和颜色时，必须显式写 `Color.secondary : Color.orange`，避免与 `HierarchicalShapeStyle` 类型冲突。
-   - GitHub Actions 必须使用 `runs-on: macos-latest`（`macos-14` 已下线）；YAML 中 `run: |` 多行内容必须严格保持缩进。
+   - GitHub Actions 必须使用 `runs-on: macos-latest` 或 `macos-15-intel`（`macos-14` 已下线；若 `macos-latest` arm64 排队超时可切 `macos-15-intel`，当前 `ios-build.yml` 已采用 `macos-15-intel`）；YAML 中 `run: |` 多行内容必须严格保持缩进。
    - API Key 严禁硬编码到代码或提交到 Git，必须通过 `KeychainStore` 在真机运行期读写。
+5. **分支开发强制规范（必遵守）**：
+   - **禁止直接在 `main` 分支开发功能代码**。
+   - 每次新版本或新需求开发，**必须先从 `main` 切出独立版本分支**（命名如 `V0.3.2`、`V0.4.0`），在独立分支上完成需求文档更新、编码、提交推送与 CI 编译验证，确认无误后再合并回 `main` 分支，最后在 `main` 上打 `v*` 标签推送触发 GitHub Releases 正式发版。
 
 ---
 
