@@ -67,7 +67,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.wangbxd.snapocr.model.ImageEditEngineMode
+import com.wangbxd.snapocr.model.AIProviderConfig
 import com.wangbxd.snapocr.model.AIProviderKind
+import com.wangbxd.snapocr.model.PersonalEditPreferences
 import com.wangbxd.snapocr.model.RecognizedTextBlock
 import com.wangbxd.snapocr.model.ReplacementFontFamily
 import com.wangbxd.snapocr.model.ReplacementTextAlignment
@@ -97,14 +99,27 @@ fun TextEditDialog(
     onOpenAISettings: () -> Unit,
     onOpenGuide: () -> Unit,
     initialText: String? = null,
-    onApply: (String, TextReplacementStyle, ImageEditEngineMode, Boolean, AIProviderKind?) -> Unit
+    preferences: PersonalEditPreferences? = null,
+    onApply: (String, TextReplacementStyle, ImageEditEngineMode, Boolean, AIProviderKind?, AIProviderConfig) -> Unit
 ) {
+    val provider = preferences?.provider ?: aiStore.selectedProvider
+    val config = aiStore.getConfig(provider).let {
+        val model = preferences?.model.orEmpty()
+        if (model.isBlank()) it else it.copy(imageEditModel = model)
+    }
+    val hasKey = aiStore.getApiKey(provider).isNotBlank()
     var newText by remember(block.id, initialText) { mutableStateOf(initialText ?: block.currentText) }
-    var engineMode by remember { mutableStateOf(ImageEditEngineMode.LOCAL) }
-    var analyzeStyle by remember { mutableStateOf(false) }
+    var engineMode by remember {
+        mutableStateOf(if (initialText == null && preferences?.preferAI == true && hasKey) ImageEditEngineMode.AI
+            else ImageEditEngineMode.LOCAL)
+    }
+    var analyzeStyle by remember { mutableStateOf(preferences?.analyzeStyle ?: false) }
     var fallbackProvider by remember { mutableStateOf<AIProviderKind?>(null) }
     var showFallbackMenu by remember { mutableStateOf(false) }
-    var style by remember { mutableStateOf(TextReplacementStyle()) }
+    var style by remember {
+        mutableStateOf(TextReplacementStyle(autoMatchStyle = preferences?.autoMatchStyle ?: true,
+            fontFamily = ReplacementFontFamily.entries.firstOrNull { it.label == preferences?.font } ?: ReplacementFontFamily.SANS))
+    }
     var hasUserEdited by remember { mutableStateOf(false) }
 
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -137,7 +152,7 @@ fun TextEditDialog(
                     },
                     actions = {
                         Button(
-                            onClick = { onApply(newText, style, engineMode, analyzeStyle, fallbackProvider) },
+                            onClick = { onApply(newText, style, engineMode, analyzeStyle, fallbackProvider, config) },
                             enabled = newText.trim().isNotEmpty(),
                             modifier = Modifier.padding(end = 8.dp)
                         ) { Text("预览结果") }
@@ -267,8 +282,6 @@ fun TextEditDialog(
                     }
 
                     if (engineMode == ImageEditEngineMode.AI) {
-                        val provider = aiStore.selectedProvider
-                        val hasKey = aiStore.activeApiKey.isNotBlank()
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

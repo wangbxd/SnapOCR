@@ -2,16 +2,27 @@ package com.wangbxd.snapocr.service
 
 import android.content.Context
 import android.net.Uri
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import com.wangbxd.snapocr.model.AuthLoginMethod
 import com.wangbxd.snapocr.model.MembershipTier
+import com.wangbxd.snapocr.model.PersonalEditPreferences
 import com.wangbxd.snapocr.model.UserProfile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
+import java.security.KeyStore
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 class AuthManager(context: Context) {
     companion object {
@@ -20,6 +31,8 @@ class AuthManager(context: Context) {
     }
 
     private val prefs = context.getSharedPreferences("snapocr_auth_prefs", Context.MODE_PRIVATE)
+    private val preferenceSyncLock = Mutex()
+    private val refreshKeyAlias = "snapocr_session_refresh_v1"
 
     fun loadCurrentUser(): UserProfile? {
         val raw = prefs.getString("user_profile_json", null) ?: return null
@@ -36,7 +49,7 @@ class AuthManager(context: Context) {
         }.getOrNull()
     }
 
-    private fun saveUser(user: UserProfile, token: String?) {
+    private fun saveUser(user: UserProfile, token: String?, refreshToken: String? = null) {
         val json = JSONObject().apply {
             put("id", user.id)
             put("nickname", user.nickname)
@@ -44,10 +57,16 @@ class AuthManager(context: Context) {
             put("email", user.email.orEmpty())
             put("isCloudVerified", user.isCloudVerified)
         }.toString()
-        prefs.edit().apply {
-            putString("user_profile_json", json)
-            if (!token.isNullOrBlank()) putString("access_token", token)
-        }.apply()
+        synchronized(prefs) {
+            prefs.edit().apply {
+                putString("user_profile_json", json)
+                if (!token.isNullOrBlank()) {
+                    putString("access_token", token)
+                    val encrypted = refreshToken?.takeIf { it.isNotBlank() }?.let(::encryptRefreshToken)
+                    if (encrypted == null) remove("refresh_token") else putString("refresh_token", encrypted)
+                }
+            }.apply()
+        }
     }
 
     fun normalizeIdentifier(method: AuthLoginMethod, raw: String): String {
@@ -106,7 +125,7 @@ class AuthManager(context: Context) {
                 ?: if (method == AuthLoginMethod.EMAIL) identifier else null,
             isCloudVerified = true
         )
-        saveUser(profile, obj.optString("access_token"))
+        saveUser(profile, obj.optString("access_token"), obj.optString("refresh_token"))
         profile
     }
 
@@ -195,7 +214,7 @@ class AuthManager(context: Context) {
                 ?: if (method == AuthLoginMethod.EMAIL) identifier else null,
             isCloudVerified = true
         )
-        saveUser(profile, accessToken)
+        saveUser(profile, accessToken, verifyObj.optString("refresh_token"))
         profile
     }
 
@@ -246,7 +265,7 @@ class AuthManager(context: Context) {
             email = emailStr,
             isCloudVerified = true
         )
-        saveUser(profile, accessToken)
+        saveUser(profile, accessToken, params["refresh_token"])
         profile
     }
 
@@ -269,11 +288,139 @@ class AuthManager(context: Context) {
     }
 
     fun signOut() {
-        prefs.edit().remove("user_profile_json").remove("access_token").apply()
+        synchronized(prefs) {
+            prefs.edit().remove("user_profile_json").remove("access_token").remove("refresh_token").apply()
+        }
     }
 
     fun deleteAccount() {
-        prefs.edit().remove("user_profile_json").remove("access_token").apply()
+        signOut()
+    }
+
+    private fun preferenceKey(userID: String) = "preference_sync.$userID"
+
+    fun preferenceSyncEnabled(userID: String): Boolean =
+        loadCurrentUser()?.let { it.id == userID && it.isCloudVerified } == true &&
+            prefs.getBoolean(preferenceKey(userID), false)
+
+    fun availableEditPreferences(userID: String): PersonalEditPreferences? =
+        if (preferenceSyncEnabled(userID)) PersonalEditPreferences.decode(
+            prefs.getString("${preferenceKey(userID)}.snapshot", null)) else null
+
+    fun stopPreferenceSync(userID: String) {
+        synchronized(prefs) {
+            if (loadCurrentUser()?.id != userID) return
+            val key = preferenceKey(userID)
+            prefs.edit().remove(key).remove("$key.snapshot").apply()
+        }
+    }
+
+    suspend fun syncEditPreferences(
+        userID: String, enable: Boolean = false, save: PersonalEditPreferences? = null
+    ) = preferenceSyncLock.withLock {
+        withContext(Dispatchers.IO) {
+            require(loadCurrentUser()?.let { it.id == userID && it.isCloudVerified } == true &&
+                (enable || preferenceSyncEnabled(userID))) { "请登录并开启个人偏好同步。" }
+            require(save?.isValid != false) { "请填写有效的图像模型 ID。" }
+            val originalToken = prefs.getString("access_token", null)
+            require(originalToken != null && tokenSubject(originalToken) == userID) { "请重新登录后同步偏好。" }
+            var token: String = originalToken
+            val body = save?.let { JSONObject().put("data", JSONObject().put(PersonalEditPreferences.METADATA_KEY, it.encode())) }
+            var (status, result) = preferenceRequest("/auth/v1/user", token, body)
+            if (status == 401 || status == 403) {
+                val refresh = synchronized(prefs) {
+                    check(loadCurrentUser()?.id == userID && prefs.getString("access_token", null) == token) { "登录状态已改变。" }
+                    prefs.getString("refresh_token", null)?.let(::decryptRefreshToken)
+                } ?: error("登录凭证已过期，请重新登录后同步偏好。")
+                val (sessionStatus, session) = preferenceRequest("/auth/v1/token?grant_type=refresh_token", null,
+                    JSONObject().put("refresh_token", refresh))
+                val access = session.optString("access_token")
+                val next = session.optString("refresh_token")
+                check(sessionStatus in 200..299 && tokenSubject(access) == userID && next.isNotBlank()) {
+                    "无法续期登录，请重新登录后同步偏好。"
+                }
+                synchronized(prefs) {
+                    check(loadCurrentUser()?.id == userID && prefs.getString("access_token", null) == token) { "登录状态已改变。" }
+                    val encrypted = encryptRefreshToken(next) ?: error("无法在此设备保存登录凭证，请重新登录。")
+                    prefs.edit().putString("access_token", access).putString("refresh_token", encrypted).apply()
+                    token = access
+                }
+                val retried = preferenceRequest("/auth/v1/user", token, body)
+                status = retried.first
+                result = retried.second
+            }
+            check(status in 200..299 && result.optString("id") == userID) { "偏好同步失败，请检查登录状态后重试。" }
+            val raw = result.optJSONObject("user_metadata")?.optString(PersonalEditPreferences.METADATA_KEY)
+            val preference = PersonalEditPreferences.decode(raw)
+            synchronized(prefs) {
+                check(loadCurrentUser()?.id == userID && prefs.getString("access_token", null) == token &&
+                    (enable || preferenceSyncEnabled(userID))) { "登录或同步状态已改变。" }
+                val key = preferenceKey(userID)
+                prefs.edit().apply {
+                    if (enable) putBoolean(key, true)
+                    if (preference == null) remove("$key.snapshot") else putString("$key.snapshot", preference.encode())
+                }.apply()
+            }
+        }
+    }
+
+    private fun tokenSubject(token: String): String? = runCatching {
+        val parts = token.split('.')
+        require(parts.size == 3)
+        val json = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP).toString(Charsets.UTF_8)
+        JSONObject(json).getString("sub")
+    }.getOrNull()
+
+    private fun refreshKey(create: Boolean): SecretKey? {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = store.getKey(refreshKeyAlias, null) as? SecretKey
+        if (existing != null || !create) return existing
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(KeyGenParameterSpec.Builder(refreshKeyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .build())
+        return generator.generateKey()
+    }
+
+    private fun encryptRefreshToken(token: String): String? = runCatching {
+        val key = refreshKey(create = true) ?: error("No device key")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val content = Base64.encodeToString(cipher.doFinal(token.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        "$iv.$content"
+    }.getOrNull()
+
+    private fun decryptRefreshToken(value: String): String? = runCatching {
+        val key = refreshKey(create = false) ?: error("No device key")
+        val (iv, content) = value.split('.', limit = 2)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
+        cipher.doFinal(Base64.decode(content, Base64.NO_WRAP)).toString(Charsets.UTF_8)
+    }.getOrNull()
+
+    private fun preferenceRequest(path: String, token: String?, body: JSONObject?): Pair<Int, JSONObject> {
+        val conn = (URL(DEFAULT_SUPABASE_URL + path).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 12000
+            readTimeout = 20000
+            setRequestProperty("apikey", DEFAULT_SUPABASE_PUBLISHABLE_KEY)
+            if (token != null) setRequestProperty("Authorization", "Bearer $token")
+            if (body != null) {
+                requestMethod = if (token == null) "POST" else "PUT"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+        }
+        try {
+            if (body != null) conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            val data = (if (status in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            return status to (runCatching { JSONObject(data) }.getOrNull() ?: JSONObject())
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun supabaseRequest(

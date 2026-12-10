@@ -5,7 +5,8 @@ struct TextEditSheet: View {
     let sourceImage: UIImage
     let block: RecognizedTextBlock
     @ObservedObject var aiStore: AIProviderStore
-    let onApply: (String, TextReplacementStyle, ImageEditEngineMode, Bool, AIProviderKind?) -> Void
+    let onApply: (String, TextReplacementStyle, ImageEditEngineMode, Bool, AIProviderKind?, AIProviderConfig) -> Void
+    let preferences: PersonalEditPreferences?
 
     @Environment(\.dismiss) private var dismiss
 
@@ -51,17 +52,33 @@ struct TextEditSheet: View {
         block: RecognizedTextBlock,
         aiStore: AIProviderStore,
         initialText: String? = nil,
-        onApply: @escaping (String, TextReplacementStyle, ImageEditEngineMode, Bool, AIProviderKind?) -> Void
+        preferences: PersonalEditPreferences? = nil,
+        onApply: @escaping (String, TextReplacementStyle, ImageEditEngineMode, Bool, AIProviderKind?, AIProviderConfig) -> Void
     ) {
         self.sourceImage = sourceImage
         self.block = block
         self.aiStore = aiStore
+        self.preferences = preferences
         self.onApply = onApply
         _newText = State(initialValue: initialText ?? block.currentText)
+        if let preferences {
+            _fontFamily = State(initialValue: ReplacementFontFamily(rawValue: preferences.font) ?? .system)
+            _analyzeStyle = State(initialValue: preferences.analyzeStyle)
+            _autoMatchStyle = State(initialValue: preferences.autoMatchStyle)
+            if initialText == nil && preferences.preferAI && !aiStore.apiKey(for: preferences.provider).isEmpty {
+                _engineMode = State(initialValue: .ai)
+            }
+        }
     }
 
     private var activeProvider: AIProviderKind {
-        aiStore.selectedProvider
+        preferences?.provider ?? aiStore.selectedProvider
+    }
+
+    private var activeEditConfig: AIProviderConfig {
+        var config = aiStore.config(for: activeProvider)
+        if let model = preferences?.model, !model.isEmpty { config.imageEditModel = model }
+        return config
     }
 
     private var hasActiveAPIKey: Bool {
@@ -279,7 +296,7 @@ struct TextEditSheet: View {
                     Button("预览结果") {
                         previewTask?.cancel()
                         let backup = fallbackProvider.flatMap { fallbackOptions.contains($0) ? $0 : nil }
-                        onApply(newText, currentStyle, engineMode, analyzeStyle, backup)
+                        onApply(newText, currentStyle, engineMode, analyzeStyle, backup, activeEditConfig)
                         dismiss()
                     }
                     .disabled(newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

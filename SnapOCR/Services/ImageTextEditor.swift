@@ -784,6 +784,7 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
     let store: AIProviderStore
     var analyzeStyle = false
     var fallbackProvider: AIProviderKind? = nil
+    var configOverride: AIProviderConfig? = nil
     var styleInstruction = ""
     var onModelUsed: @MainActor (AIProviderConfig) -> Void = { _ in }
     var onProgress: @MainActor (String) -> Void = { _ in }
@@ -794,7 +795,7 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
         newText: String,
         style: TextReplacementStyle
     ) async throws -> UIImage {
-        let config = store.activeConfig
+        let config = configOverride ?? store.activeConfig
         guard config.provider.supportsImageEditing else {
             throw ImageTextEditError.aiUnsupportedProvider(config.provider.displayName)
         }

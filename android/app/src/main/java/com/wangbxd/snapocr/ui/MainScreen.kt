@@ -100,6 +100,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.wangbxd.snapocr.R
 import com.wangbxd.snapocr.model.AIProviderKind
+import com.wangbxd.snapocr.model.AIProviderConfig
 import com.wangbxd.snapocr.model.AITextAction
 import com.wangbxd.snapocr.model.ImageEditEngineMode
 import com.wangbxd.snapocr.model.RecognizedTextBlock
@@ -125,7 +126,8 @@ private data class WorkspaceEdit(
     val style: TextReplacementStyle,
     val mode: ImageEditEngineMode,
     val analyzeStyle: Boolean,
-    val fallbackProvider: AIProviderKind?
+    val fallbackProvider: AIProviderKind?,
+    val aiConfig: AIProviderConfig
 )
 
 private data class WorkspaceEditReview(
@@ -153,6 +155,19 @@ fun MainScreen(
     val authManager = remember { AuthManager(context) }
 
     var currentUser by remember { mutableStateOf(authManager.loadCurrentUser()) }
+
+    LaunchedEffect(currentUser?.id) {
+        val id = currentUser?.id ?: return@LaunchedEffect
+        if (authManager.preferenceSyncEnabled(id)) {
+            try {
+                authManager.syncEditPreferences(id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the local snapshot available while offline.
+            }
+        }
+    }
 
     LaunchedEffect(oauthCallbackUri) {
         val uri = oauthCallbackUri ?: return@LaunchedEffect
@@ -208,7 +223,7 @@ fun MainScreen(
                 val result = if (local) {
                     ImageTextEditor.replaceTextLocal(source, edit.block, edit.newText, edit.style)
                 } else {
-                    val config = aiStore.activeConfig
+                    val config = edit.aiConfig
                     feedback = feedback.copy(provider = config.provider.displayName, model = config.imageEditModel)
                     val backup = edit.fallbackProvider?.takeIf {
                         it != config.provider && it.supportsImageEditing
@@ -645,10 +660,11 @@ fun MainScreen(
                 onOpenAISettings = { showAISettings = true },
                 onOpenGuide = { guideProvider = aiStore.selectedProvider },
                 initialText = initialEditText,
-                onApply = { newText, style, editMode, analyzeStyle, fallbackProvider ->
+                preferences = currentUser?.id?.let(authManager::availableEditPreferences),
+                onApply = { newText, style, editMode, analyzeStyle, fallbackProvider, config ->
                     editingBlock = null
                     initialEditText = null
-                    runEdit(bmp, WorkspaceEdit(block, newText, style, editMode, analyzeStyle, fallbackProvider))
+                    runEdit(bmp, WorkspaceEdit(block, newText, style, editMode, analyzeStyle, fallbackProvider, config))
                 }
             )
         }

@@ -47,6 +47,11 @@ struct ContentView: View {
                 }
                 .tag(HomeTab.profile)
         }
+        .task(id: authManager.currentUser?.id) {
+            if authManager.preferenceSyncEnabled {
+                try? await authManager.syncEditPreferences()
+            }
+        }
     }
 }
 
@@ -509,10 +514,11 @@ struct OCRWorkspaceView: View {
                     sourceImage: activeImg,
                     block: block,
                     aiStore: aiStore,
-                    initialText: initialEditText
-                ) { newText, style, engineMode, analyzeStyle, fallbackProvider in
+                    initialText: initialEditText,
+                    preferences: AuthManager.shared.availableEditPreferences
+                ) { newText, style, engineMode, analyzeStyle, fallbackProvider, aiConfig in
                     applyTextReplacement(block: block, newText: newText, style: style, engineMode: engineMode,
-                                         analyzeStyle: analyzeStyle, fallbackProvider: fallbackProvider)
+                                         analyzeStyle: analyzeStyle, fallbackProvider: fallbackProvider, aiConfig: aiConfig)
                 }
                 .onAppear { editorSheetVisible = true }
             }
@@ -537,7 +543,8 @@ struct OCRWorkspaceView: View {
                 } else if outcome == .styleMismatch, !instruction.isEmpty {
                     applyTextReplacement(block: review.block, newText: review.newText, style: review.style,
                                          engineMode: .ai, analyzeStyle: review.analyzeStyle,
-                                         fallbackProvider: review.fallbackProvider, styleInstruction: instruction)
+                                         fallbackProvider: review.fallbackProvider, aiConfig: review.aiConfig,
+                                         styleInstruction: instruction)
                 }
             }
             .interactiveDismissDisabled()
@@ -886,6 +893,7 @@ struct OCRWorkspaceView: View {
         engineMode: ImageEditEngineMode,
         analyzeStyle: Bool,
         fallbackProvider: AIProviderKind?,
+        aiConfig: AIProviderConfig,
         styleInstruction: String = ""
     ) {
         guard !isProcessing, let baseImage = currentImage else { return }
@@ -896,13 +904,14 @@ struct OCRWorkspaceView: View {
         let startedAt = clock.now
         var feedback = EditFeedbackRecord(engine: engineMode == .local ? "本地" : "AI")
         if engineMode == .ai {
-            feedback.provider = aiStore.activeConfig.provider.displayName
-            feedback.model = aiStore.activeConfig.imageEditModel
+            feedback.provider = aiConfig.provider.displayName
+            feedback.model = aiConfig.imageEditModel
         }
         let editor: ImageTextEditorProtocol = (engineMode == .local)
             ? LocalImageTextEditor()
             : AIImageTextEditor(
                 store: aiStore, analyzeStyle: analyzeStyle, fallbackProvider: fallbackProvider,
+                configOverride: aiConfig,
                 styleInstruction: styleInstruction,
                 onModelUsed: { config in
                     feedback.provider = config.provider.displayName
@@ -920,6 +929,7 @@ struct OCRWorkspaceView: View {
                 feedback.ocr = ocr
                 let review = TextEditReview(source: baseImage, candidate: image, block: block, newText: newText,
                                             style: style, analyzeStyle: analyzeStyle, fallbackProvider: fallbackProvider,
+                                            aiConfig: aiConfig,
                                             feedback: feedback)
                 if editorSheetVisible { pendingEditReview = review } else { editReview = review }
             }
@@ -1058,6 +1068,7 @@ private struct TextEditReview: Identifiable {
     let style: TextReplacementStyle
     let analyzeStyle: Bool
     let fallbackProvider: AIProviderKind?
+    let aiConfig: AIProviderConfig
     let feedback: EditFeedbackRecord
 }
 

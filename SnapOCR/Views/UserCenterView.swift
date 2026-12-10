@@ -338,6 +338,9 @@ struct UserCenterView: View {
 
     private func loggedInView(user: UserProfile) -> some View {
         VStack(spacing: 18) {
+            if user.isCloudVerified && authManager.backendMode == .supabaseCloud {
+                PersonalPreferenceSection(auth: authManager).id(user.id)
+            }
             // Black-Gold Luxury Membership Card
             ZStack(alignment: .topTrailing) {
                 LinearGradient(
@@ -690,6 +693,85 @@ struct UserCenterView: View {
                 await MainActor.run {
                     countdownSeconds = max(0, countdownSeconds - 1)
                 }
+            }
+        }
+    }
+}
+
+private struct PersonalPreferenceSection: View {
+    @ObservedObject var auth: AuthManager
+    @State private var draft = PersonalEditPreferences()
+    @State private var confirmEnable = false
+    @State private var status: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Text("个人偏好同步").font(.headline)
+            if auth.preferenceSyncEnabled {
+                Picker("默认修图引擎", selection: $draft.preferAI) {
+                    Text("本地极速修图").tag(false)
+                    Text("AI 无痕精修").tag(true)
+                }
+                Picker("首选服务商", selection: Binding(
+                    get: { draft.provider },
+                    set: { if draft.provider != $0 { draft.provider = $0; draft.model = "" } }
+                )) {
+                    ForEach(PersonalEditPreferences.providers) { provider in
+                        Text(provider.displayName).tag(provider)
+                    }
+                }
+                TextField("图像模型 ID（选填）", text: $draft.model)
+                    .textFieldStyle(.roundedBorder)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Picker("默认本地字体", selection: $draft.font) {
+                    ForEach(PersonalEditPreferences.fonts, id: \.self) { Text($0).tag($0) }
+                }
+                Toggle("自动匹配原字样式", isOn: $draft.autoMatchStyle)
+                Toggle("开启视觉风格诊断", isOn: $draft.analyzeStyle)
+                HStack {
+                    Button("保存到账号") {
+                        var snapshot = draft
+                        snapshot.model = snapshot.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                        synchronize(save: snapshot)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button("拉取偏好") { synchronize() }
+                }
+                Button("在本机停止同步") {
+                    auth.stopPreferenceSync()
+                    status = "本机已停止同步。账号保留上次保存的偏好。"
+                }
+            } else {
+                Text("开启后可用同一账号恢复常用模型和样式。偏好同步只处理设置，照片、改字记录和 API Key 不参与同步。")
+                    .font(.subheadline)
+                Button("开启并恢复偏好") { confirmEnable = true }.buttonStyle(.borderedProminent)
+            }
+            if auth.preferenceSyncBusy { ProgressView() }
+            if let status { Text(status).font(.caption).foregroundStyle(.secondary) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .confirmationDialog("开启个人偏好同步？", isPresented: $confirmEnable, titleVisibility: .visible) {
+            Button("同意并拉取") { synchronize(enable: true) }
+            Button("暂不开启", role: .cancel) {}
+        } message: {
+            Text("将从当前账号读取已保存的模型和样式。修改并点「保存到账号」后，其他设备可恢复。")
+        }
+        .disabled(auth.preferenceSyncBusy)
+        .onAppear { draft = auth.availableEditPreferences ?? PersonalEditPreferences() }
+    }
+
+    private func synchronize(enable: Bool = false, save: PersonalEditPreferences? = nil) {
+        Task {
+            do {
+                try await auth.syncEditPreferences(enable: enable, save: save)
+                draft = auth.availableEditPreferences ?? PersonalEditPreferences()
+                status = save != nil ? "已保存到账号。" :
+                    (auth.availableEditPreferences == nil ? "账号暂无已保存偏好。" : "已恢复账号偏好。")
+            } catch {
+                status = error.localizedDescription
             }
         }
     }
