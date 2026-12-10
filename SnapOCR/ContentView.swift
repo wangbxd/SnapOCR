@@ -17,6 +17,7 @@ enum HomeTab: Hashable {
 struct ContentView: View {
     @StateObject private var aiStore = AIProviderStore.shared
     @StateObject private var authManager = AuthManager.shared
+    @StateObject private var historyStore = HistoryStore.shared
 
     @State private var selectedTab: HomeTab = .hub
 
@@ -25,6 +26,7 @@ struct ContentView: View {
             HomeDashboardView(
                 aiStore: aiStore,
                 authManager: authManager,
+                historyStore: historyStore,
                 onSwitchTab: { selectedTab = $0 }
             )
             .tabItem {
@@ -47,11 +49,12 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Home Dashboard (Categorized Tool Hub)
+// MARK: - Home Dashboard (Categorized Tool Hub + Recent Gallery)
 
 private struct HomeDashboardView: View {
     @ObservedObject var aiStore: AIProviderStore
     @ObservedObject var authManager: AuthManager
+    @ObservedObject var historyStore: HistoryStore
     let onSwitchTab: (HomeTab) -> Void
 
     @State private var showComingSoonAlert: Bool = false
@@ -72,11 +75,11 @@ private struct HomeDashboardView: View {
                     sectionHeader(title: "视觉与图像工具", subtitle: "离线高精度 · 支持 AI 无痕精修")
                     LazyVGrid(columns: columns, spacing: 14) {
                         NavigationLink {
-                            OCRWorkspaceView(initialMode: .imageEdit, aiStore: aiStore)
+                            OCRWorkspaceView(initialMode: .imageEdit, aiStore: aiStore, historyStore: historyStore)
                         } label: {
                             toolCard(
                                 title: "图片原位改字",
-                                subtitle: "点选图中文字替换\n艺术字与自然融合",
+                                subtitle: "暗房沉浸画布\n艺术字与滑动对比",
                                 icon: "wand.and.stars",
                                 gradient: [Color(red: 0.42, green: 0.30, blue: 0.95), Color(red: 0.62, green: 0.38, blue: 0.98)],
                                 badge: "热门"
@@ -85,7 +88,7 @@ private struct HomeDashboardView: View {
                         .buttonStyle(.plain)
 
                         NavigationLink {
-                            OCRWorkspaceView(initialMode: .textExtract, aiStore: aiStore)
+                            OCRWorkspaceView(initialMode: .textExtract, aiStore: aiStore, historyStore: historyStore)
                         } label: {
                             toolCard(
                                 title: "拍照提取文字",
@@ -96,6 +99,37 @@ private struct HomeDashboardView: View {
                             )
                         }
                         .buttonStyle(.plain)
+                    }
+
+                    // Recent Works Gallery (Local Persisted History)
+                    if !historyStore.records.isEmpty {
+                        HStack {
+                            sectionHeader(title: "最近作品画廊", subtitle: "共 \(historyStore.records.count) 条本地记录")
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 12) {
+                                ForEach(historyStore.records) { record in
+                                    NavigationLink {
+                                        OCRWorkspaceView(
+                                            initialMode: .imageEdit,
+                                            aiStore: aiStore,
+                                            historyStore: historyStore,
+                                            preloadImage: historyStore.loadImage(for: record)
+                                        )
+                                    } label: {
+                                        historyCard(record: record)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .contextMenu {
+                                        Button(role: .destructive) {
+                                            historyStore.delete(record)
+                                        } label: {
+                                            Label("删除记录", systemImage: "trash")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     sectionHeader(title: "AI 与效率扩展", subtitle: "持续迭代更多智能场景")
@@ -146,7 +180,7 @@ private struct HomeDashboardView: View {
                         } label: {
                             toolCard(
                                 title: "账号与云端权益",
-                                subtitle: authManager.isLoggedIn ? "已登录：\(authManager.currentUser?.nickname ?? "")" : "6 位验证码登录\n多端账号互通",
+                                subtitle: authManager.isLoggedIn ? "已登录：\(authManager.currentUser?.nickname ?? "")" : "密码直登 / 6 位注册\n多端账号互通",
                                 icon: "person.crop.circle.badge.checkmark",
                                 gradient: [Color(red: 0.24, green: 0.30, blue: 0.42), Color(red: 0.36, green: 0.44, blue: 0.58)],
                                 badge: authManager.isLoggedIn ? "已登录" : "未登录"
@@ -168,15 +202,56 @@ private struct HomeDashboardView: View {
         }
     }
 
+    private func historyCard(record: HistoryRecord) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .topTrailing) {
+                if let thumb = historyStore.loadImage(for: record) {
+                    Image(uiImage: thumb)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 136, height: 96)
+                        .clipped()
+                } else {
+                    Color(.tertiarySystemFill)
+                        .frame(width: 136, height: 96)
+                }
+
+                if record.editedCount > 0 {
+                    Text("改字 \(record.editedCount)")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.purple.opacity(0.85), in: Capsule())
+                        .padding(6)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            Text(record.summaryTitle)
+                .font(.caption)
+                .fontWeight(.semibold)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            Text(record.relativeDateText)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(8)
+        .frame(width: 152)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
     private var headerBanner: some View {
         HStack(alignment: .center) {
             HStack(spacing: 10) {
                 Image("BrandLogo")
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 36, height: 36)
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .shadow(color: Color.black.opacity(0.10), radius: 4, x: 0, y: 2)
+                    .frame(width: 38, height: 38)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .shadow(color: Color.indigo.opacity(0.20), radius: 5, x: 0, y: 2)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("SnapOCR")
@@ -211,27 +286,27 @@ private struct HomeDashboardView: View {
 
     private var heroCard: some View {
         NavigationLink {
-            OCRWorkspaceView(initialMode: .imageEdit, aiStore: aiStore)
+            OCRWorkspaceView(initialMode: .imageEdit, aiStore: aiStore, historyStore: historyStore)
         } label: {
             ZStack(alignment: .bottomTrailing) {
                 LinearGradient(
                     colors: [
-                        Color(red: 0.08, green: 0.16, blue: 0.36),
-                        Color(red: 0.14, green: 0.36, blue: 0.78),
-                        Color(red: 0.16, green: 0.58, blue: 0.88)
+                        Color(red: 0.08, green: 0.14, blue: 0.34),
+                        Color(red: 0.22, green: 0.30, blue: 0.80),
+                        Color(red: 0.14, green: 0.58, blue: 0.88)
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
 
                 Image(systemName: "viewfinder.circle.fill")
-                    .font(.system(size: 110))
+                    .font(.system(size: 112))
                     .foregroundStyle(Color.white.opacity(0.10))
                     .offset(x: 18, y: 22)
 
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("核心工作台")
+                        Text("暗房工作台 · V0.4")
                             .font(.caption2)
                             .fontWeight(.semibold)
                             .foregroundStyle(Color.white)
@@ -249,15 +324,15 @@ private struct HomeDashboardView: View {
                         .fontWeight(.bold)
                         .foregroundStyle(Color.white)
 
-                    Text("离线中英文识别 · 双线性自然融合 · 8 种艺术字体 · 云端 AI 精修")
+                    Text("科技激光扫描 · 暗房沉浸修图 · 滑动原图对比 · 8 种艺术字")
                         .font(.caption)
                         .foregroundStyle(Color.white.opacity(0.85))
                 }
                 .padding(18)
             }
             .frame(maxWidth: .infinity)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .shadow(color: Color.blue.opacity(0.18), radius: 10, x: 0, y: 5)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .shadow(color: Color.indigo.opacity(0.22), radius: 12, x: 0, y: 6)
         }
         .buttonStyle(.plain)
     }
@@ -318,10 +393,12 @@ private struct HomeDashboardView: View {
     }
 }
 
-// MARK: - Dedicated OCR & In-Place Image Text Editing Studio
+// MARK: - Immersive Darkroom Studio (OCR + In-Place Text Edit + Compare Slider + Laser Scan)
 
 struct OCRWorkspaceView: View {
     @ObservedObject var aiStore: AIProviderStore
+    @ObservedObject var historyStore: HistoryStore
+    let preloadImage: UIImage?
 
     @State private var workspaceMode: WorkspaceMode
     @State private var pickedRawImage: UIImage?
@@ -332,40 +409,50 @@ struct OCRWorkspaceView: View {
     @State private var recognizedText: String = ""
 
     @State private var showTextOverlays: Bool = true
+    @State private var showCompareSlider: Bool = false
     @State private var editingBlock: RecognizedTextBlock?
     @State private var isProcessing: Bool = false
-    @State private var processingHint: String = "正在识别文字..."
+    @State private var processingHint: String = "正在激光扫描文字..."
 
     @State private var showImagePicker: Bool = false
     @State private var pickerSourceType: UIImagePickerController.SourceType = .photoLibrary
+    @State private var showSourceActionSheet: Bool = false
     @State private var showAISettings: Bool = false
     @State private var errorMessage: String?
     @State private var toastMessage: String?
+    @State private var didPreload: Bool = false
 
-    init(initialMode: WorkspaceMode, aiStore: AIProviderStore) {
+    init(
+        initialMode: WorkspaceMode,
+        aiStore: AIProviderStore,
+        historyStore: HistoryStore,
+        preloadImage: UIImage? = nil
+    ) {
         self.aiStore = aiStore
+        self.historyStore = historyStore
+        self.preloadImage = preloadImage
         _workspaceMode = State(initialValue: initialMode)
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             Picker("模式", selection: $workspaceMode) {
                 ForEach(WorkspaceMode.allCases) { mode in
                     Text(mode.rawValue).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
-
-            actionButtonsSection
+            .padding(.horizontal)
+            .padding(.top, 6)
 
             if workspaceMode == .imageEdit {
-                imageEditSection
+                darkroomImageEditSection
             } else {
                 textExtractSection
+                    .padding(.horizontal)
             }
         }
-        .padding()
-        .navigationTitle(workspaceMode == .imageEdit ? "图片原位改字" : "拍照提取文字")
+        .navigationTitle(workspaceMode == .imageEdit ? "暗房修图台" : "拍照提取文字")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -374,7 +461,7 @@ struct OCRWorkspaceView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "sparkles")
-                        Text("AI 配置")
+                        Text("AI")
                             .font(.subheadline)
                         Circle()
                             .fill(aiStore.apiKey(for: aiStore.selectedProvider).isEmpty ? Color.orange : Color.green)
@@ -382,6 +469,11 @@ struct OCRWorkspaceView: View {
                     }
                 }
             }
+        }
+        .confirmationDialog("选择图片来源", isPresented: $showSourceActionSheet) {
+            Button("拍照识别") { openCamera() }
+            Button("从相册选择") { openGallery() }
+            Button("取消", role: .cancel) {}
         }
         .sheet(isPresented: $showImagePicker) {
             ImagePicker(sourceType: pickerSourceType, selectedImage: $pickedRawImage)
@@ -405,6 +497,12 @@ struct OCRWorkspaceView: View {
             guard let image = newImage else { return }
             runOCR(on: image)
         }
+        .onAppear {
+            if !didPreload, let pre = preloadImage {
+                didPreload = true
+                runOCR(on: pre)
+            }
+        }
         .alert("提示", isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }
@@ -417,144 +515,209 @@ struct OCRWorkspaceView: View {
             if let toast = toastMessage {
                 Text(toast)
                     .font(.subheadline)
-                    .padding(.horizontal, 16)
+                    .fontWeight(.medium)
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 18)
                     .padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .padding(.bottom, 24)
+                    .background(Color.black.opacity(0.78), in: Capsule())
+                    .padding(.bottom, 96)
                     .transition(.opacity)
             }
         }
     }
 
-    private var actionButtonsSection: some View {
-        HStack(spacing: 12) {
-            Button {
-                if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                    pickerSourceType = .camera
-                    showImagePicker = true
-                } else {
-                    errorMessage = "当前设备不支持相机（模拟器请使用“从相册选择”）。"
-                }
-            } label: {
-                Label("拍照识别", systemImage: "camera")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.regular)
+    // MARK: - Immersive Darkroom Canvas + Floating Glass Studio Bar
 
-            Button {
-                pickerSourceType = .photoLibrary
-                showImagePicker = true
-            } label: {
-                Label("从相册选择", systemImage: "photo.on.rectangle")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.regular)
-        }
-    }
-
-    private var imageEditSection: some View {
-        VStack(spacing: 10) {
+    private var darkroomImageEditSection: some View {
+        ZStack(alignment: .bottom) {
+            // Deep Darkroom Canvas
             ZStack {
+                Color(red: 0.05, green: 0.06, blue: 0.09)
+
                 if let image = currentImage {
-                    ImageTextEditView(
-                        image: image,
-                        blocks: textBlocks,
-                        showOverlays: showTextOverlays
-                    ) { tappedBlock in
-                        editingBlock = tappedBlock
+                    if showCompareSlider, let orig = originalImage, !editHistory.isEmpty {
+                        CompareSliderView(originalImage: orig, editedImage: image)
+                            .padding(.bottom, 74)
+                    } else {
+                        ImageTextEditView(
+                            image: image,
+                            blocks: textBlocks,
+                            showOverlays: showTextOverlays
+                        ) { tappedBlock in
+                            HapticFeedback.light()
+                            editingBlock = tappedBlock
+                        }
+                        .padding(.bottom, 74)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .background(
-                        RoundedRectangle(cornerRadius: 12)
-                            .fill(Color(.secondarySystemBackground))
-                    )
                 } else {
-                    VStack(spacing: 10) {
-                        Image(systemName: "wand.and.stars")
-                            .font(.system(size: 46))
-                            .foregroundStyle(.secondary)
-                        Text("拍照或选图后，点击图中任意文字即可原位改字")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
+                    // Empty Darkroom Invitation
+                    VStack(spacing: 18) {
+                        ZStack {
+                            Circle()
+                                .fill(Color.blue.opacity(0.16))
+                                .frame(width: 96, height: 96)
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 40))
+                                .foregroundStyle(Color.cyan)
+                        }
+
+                        VStack(spacing: 6) {
+                            Text("导入照片，开启暗房原位改字")
+                                .font(.headline)
+                                .foregroundStyle(Color.white)
+                            Text("自动定位图中文字 · 艺术字与双线性融合 · 滑动对比")
+                                .font(.caption)
+                                .foregroundStyle(Color.white.opacity(0.65))
+                        }
+
+                        HStack(spacing: 14) {
+                            Button {
+                                HapticFeedback.light()
+                                openCamera()
+                            } label: {
+                                Label("拍照识别", systemImage: "camera.fill")
+                                    .font(.subheadline)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 20)
+                                    .padding(.vertical, 12)
+                                    .background(
+                                        LinearGradient(colors: [Color.blue, Color.indigo], startPoint: .leading, endPoint: .trailing),
+                                        in: Capsule()
+                                    )
+                            }
+
+                            Button {
+                                HapticFeedback.light()
+                                openGallery()
+                            } label: {
+                                Label("相册选图", systemImage: "photo.on.rectangle")
+                                    .font(.subheadline)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 20)
+                                    .padding(.vertical, 12)
+                                    .background(Color.white.opacity(0.16), in: Capsule())
+                            }
+                        }
+                        .padding(.top, 4)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(.secondarySystemBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .padding(24)
                 }
 
+                // Futuristic Laser Scanning Overlay
                 if isProcessing {
-                    VStack(spacing: 10) {
-                        ProgressView()
-                            .controlSize(.large)
-                        Text(processingHint)
-                            .font(.subheadline)
-                    }
-                    .padding(20)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    ScanLaserOverlay(statusText: processingHint)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .padding(.horizontal, 10)
+            .padding(.bottom, 8)
 
+            // Floating Frosted Glass Pro Toolbar (only when image is loaded)
             if currentImage != nil {
-                HStack(spacing: 8) {
-                    Image(systemName: "hand.tap")
-                        .foregroundStyle(.secondary)
-                    Text(textBlocks.isEmpty ? "未检测到可编辑文字" : "共识别 \(textBlocks.count) 处文字，点选框即可修改")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Toggle("文字框", isOn: $showTextOverlays)
-                        .labelsHidden()
-                        .scaleEffect(0.85)
-                    Text("框显")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                VStack(spacing: 6) {
+                    if !isProcessing {
+                        Text(showCompareSlider ? "左右拖动发光竖线对比原图与修后效果" : (textBlocks.isEmpty ? "未检测到可编辑文字" : "已识别 \(textBlocks.count) 处文字 · 点选蓝框改字"))
+                            .font(.caption2)
+                            .foregroundStyle(Color.white.opacity(0.82))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                            .background(Color.black.opacity(0.55), in: Capsule())
+                    }
+
+                    HStack(spacing: 0) {
+                        studioBarButton(icon: "photo.badge.plus", title: "换图", enabled: true) {
+                            showSourceActionSheet = true
+                        }
+                        studioBarButton(icon: "arrow.uturn.backward", title: "撤销", enabled: !editHistory.isEmpty) {
+                            undoLastEdit()
+                        }
+                        studioBarButton(
+                            icon: "rectangle.split.2x1",
+                            title: showCompareSlider ? "退出对比" : "对比",
+                            active: showCompareSlider,
+                            enabled: !editHistory.isEmpty
+                        ) {
+                            HapticFeedback.light()
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                showCompareSlider.toggle()
+                            }
+                        }
+                        studioBarButton(
+                            icon: showTextOverlays ? "viewfinder.circle.fill" : "viewfinder.circle",
+                            title: "框显",
+                            active: showTextOverlays,
+                            enabled: !showCompareSlider
+                        ) {
+                            HapticFeedback.light()
+                            showTextOverlays.toggle()
+                        }
+                        studioBarButton(icon: "arrow.counterclockwise", title: "还原", enabled: !editHistory.isEmpty) {
+                            restoreOriginalImage()
+                        }
+                        studioBarButton(icon: "square.and.arrow.down.fill", title: "保存", accent: true, enabled: true) {
+                            saveCurrentImageToPhotos()
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .environment(\.colorScheme, .dark)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 16)
                 }
-
-                HStack(spacing: 10) {
-                    Button {
-                        undoLastEdit()
-                    } label: {
-                        Label("撤销", systemImage: "arrow.uturn.backward")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(editHistory.isEmpty)
-
-                    Button {
-                        restoreOriginalImage()
-                    } label: {
-                        Label("还原", systemImage: "arrow.counterclockwise")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(editHistory.isEmpty)
-
-                    Button {
-                        resetAll()
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                    .buttonStyle(.bordered)
-
-                    Button {
-                        saveCurrentImageToPhotos()
-                    } label: {
-                        Label("保存相册", systemImage: "square.and.arrow.down")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                .font(.subheadline)
             }
         }
     }
+
+    private func studioBarButton(
+        icon: String,
+        title: String,
+        active: Bool = false,
+        accent: Bool = false,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 10, weight: .medium))
+            }
+            .foregroundStyle(
+                !enabled ? Color.white.opacity(0.30) :
+                accent ? Color.cyan :
+                active ? Color.yellow : Color.white
+            )
+            .frame(maxWidth: .infinity)
+        }
+        .disabled(!enabled)
+    }
+
+    // MARK: - Text Extract & AI Assistant Mode
 
     private var textExtractSection: some View {
         VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    openCamera()
+                } label: {
+                    Label("拍照识别", systemImage: "camera")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button {
+                    openGallery()
+                } label: {
+                    Label("相册选图", systemImage: "photo.on.rectangle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            }
+
             HStack {
                 Text("识别结果")
                     .font(.headline)
@@ -566,6 +729,7 @@ struct OCRWorkspaceView: View {
                     }
                     Button {
                         UIPasteboard.general.string = recognizedText
+                        HapticFeedback.success()
                         showToast("已复制到剪贴板")
                     } label: {
                         Label("复制", systemImage: "doc.on.doc")
@@ -596,15 +760,11 @@ struct OCRWorkspaceView: View {
             }
 
             if isProcessing {
-                VStack(spacing: 8) {
-                    ProgressView()
-                    Text(processingHint)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                ZStack {
+                    Color(red: 0.08, green: 0.10, blue: 0.15)
+                    ScanLaserOverlay(statusText: processingHint)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(.secondarySystemBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: 14))
             } else {
                 TextEditor(text: $recognizedText)
                     .padding(8)
@@ -616,14 +776,32 @@ struct OCRWorkspaceView: View {
                     )
             }
         }
+        .padding(.bottom, 10)
+    }
+
+    // MARK: - Actions
+
+    private func openCamera() {
+        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+            pickerSourceType = .camera
+            showImagePicker = true
+        } else {
+            errorMessage = "当前设备不支持相机（模拟器请使用“从相册选择”）。"
+        }
+    }
+
+    private func openGallery() {
+        pickerSourceType = .photoLibrary
+        showImagePicker = true
     }
 
     private func runOCR(on image: UIImage) {
         isProcessing = true
-        processingHint = "正在识别文字与位置..."
+        processingHint = "正在激光扫描文字与位置..."
         textBlocks = []
         recognizedText = ""
         editHistory = []
+        showCompareSlider = false
 
         Task {
             do {
@@ -634,6 +812,10 @@ struct OCRWorkspaceView: View {
                     textBlocks = result.blocks
                     recognizedText = result.fullText
                     isProcessing = false
+                    HapticFeedback.success()
+                    if preloadImage == nil {
+                        historyStore.save(image: result.normalizedImage, recognizedText: result.fullText, editedCount: 0)
+                    }
                 }
             } catch {
                 await MainActor.run {
@@ -655,7 +837,7 @@ struct OCRWorkspaceView: View {
     ) {
         guard let baseImage = currentImage else { return }
         isProcessing = true
-        processingHint = engineMode == .local ? "正在本地原位修图..." : "正在调用 AI 无痕精修..."
+        processingHint = engineMode == .local ? "正在暗房像素融合..." : "正在调用 AI 无痕精修..."
 
         let editor: ImageTextEditorProtocol = (engineMode == .local)
             ? LocalImageTextEditor()
@@ -677,7 +859,8 @@ struct OCRWorkspaceView: View {
                         recognizedText = textBlocks.map(\.currentText).joined(separator: "\n")
                     }
                     isProcessing = false
-                    showToast("已替换为「\(newText)」")
+                    HapticFeedback.success()
+                    showToast("已替换为「\(newText)」· 可点「对比」滑动查看")
                 }
             } catch {
                 await MainActor.run {
@@ -709,6 +892,7 @@ struct OCRWorkspaceView: View {
                 await MainActor.run {
                     recognizedText = output
                     isProcessing = false
+                    HapticFeedback.success()
                     showToast("已完成\(action.rawValue)")
                 }
             } catch {
@@ -723,6 +907,8 @@ struct OCRWorkspaceView: View {
     private func undoLastEdit() {
         guard let previous = editHistory.popLast() else { return }
         currentImage = previous
+        if editHistory.isEmpty { showCompareSlider = false }
+        HapticFeedback.light()
         showToast("已撤销上一步修图")
     }
 
@@ -730,10 +916,12 @@ struct OCRWorkspaceView: View {
         guard let original = originalImage else { return }
         currentImage = original
         editHistory.removeAll()
+        showCompareSlider = false
         for idx in textBlocks.indices {
             textBlocks[idx].currentText = textBlocks[idx].originalText
         }
         recognizedText = textBlocks.map(\.currentText).joined(separator: "\n")
+        HapticFeedback.medium()
         showToast("已还原为原图")
     }
 
@@ -743,7 +931,9 @@ struct OCRWorkspaceView: View {
             DispatchQueue.main.async {
                 switch result {
                 case .success:
-                    showToast("已保存到系统相册")
+                    HapticFeedback.success()
+                    historyStore.save(image: image, recognizedText: recognizedText, editedCount: editHistory.count)
+                    showToast("已保存到系统相册并收录到作品画廊")
                 case .failure(let error):
                     errorMessage = "保存失败：\(error.localizedDescription)"
                 }
@@ -751,20 +941,11 @@ struct OCRWorkspaceView: View {
         }
     }
 
-    private func resetAll() {
-        pickedRawImage = nil
-        originalImage = nil
-        currentImage = nil
-        editHistory = []
-        textBlocks = []
-        recognizedText = ""
-    }
-
     private func showToast(_ text: String) {
         withAnimation {
             toastMessage = text
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
             withAnimation {
                 if toastMessage == text {
                     toastMessage = nil

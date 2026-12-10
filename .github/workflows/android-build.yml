@@ -2,7 +2,7 @@ name: Android Build & Release APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'V*' ]
     tags: [ 'v*' ]
   pull_request:
     branches: [ main ]

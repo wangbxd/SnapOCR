@@ -32,16 +32,23 @@ struct UserCenterView: View {
     @State private var showDeleteConfirm: Bool = false
     @State private var showLogoutConfirm: Bool = false
 
+    private let brandGradient = LinearGradient(
+        colors: [Color(red: 0.36, green: 0.28, blue: 0.96), Color(red: 0.14, green: 0.56, blue: 0.98)],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
     var body: some View {
         NavigationStack {
-            Group {
+            ScrollView {
                 if let user = authManager.currentUser {
                     loggedInView(user: user)
                 } else {
-                    authContainerView
+                    authBrandView
                 }
             }
-            .navigationTitle(authManager.isLoggedIn ? "个人中心" : (pageMode == .login ? "账号登录" : "注册账号"))
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle(authManager.isLoggedIn ? "我的" : "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if !embeddedInTab {
@@ -63,6 +70,7 @@ struct UserCenterView: View {
                 Button("取消", role: .cancel) {}
                 Button("保存") {
                     authManager.updateNickname(editNicknameDraft)
+                    HapticFeedback.success()
                 }
             }
             .confirmationDialog("确定要退出登录吗？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
@@ -88,11 +96,45 @@ struct UserCenterView: View {
         }
     }
 
-    // MARK: - Split Login (Password) & Register (6-Digit OTP + Set Password)
+    // MARK: - Branded Login / Register View (3D Icon Hero + Glass Card)
 
-    private var authContainerView: some View {
-        Form {
-            Section {
+    private var authBrandView: some View {
+        VStack(spacing: 22) {
+            // Hero 3D Mascot Icon with Soft Ambient Halo
+            VStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [Color.purple.opacity(0.35), Color.blue.opacity(0.12), Color.clear],
+                                center: .center,
+                                startRadius: 10,
+                                endRadius: 68
+                            )
+                        )
+                        .frame(width: 130, height: 130)
+
+                    Image("BrandLogo")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 82, height: 82)
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .shadow(color: Color.indigo.opacity(0.32), radius: 14, x: 0, y: 8)
+                }
+
+                VStack(spacing: 4) {
+                    Text(pageMode == .login ? "欢迎回到 SnapOCR" : "创建 SnapOCR 账号")
+                        .font(.title2)
+                        .fontWeight(.bold)
+                    Text("AI 视觉与智能工具箱 · 多端云账号互通")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.top, 8)
+
+            // Main Auth Card
+            VStack(spacing: 16) {
                 Picker("模式", selection: $pageMode) {
                     ForEach(AuthPageMode.allCases) { mode in
                         Text(mode.rawValue).tag(mode)
@@ -107,117 +149,133 @@ struct UserCenterView: View {
                     infoMessage = nil
                 }
 
-                Picker("账号类型", selection: $loginMethod) {
-                    Text("邮箱（推荐）").tag(AuthLoginMethod.email)
-                    Text("手机号").tag(AuthLoginMethod.phone)
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: loginMethod) { _ in
-                    identifierInput = ""
-                    codeInput = ""
+                HStack(spacing: 8) {
+                    methodPill(title: "邮箱（推荐）", icon: "envelope.fill", method: .email)
+                    methodPill(title: "手机号", icon: "iphone", method: .phone)
                 }
 
                 if loginMethod == .phone && pageMode == .register {
-                    Text("注：国内手机短信通道正在企业资质审核中，推荐优先使用「邮箱」接收 6 位验证码。")
-                        .font(.caption2)
-                        .foregroundStyle(Color.orange)
+                    HStack(spacing: 6) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(Color.orange)
+                        Text("国内短信通道企业资质审核中，推荐优先使用「邮箱」注册。")
+                            .font(.caption2)
+                            .foregroundStyle(Color.orange)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                TextField(loginMethod.placeholder, text: $identifierInput)
-                    .keyboardType(loginMethod == .phone ? .phonePad : .emailAddress)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                styledInputField(
+                    icon: loginMethod == .email ? "envelope" : "phone",
+                    placeholder: loginMethod.placeholder,
+                    text: $identifierInput,
+                    keyboard: loginMethod == .phone ? .phonePad : .emailAddress
+                )
 
                 if pageMode == .login {
-                    SecureField("请输入登录密码", text: $passwordInput)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    styledSecureField(icon: "lock", placeholder: "请输入登录密码", text: $passwordInput)
 
                     Button {
+                        HapticFeedback.light()
                         submitPasswordLogin()
                     } label: {
                         HStack {
                             Spacer()
                             if isBusy {
-                                ProgressView()
+                                ProgressView().tint(Color.white)
                             } else {
-                                Text("登录")
-                                    .fontWeight(.semibold)
+                                Text("立即登录")
+                                    .font(.headline)
+                                    .foregroundStyle(Color.white)
                             }
                             Spacer()
                         }
+                        .padding(.vertical, 14)
+                        .background(brandGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
-                    .buttonStyle(.borderedProminent)
                     .disabled(isBusy || identifierInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || passwordInput.count < 6)
+                    .opacity((isBusy || identifierInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || passwordInput.count < 6) ? 0.55 : 1.0)
 
                     HStack {
                         Button("还没有账号？去注册") {
-                            pageMode = .register
+                            withAnimation { pageMode = .register }
                         }
                         .font(.caption)
+                        .fontWeight(.medium)
 
                         Spacer()
 
                         Button("忘记密码？") {
-                            pageMode = .register
+                            withAnimation { pageMode = .register }
                         }
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     }
+                    .padding(.top, 2)
                 } else {
-                    HStack {
-                        TextField("6 位验证码", text: $codeInput)
-                            .keyboardType(.numberPad)
-                            .textInputAutocapitalization(.never)
+                    HStack(spacing: 10) {
+                        styledInputField(
+                            icon: "number",
+                            placeholder: "6 位验证码",
+                            text: $codeInput,
+                            keyboard: .numberPad
+                        )
 
                         Button {
+                            HapticFeedback.light()
                             sendOTP()
                         } label: {
-                            Text(countdownSeconds > 0 ? "\(countdownSeconds)s 后重发" : "获取验证码")
-                                .font(.subheadline)
-                                .fontWeight(.medium)
+                            Text(countdownSeconds > 0 ? "\(countdownSeconds)s" : "获取验证码")
+                                .font(.caption)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 14)
+                                .background(
+                                    (countdownSeconds > 0 || identifierInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    ? Color.gray.opacity(0.45)
+                                    : Color.blue,
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                )
                         }
-                        .buttonStyle(.bordered)
                         .disabled(isBusy || countdownSeconds > 0 || identifierInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
 
-                    SecureField("设置登录密码（至少 6 位）", text: $passwordInput)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    SecureField("再次确认登录密码", text: $confirmPasswordInput)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    TextField("昵称（选填）", text: $nicknameInput)
+                    styledSecureField(icon: "lock", placeholder: "设置登录密码（至少 6 位）", text: $passwordInput)
+                    styledSecureField(icon: "checkmark.shield", placeholder: "再次确认登录密码", text: $confirmPasswordInput)
+                    styledInputField(icon: "person", placeholder: "昵称（选填）", text: $nicknameInput, keyboard: .default)
 
                     if let hint = authManager.lastDemoCodeHint {
                         Text(hint)
                             .font(.caption)
                             .foregroundStyle(Color.blue)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
                     Toggle(isOn: $agreedToTerms) {
                         Text("我已阅读并同意《用户协议》与《隐私政策》")
-                            .font(.caption)
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
 
                     Button {
+                        HapticFeedback.light()
                         submitRegisterAndSetPassword()
                     } label: {
                         HStack {
                             Spacer()
                             if isBusy {
-                                ProgressView()
+                                ProgressView().tint(Color.white)
                             } else {
                                 Text("验证并完成注册 / 设置密码")
-                                    .fontWeight(.semibold)
+                                    .font(.headline)
+                                    .foregroundStyle(Color.white)
                             }
                             Spacer()
                         }
+                        .padding(.vertical, 14)
+                        .background(brandGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
-                    .buttonStyle(.borderedProminent)
                     .disabled(
                         isBusy ||
                         !agreedToTerms ||
@@ -225,62 +283,147 @@ struct UserCenterView: View {
                         passwordInput.count < 6 ||
                         confirmPasswordInput.count < 6
                     )
+                    .opacity(
+                        (isBusy || !agreedToTerms || codeInput.trimmingCharacters(in: .whitespacesAndNewlines).count != 6 || passwordInput.count < 6 || confirmPasswordInput.count < 6)
+                        ? 0.55 : 1.0
+                    )
                 }
-            } header: {
-                Text(pageMode == .login ? "输入账号与密码直接登录" : "先通过 6 位验证码验证，再设置登录密码")
-            }
 
-            if let info = infoMessage {
-                Section {
+                if let info = infoMessage {
                     Text(info)
                         .font(.caption)
                         .foregroundStyle(Color.green)
                 }
             }
+            .padding(20)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .shadow(color: Color.black.opacity(0.05), radius: 12, x: 0, y: 4)
         }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 28)
     }
 
-    // MARK: - Logged-In Account & Membership View
+    // MARK: - Luxury Black-Gold VIP Logged-In Profile View
 
     private func loggedInView(user: UserProfile) -> some View {
-        Form {
-            Section("账号信息") {
-                HStack(spacing: 14) {
-                    Image(systemName: "person.crop.circle.fill")
-                        .font(.system(size: 46))
-                        .foregroundStyle(Color.accentColor)
+        VStack(spacing: 18) {
+            // Black-Gold Luxury Membership Card
+            ZStack(alignment: .topTrailing) {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.08, green: 0.09, blue: 0.13),
+                        Color(red: 0.16, green: 0.15, blue: 0.22),
+                        Color(red: 0.10, green: 0.11, blue: 0.16)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(user.nickname)
-                                .font(.headline)
-                            Text(user.tier.rawValue)
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [Color(red: 0.95, green: 0.78, blue: 0.42).opacity(0.28), Color.clear],
+                            center: .center,
+                            startRadius: 5,
+                            endRadius: 95
+                        )
+                    )
+                    .frame(width: 180, height: 180)
+                    .offset(x: 40, y: -40)
+
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 14) {
+                        Image("BrandLogo")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 54, height: 54)
+                            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                    .stroke(Color(red: 0.95, green: 0.80, blue: 0.48).opacity(0.7), lineWidth: 1.5)
+                            )
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Text(user.nickname)
+                                    .font(.title3)
+                                    .fontWeight(.bold)
+                                    .foregroundStyle(Color.white)
+
+                                Text(user.tier.rawValue)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(Color(red: 0.15, green: 0.11, blue: 0.04))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 3)
+                                    .background(
+                                        LinearGradient(
+                                            colors: [Color(red: 0.98, green: 0.86, blue: 0.56), Color(red: 0.88, green: 0.68, blue: 0.30)],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        ),
+                                        in: Capsule()
+                                    )
+                            }
+
+                            Text(user.displayAccount)
+                                .font(.caption)
+                                .foregroundStyle(Color.white.opacity(0.72))
+
+                            HStack(spacing: 4) {
+                                Image(systemName: "checkmark.seal.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color(red: 0.35, green: 0.92, blue: 0.62))
+                                Text("云端安全认证 · 支持密码直登")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.white.opacity(0.78))
+                            }
+                        }
+                        Spacer()
+                    }
+
+                    Divider().background(Color.white.opacity(0.15))
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("SNAPOCR MEMBER")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .tracking(1.5)
+                                .foregroundStyle(Color(red: 0.95, green: 0.80, blue: 0.48))
+                            Text("离线识字 · 艺术字修图 · 多模型 AI 助手")
+                                .font(.caption2)
+                                .foregroundStyle(Color.white.opacity(0.70))
+                        }
+                        Spacer()
+                        Button {
+                            editNicknameDraft = user.nickname
+                            showEditNicknameAlert = true
+                        } label: {
+                            Text("改昵称")
                                 .font(.caption2)
                                 .fontWeight(.semibold)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .foregroundStyle(Color.blue)
-                                .background(Color.blue.opacity(0.12), in: Capsule())
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color.white.opacity(0.16), in: Capsule())
                         }
-                        Text(user.displayAccount)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("云端账号已安全认证（支持密码直登）")
-                            .font(.caption2)
-                            .foregroundStyle(Color.green)
                     }
                 }
-                .padding(.vertical, 4)
-
-                Button("修改昵称") {
-                    editNicknameDraft = user.nickname
-                    showEditNicknameAlert = true
-                }
+                .padding(20)
             }
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .stroke(Color(red: 0.95, green: 0.80, blue: 0.48).opacity(0.38), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.22), radius: 14, x: 0, y: 8)
 
-            Section("会员权益") {
+            // Membership Tiers Preview Card
+            VStack(alignment: .leading, spacing: 12) {
+                Text("会员权益方案")
+                    .font(.headline)
+
                 ForEach(MembershipTier.allCases) { tier in
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 5) {
                         HStack {
                             Text(tier.rawValue)
                                 .font(.subheadline)
@@ -288,26 +431,117 @@ struct UserCenterView: View {
                             Spacer()
                             Text(tier.badgeText)
                                 .font(.caption)
+                                .fontWeight(.medium)
                                 .foregroundStyle(tier == .free ? Color.green : Color.orange)
                         }
                         Text(tier.perkDescription)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.vertical, 2)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
                 }
             }
+            .padding(16)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-            Section("账号安全与管理") {
-                Button("退出登录") {
+            // Account Security Card
+            VStack(spacing: 0) {
+                Button {
                     showLogoutConfirm = true
+                } label: {
+                    HStack {
+                        Image(systemName: "rectangle.portrait.and.arrow.right")
+                            .foregroundStyle(Color.blue)
+                        Text("退出登录")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(16)
                 }
 
-                Button("注销账号（永久删除账户数据）", role: .destructive) {
+                Divider().padding(.leading, 44)
+
+                Button {
                     showDeleteConfirm = true
+                } label: {
+                    HStack {
+                        Image(systemName: "person.crop.circle.badge.xmark")
+                            .foregroundStyle(Color.red)
+                        Text("注销账号（永久删除账户数据）")
+                            .foregroundStyle(Color.red)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(16)
                 }
             }
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+    }
+
+    // MARK: - Styled Input Helpers
+
+    private func methodPill(title: String, icon: String, method: AuthLoginMethod) -> some View {
+        let isSelected = loginMethod == method
+        return Button {
+            loginMethod = method
+            identifierInput = ""
+            codeInput = ""
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.caption)
+                Text(title)
+                    .font(.caption)
+                    .fontWeight(.semibold)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .foregroundStyle(isSelected ? Color.white : Color.primary)
+            .background(
+                isSelected ? Color.accentColor : Color(.tertiarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func styledInputField(icon: String, placeholder: String, text: Binding<String>, keyboard: UIKeyboardType) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .foregroundStyle(.secondary)
+                .frame(width: 20)
+            TextField(placeholder, text: text)
+                .keyboardType(keyboard)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 13)
+        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func styledSecureField(icon: String, placeholder: String, text: Binding<String>) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .foregroundStyle(.secondary)
+                .frame(width: 20)
+            SecureField(placeholder, text: text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 13)
+        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     // MARK: - Actions
@@ -326,6 +560,7 @@ struct UserCenterView: View {
                 await MainActor.run {
                     isBusy = false
                     passwordInput = ""
+                    HapticFeedback.success()
                 }
             } catch {
                 await MainActor.run {
@@ -348,6 +583,7 @@ struct UserCenterView: View {
                 )
                 await MainActor.run {
                     isBusy = false
+                    HapticFeedback.success()
                     startCountdown()
                 }
             } catch {
@@ -378,6 +614,7 @@ struct UserCenterView: View {
                     codeInput = ""
                     passwordInput = ""
                     confirmPasswordInput = ""
+                    HapticFeedback.success()
                 }
             } catch {
                 await MainActor.run {

@@ -11,6 +11,12 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,28 +37,33 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -67,18 +78,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.wangbxd.snapocr.R
 import com.wangbxd.snapocr.model.AIProviderKind
 import com.wangbxd.snapocr.model.AITextAction
 import com.wangbxd.snapocr.model.ImageEditEngineMode
@@ -101,7 +116,8 @@ fun MainScreen() {
     val authManager = remember { AuthManager(context) }
 
     var currentUser by remember { mutableStateOf(authManager.loadCurrentUser()) }
-    var workspaceTab by remember { mutableIntStateOf(0) } // 0 = 图片改字, 1 = 文字提取
+    var bottomTab by remember { mutableIntStateOf(0) } // 0 = 工作台, 1 = AI中心, 2 = 我的
+    var activeStudioMode by remember { mutableStateOf<Int?>(null) } // null = Home Hub, 0 = 图片改字, 1 = 文字提取
 
     var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var currentBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -111,7 +127,7 @@ fun MainScreen() {
     var showOverlays by remember { mutableStateOf(true) }
 
     var isProcessing by remember { mutableStateOf(false) }
-    var processingHint by remember { mutableStateOf("正在识别文字...") }
+    var processingHint by remember { mutableStateOf("正在激光扫描文字...") }
 
     var editingBlock by remember { mutableStateOf<RecognizedTextBlock?>(null) }
     var showAISettings by remember { mutableStateOf(false) }
@@ -123,12 +139,11 @@ fun MainScreen() {
 
     fun processImageUri(uri: Uri) {
         isProcessing = true
-        processingHint = "正在离线识别文字与位置..."
+        processingHint = "正在激光扫描文字与位置..."
         scope.launch {
             runCatching {
                 val bmp = TextRecognizerService.loadUprightBitmap(context, uri)
-                val ocr = TextRecognizerService.recognize(bmp)
-                ocr
+                TextRecognizerService.recognize(bmp)
             }.onSuccess { result ->
                 originalBitmap = result.normalizedBitmap
                 currentBitmap = result.normalizedBitmap
@@ -146,7 +161,6 @@ fun MainScreen() {
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) processImageUri(uri)
     }
-
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
         val uri = pendingCameraUri
         if (success && uri != null) processImageUri(uri)
@@ -164,176 +178,255 @@ fun MainScreen() {
         if (granted) launchCameraNow() else toast("需要相机权限才能拍照识字")
     }
 
+    fun triggerCamera() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            launchCameraNow()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("拍照识字", fontWeight = FontWeight.SemiBold, fontSize = 18.sp) },
-                navigationIcon = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .padding(start = 8.dp)
-                            .clip(CircleShape)
-                            .clickable { showUserCenter = true }
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Default.Person, contentDescription = "个人中心", modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(currentUser?.nickname ?: "登录", fontSize = 13.sp, maxLines = 1)
+            if (activeStudioMode != null) {
+                TopAppBar(
+                    title = { Text(if (activeStudioMode == 0) "暗房修图台" else "拍照提取文字", fontSize = 17.sp) },
+                    navigationIcon = {
+                        IconButton(onClick = { activeStudioMode = null }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { showAISettings = true }) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = "AI 配置")
+                        }
                     }
-                },
-                actions = {
+                )
+            }
+        },
+        bottomBar = {
+            if (activeStudioMode == null) {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = bottomTab == 0,
+                        onClick = { bottomTab = 0 },
+                        icon = { Icon(Icons.Default.GridView, contentDescription = "工作台") },
+                        label = { Text("工作台") }
+                    )
+                    NavigationBarItem(
+                        selected = bottomTab == 1,
+                        onClick = { bottomTab = 1; showAISettings = true },
+                        icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "AI 中心") },
+                        label = { Text("AI 中心") }
+                    )
+                    NavigationBarItem(
+                        selected = bottomTab == 2,
+                        onClick = { bottomTab = 2; showUserCenter = true },
+                        icon = { Icon(Icons.Default.Person, contentDescription = "我的") },
+                        label = { Text("我的") }
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        val mode = activeStudioMode
+        if (mode == null) {
+            // Categorized 3-Tab Home Dashboard
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // Brand Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            painter = painterResource(id = R.drawable.brand_logo),
+                            contentDescription = "SnapOCR",
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("SnapOCR", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                            Text("AI 视觉与智能工具箱", fontSize = 11.sp, color = Color.Gray)
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .padding(end = 8.dp)
                             .clip(CircleShape)
-                            .clickable { showAISettings = true }
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable { showUserCenter = true }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = "AI 配置", modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("AI 配置", fontSize = 13.sp)
-                        Spacer(Modifier.width(4.dp))
                         Box(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(if (aiStore.activeApiKey.isNotBlank()) Color(0xFF16A34A) else Color(0xFFF97316))
+                                .background(if (currentUser != null) Color(0xFF16A34A) else Color(0xFFF97316))
                         )
+                        Spacer(Modifier.width(6.dp))
+                        Text(currentUser?.nickname ?: "登录账号", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
-            )
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // Mode Switcher
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = workspaceTab == 0,
-                    onClick = { workspaceTab = 0 },
-                    label = { Text("图片改字") },
-                    modifier = Modifier.weight(1f)
-                )
-                FilterChip(
-                    selected = workspaceTab == 1,
-                    onClick = { workspaceTab = 1 },
-                    label = { Text("文字提取") },
-                    modifier = Modifier.weight(1f)
-                )
-            }
 
-            // Camera & Gallery buttons
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = {
-                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                            launchCameraNow()
-                        } else {
-                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("拍照识别")
-                }
-
-                OutlinedButton(
-                    onClick = { galleryLauncher.launch("image/*") },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("从相册选择")
-                }
-            }
-
-            if (workspaceTab == 0) {
-                // Image Edit Mode
-                Box(
+                // Hero Card
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val bmp = currentBitmap
-                    if (bmp != null) {
-                        InteractiveImageOverlay(
-                            bitmap = bmp,
-                            blocks = textBlocks,
-                            showOverlays = showOverlays,
-                            onBlockClick = { editingBlock = it }
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(
+                            Brush.linearGradient(listOf(Color(0xFF142458), Color(0xFF384DCC), Color(0xFF2494E0)))
                         )
-                    } else {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(44.dp), tint = Color.Gray)
-                            Spacer(Modifier.height(8.dp))
-                            Text("拍照或选图后，点击图中任意文字即可原位改字", fontSize = 13.sp, color = Color.Gray)
-                        }
-                    }
-
-                    if (isProcessing) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.Black.copy(alpha = 0.65f))
-                                .padding(20.dp)
-                        ) {
-                            CircularProgressIndicator(color = Color.White)
-                            Spacer(Modifier.height(8.dp))
-                            Text(processingHint, color = Color.White, fontSize = 13.sp)
-                        }
-                    }
+                        .clickable { activeStudioMode = 0 }
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "暗房工作台 · V0.4",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.22f))
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                    Text("一拍即识，原位无痕改字", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text("科技激光扫描 · 暗房沉浸画布 · 艺术字融合 · 云端 AI 精修", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
                 }
 
-                if (currentBitmap != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                Text("视觉与图像工具", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HubToolCard(
+                        title = "图片原位改字",
+                        subtitle = "暗房沉浸画布\n艺术字与自然融合",
+                        badge = "热门",
+                        icon = Icons.Default.AutoAwesome,
+                        colors = listOf(Color(0xFF6B4CF2), Color(0xFF9E61FA)),
+                        modifier = Modifier.weight(1f),
+                        onClick = { activeStudioMode = 0 }
+                    )
+                    HubToolCard(
+                        title = "拍照提取文字",
+                        subtitle = "离线中英 OCR\nAI 纠错、翻译、总结",
+                        badge = "离线",
+                        icon = Icons.Default.DocumentScanner,
+                        colors = listOf(Color(0xFF147AF5), Color(0xFF24B8F2)),
+                        modifier = Modifier.weight(1f),
+                        onClick = { activeStudioMode = 1 }
+                    )
+                }
+
+                Text("AI 与效率扩展", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HubToolCard(
+                        title = "多模型 AI 配置",
+                        subtitle = "DeepSeek / 豆包 / GPT\n内置图文视频教程",
+                        badge = if (aiStore.activeApiKey.isNotBlank()) "已就绪" else "待配置",
+                        icon = Icons.Default.AutoAwesome,
+                        colors = listOf(Color(0xFF0DA699), Color(0xFF26C7AD)),
+                        modifier = Modifier.weight(1f),
+                        onClick = { showAISettings = true }
+                    )
+                    HubToolCard(
+                        title = "拍照全图翻译",
+                        subtitle = "外文菜单、路牌\n原位中英互译",
+                        badge = "规划中",
+                        icon = Icons.Default.Translate,
+                        colors = listOf(Color(0xFFE04073), Color(0xFFF56B8C)),
+                        modifier = Modifier.weight(1f),
+                        onClick = { toast("该功能已纳入后续版本规划，敬请期待！") }
+                    )
+                }
+            }
+        } else {
+            // Dedicated Darkroom Studio / OCR Extract Workspace
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = mode == 0, onClick = { activeStudioMode = 0 }, label = { Text("图片改字") }, modifier = Modifier.weight(1f))
+                    FilterChip(selected = mode == 1, onClick = { activeStudioMode = 1 }, label = { Text("文字提取") }, modifier = Modifier.weight(1f))
+                }
+
+                if (mode == 0) {
+                    // Immersive Darkroom Canvas
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color(0xFF0D1017)),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = if (textBlocks.isEmpty()) "未检测到可编辑文字" else "共识别 ${textBlocks.size} 处文字，点选框即可修改",
-                            fontSize = 12.sp,
-                            color = Color.Gray
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("框显", fontSize = 12.sp, color = Color.Gray)
-                            Spacer(Modifier.width(4.dp))
-                            Switch(checked = showOverlays, onCheckedChange = { showOverlays = it })
+                        val bmp = currentBitmap
+                        if (bmp != null) {
+                            InteractiveImageOverlay(
+                                bitmap = bmp,
+                                blocks = textBlocks,
+                                showOverlays = showOverlays,
+                                onBlockClick = { editingBlock = it }
+                            )
+                        } else {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier.padding(24.dp)
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.Cyan, modifier = Modifier.size(46.dp))
+                                Text("导入照片，开启暗房原位改字", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Button(onClick = { triggerCamera() }) {
+                                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("拍照识别")
+                                    }
+                                    OutlinedButton(onClick = { galleryLauncher.launch("image/*") }) {
+                                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("相册选图", color = Color.White)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isProcessing) {
+                            LaserScanOverlay(statusText = processingHint)
                         }
                     }
 
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
+                    if (currentBitmap != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF151924))
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            DarkBarAction(Icons.Default.PhotoLibrary, "换图", true) { galleryLauncher.launch("image/*") }
+                            DarkBarAction(Icons.AutoMirrored.Filled.Undo, "撤销", editHistory.isNotEmpty()) {
                                 if (editHistory.isNotEmpty()) {
                                     currentBitmap = editHistory.last()
                                     editHistory = editHistory.dropLast(1)
-                                    toast("已撤销上一步")
                                 }
-                            },
-                            enabled = editHistory.isNotEmpty(),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("撤销", fontSize = 13.sp)
-                        }
-
-                        OutlinedButton(
-                            onClick = {
+                            }
+                            DarkBarAction(Icons.Default.Visibility, "框显", true, highlight = showOverlays) { showOverlays = !showOverlays }
+                            DarkBarAction(Icons.Default.Refresh, "还原", editHistory.isNotEmpty()) {
                                 originalBitmap?.let { orig ->
                                     currentBitmap = orig
                                     editHistory = emptyList()
@@ -341,27 +434,8 @@ fun MainScreen() {
                                     recognizedText = textBlocks.joinToString("\n") { it.currentText }
                                     toast("已还原为原图")
                                 }
-                            },
-                            enabled = editHistory.isNotEmpty(),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("还原", fontSize = 13.sp)
-                        }
-
-                        IconButton(onClick = {
-                            originalBitmap = null
-                            currentBitmap = null
-                            editHistory = emptyList()
-                            textBlocks = emptyList()
-                            recognizedText = ""
-                        }) {
-                            Icon(Icons.Default.Delete, contentDescription = "清空")
-                        }
-
-                        Button(
-                            onClick = {
+                            }
+                            DarkBarAction(Icons.Default.Download, "保存", true, accent = true) {
                                 currentBitmap?.let { bmp ->
                                     scope.launch {
                                         ImageTextEditor.saveBitmapToGallery(context, bmp)
@@ -369,85 +443,78 @@ fun MainScreen() {
                                             .onFailure { toast("保存失败：${it.message}") }
                                     }
                                 }
-                            },
-                            modifier = Modifier.weight(1.3f)
-                        ) {
-                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("保存相册", fontSize = 13.sp)
+                            }
                         }
                     }
-                }
-            } else {
-                // Text Extract & AI Assistant Mode
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("识别结果", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Row {
-                        IconButton(
-                            onClick = {
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    putExtra(Intent.EXTRA_TEXT, recognizedText)
-                                    type = "text/plain"
-                                }
-                                context.startActivity(Intent.createChooser(sendIntent, "分享识别文字"))
-                            },
-                            enabled = recognizedText.isNotBlank()
-                        ) { Icon(Icons.Default.Share, contentDescription = "分享") }
-
-                        IconButton(
-                            onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("SnapOCR", recognizedText))
-                                toast("已复制到剪贴板")
-                            },
-                            enabled = recognizedText.isNotBlank()
-                        ) { Icon(Icons.Default.ContentCopy, contentDescription = "复制") }
+                } else {
+                    // Text Extract Mode
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = { triggerCamera() }, modifier = Modifier.weight(1f)) { Text("拍照识别") }
+                        OutlinedButton(onClick = { galleryLauncher.launch("image/*") }, modifier = Modifier.weight(1f)) { Text("相册选图") }
                     }
-                }
 
-                // AI Text Assistant Bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("AI(${aiStore.selectedProvider.displayName})", fontSize = 12.sp, color = Color.Gray)
-                    AITextAction.entries.forEach { action ->
-                        OutlinedButton(
-                            onClick = {
-                                isProcessing = true
-                                processingHint = "正在使用 ${aiStore.selectedProvider.displayName} ${action.label}..."
-                                scope.launch {
-                                    runCatching {
-                                        AIServiceClient.runTextAction(action, recognizedText, aiStore.activeConfig, aiStore.activeApiKey)
-                                    }.onSuccess {
-                                        recognizedText = it
-                                        toast("已完成${action.label}")
-                                    }.onFailure {
-                                        toast(it.message ?: "AI 调用失败")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("识别结果", fontWeight = FontWeight.SemiBold)
+                        Row {
+                            IconButton(
+                                onClick = {
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        putExtra(Intent.EXTRA_TEXT, recognizedText)
+                                        type = "text/plain"
                                     }
-                                    isProcessing = false
-                                }
-                            },
-                            enabled = !isProcessing && recognizedText.isNotBlank()
-                        ) { Text(action.label, fontSize = 12.sp) }
-                    }
-                }
+                                    context.startActivity(Intent.createChooser(sendIntent, "分享识别文字"))
+                                },
+                                enabled = recognizedText.isNotBlank()
+                            ) { Icon(Icons.Default.Share, contentDescription = "分享") }
 
-                OutlinedTextField(
-                    value = recognizedText,
-                    onValueChange = { recognizedText = it },
-                    placeholder = { Text("识别出的文字将显示在这里，支持直接编辑与 AI 处理") },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
+                            IconButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("SnapOCR", recognizedText))
+                                    toast("已复制到剪贴板")
+                                },
+                                enabled = recognizedText.isNotBlank()
+                            ) { Icon(Icons.Default.ContentCopy, contentDescription = "复制") }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("AI(${aiStore.selectedProvider.displayName})", fontSize = 12.sp, color = Color.Gray)
+                        AITextAction.entries.forEach { action ->
+                            OutlinedButton(
+                                onClick = {
+                                    isProcessing = true
+                                    processingHint = "正在使用 ${aiStore.selectedProvider.displayName} ${action.label}..."
+                                    scope.launch {
+                                        runCatching {
+                                            AIServiceClient.runTextAction(action, recognizedText, aiStore.activeConfig, aiStore.activeApiKey)
+                                        }.onSuccess {
+                                            recognizedText = it
+                                            toast("已完成${action.label}")
+                                        }.onFailure { toast(it.message ?: "AI 调用失败") }
+                                        isProcessing = false
+                                    }
+                                },
+                                enabled = !isProcessing && recognizedText.isNotBlank()
+                            ) { Text(action.label, fontSize = 12.sp) }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = recognizedText,
+                        onValueChange = { recognizedText = it },
+                        placeholder = { Text("识别出的文字将显示在这里") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                }
             }
         }
     }
@@ -462,13 +529,13 @@ fun MainScreen() {
                 onDismiss = { editingBlock = null },
                 onOpenAISettings = { showAISettings = true },
                 onOpenGuide = { guideProvider = aiStore.selectedProvider },
-                onApply = { newText, style, mode ->
+                onApply = { newText, style, editMode ->
                     editingBlock = null
                     isProcessing = true
-                    processingHint = if (mode == ImageEditEngineMode.LOCAL) "正在本地原位修图..." else "正在调用 AI 无痕精修..."
+                    processingHint = if (editMode == ImageEditEngineMode.LOCAL) "正在暗房像素融合..." else "正在调用 AI 无痕精修..."
                     scope.launch {
                         runCatching {
-                            if (mode == ImageEditEngineMode.LOCAL) {
+                            if (editMode == ImageEditEngineMode.LOCAL) {
                                 ImageTextEditor.replaceTextLocal(bmp, block, newText, style)
                             } else {
                                 AIServiceClient.editImage(bmp, block, newText, aiStore.activeConfig, aiStore.activeApiKey)
@@ -476,9 +543,7 @@ fun MainScreen() {
                         }.onSuccess { edited ->
                             editHistory = editHistory + bmp
                             currentBitmap = edited
-                            textBlocks = textBlocks.map {
-                                if (it.id == block.id) it.copy(currentText = newText) else it
-                            }
+                            textBlocks = textBlocks.map { if (it.id == block.id) it.copy(currentText = newText) else it }
                             recognizedText = textBlocks.joinToString("\n") { it.currentText }
                             toast("已替换为「$newText」")
                         }.onFailure { err ->
@@ -494,7 +559,7 @@ fun MainScreen() {
     if (showAISettings) {
         AISettingsDialog(
             store = aiStore,
-            onDismiss = { showAISettings = false },
+            onDismiss = { showAISettings = false; if (bottomTab == 1) bottomTab = 0 },
             onOpenGuide = { guideProvider = it }
         )
     }
@@ -508,7 +573,132 @@ fun MainScreen() {
             authManager = authManager,
             currentUser = currentUser,
             onUserChanged = { currentUser = it },
-            onDismiss = { showUserCenter = false }
+            onDismiss = { showUserCenter = false; if (bottomTab == 2) bottomTab = 0 }
+        )
+    }
+}
+
+@Composable
+private fun HubToolCard(
+    title: String,
+    subtitle: String,
+    badge: String,
+    icon: ImageVector,
+    colors: List<Color>,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(Brush.linearGradient(colors)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+            }
+            Text(
+                text = badge,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.first(),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(colors.first().copy(alpha = 0.14f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(subtitle, fontSize = 11.sp, color = Color.Gray, lineHeight = 15.sp)
+        }
+    }
+}
+
+@Composable
+private fun DarkBarAction(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    highlight: Boolean = false,
+    accent: Boolean = false,
+    onClick: () -> Unit
+) {
+    val tint = when {
+        !enabled -> Color.White.copy(alpha = 0.30f)
+        accent -> Color.Cyan
+        highlight -> Color(0xFFFACC15)
+        else -> Color.White
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.height(2.dp))
+        Text(label, color = tint, fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun LaserScanOverlay(statusText: String) {
+    val infiniteTransition = rememberInfiniteTransition(label = "laser")
+    val ratio by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1350, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "scanY"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.28f))
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val y = size.height * ratio
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, Color.Cyan.copy(alpha = 0.38f)),
+                    startY = (y - 120f).coerceAtLeast(0f),
+                    endY = y
+                ),
+                topLeft = Offset(0f, (y - 120f).coerceAtLeast(0f)),
+                size = Size(size.width, 120f.coerceAtMost(y))
+            )
+            drawLine(
+                color = Color.Cyan,
+                start = Offset(0f, y),
+                end = Offset(size.width, y),
+                strokeWidth = 6f
+            )
+        }
+        Text(
+            text = statusText,
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 24.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.72f))
+                .padding(horizontal = 16.dp, vertical = 8.dp)
         )
     }
 }
@@ -531,7 +721,6 @@ private fun InteractiveImageOverlay(
                     val scale = min(containerSize.width / bitmap.width, containerSize.height / bitmap.height)
                     val offsetX = (containerSize.width - bitmap.width * scale) * 0.5f
                     val offsetY = (containerSize.height - bitmap.height * scale) * 0.5f
-
                     val imgX = (tapOffset.x - offsetX) / scale
                     val imgY = (tapOffset.y - offsetY) / scale
 
@@ -561,7 +750,7 @@ private fun InteractiveImageOverlay(
 
             blocks.forEach { block ->
                 val isMod = block.currentText != block.originalText
-                val color = if (isMod) Color(0xFF16A34A) else Color(0xFF2563EB)
+                val color = if (isMod) Color(0xFF16A34A) else Color(0xFF38BDF8)
                 val topLeft = Offset(
                     offsetX + block.boundingBox.left * scale,
                     offsetY + block.boundingBox.top * scale
