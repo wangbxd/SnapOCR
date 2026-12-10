@@ -1,10 +1,11 @@
-name: iOS Build Check
+name: iOS Build & IPA Package
 
 on:
   push:
     branches: [ main, V0.1 ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -13,12 +14,32 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build SnapOCR for iOS Simulator
+      - name: Build SnapOCR for iOS Device (Unsigned)
         run: |
           xcodebuild \
             -project SnapOCR.xcodeproj \
             -target SnapOCR \
-            -configuration Debug \
-            -sdk iphonesimulator \
+            -configuration Release \
+            -sdk iphoneos \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            SYMROOT="$(pwd)/build" \
             build
+
+      - name: Package SnapOCR.ipa
+        run: |
+          rm -rf Payload SnapOCR.ipa
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/SnapOCR.app Payload/
+          zip -r -y SnapOCR.ipa Payload
+          ls -lh SnapOCR.ipa
+
+      - name: Upload SnapOCR.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SnapOCR-iOS-IPA
+          path: SnapOCR.ipa
+          retention-days: 30
