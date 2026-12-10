@@ -82,11 +82,14 @@ struct ContentView: View {
                 AISettingsView(store: aiStore)
             }
             .sheet(item: $editingBlock) { block in
-                TextEditSheet(
-                    block: block,
-                    aiStore: aiStore
-                ) { newText, style, engineMode in
-                    applyTextReplacement(block: block, newText: newText, style: style, engineMode: engineMode)
+                if let activeImg = currentImage {
+                    TextEditSheet(
+                        sourceImage: activeImg,
+                        block: block,
+                        aiStore: aiStore
+                    ) { newText, style, engineMode in
+                        applyTextReplacement(block: block, newText: newText, style: style, engineMode: engineMode)
+                    }
                 }
             }
             .onChange(of: pickedRawImage) { newImage in

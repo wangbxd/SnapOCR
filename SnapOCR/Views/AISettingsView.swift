@@ -8,9 +8,14 @@ struct AISettingsView: View {
     @State private var chatModel: String = ""
     @State private var imageEditModel: String = ""
     @State private var apiKeyInput: String = ""
+    @State private var showAdvancedCustom: Bool = false
     @State private var isTesting: Bool = false
     @State private var testResultMessage: String?
     @State private var testSucceeded: Bool = false
+
+    private var isCustomProvider: Bool {
+        store.selectedProvider == .custom
+    }
 
     var body: some View {
         NavigationStack {
@@ -47,28 +52,56 @@ struct AISettingsView: View {
                     Text(apiKeyGuideText(for: store.selectedProvider))
                 }
 
-                Section("接口与模型配置") {
-                    TextField("Base URL", text: $baseURL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    TextField("对话/文本模型", text: $chatModel)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    if store.selectedProvider.supportsImageEditing {
-                        TextField("图像编辑模型", text: $imageEditModel)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                if isCustomProvider {
+                    Section("自定义接口与模型") {
+                        labeledTextField(title: "接口地址", placeholder: "https://api.openai.com/v1", text: $baseURL, isURL: true)
+                        labeledTextField(title: "文本模型", placeholder: "例如 gpt-4o-mini", text: $chatModel)
+                        labeledTextField(title: "修图模型", placeholder: "例如 gpt-image-1", text: $imageEditModel)
                     }
+                } else {
+                    Section("自动匹配的官方参数（无需手动修改）") {
+                        LabeledContent("接口地址") {
+                            Text(baseURL)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
 
-                    Button("恢复该服务商默认配置") {
-                        let def = AIProviderConfig.defaultConfig(for: store.selectedProvider)
-                        baseURL = def.baseURL
-                        chatModel = def.chatModel
-                        imageEditModel = def.imageEditModel
-                        saveCurrentFields()
+                        LabeledContent("文本模型") {
+                            Text(chatModel)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if store.selectedProvider.supportsImageEditing {
+                            LabeledContent("修图模型") {
+                                Text(imageEditModel)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            LabeledContent("修图模型") {
+                                Text("暂不支持（请选豆包或 ChatGPT）")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.orange)
+                            }
+                        }
+
+                        DisclosureGroup("高级自定义（中转站 / 更换模型名）", isExpanded: $showAdvancedCustom) {
+                            labeledTextField(title: "接口地址", placeholder: "Base URL", text: $baseURL, isURL: true)
+                            labeledTextField(title: "文本模型", placeholder: "对话模型名称", text: $chatModel)
+                            if store.selectedProvider.supportsImageEditing {
+                                labeledTextField(title: "修图模型", placeholder: "图像编辑模型名称", text: $imageEditModel)
+                            }
+                            Button("恢复官方默认参数") {
+                                let def = AIProviderConfig.defaultConfig(for: store.selectedProvider)
+                                baseURL = def.baseURL
+                                chatModel = def.chatModel
+                                imageEditModel = def.imageEditModel
+                                saveCurrentFields()
+                            }
+                        }
                     }
                 }
 
@@ -110,16 +143,35 @@ struct AISettingsView: View {
         }
     }
 
+    @ViewBuilder
+    private func labeledTextField(
+        title: String,
+        placeholder: String,
+        text: Binding<String>,
+        isURL: Bool = false
+    ) -> some View {
+        HStack {
+            Text(title)
+                .frame(width: 72, alignment: .leading)
+                .foregroundStyle(.secondary)
+            TextField(placeholder, text: text)
+                .keyboardType(isURL ? .URL : .default)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
     private func apiKeyGuideText(for provider: AIProviderKind) -> String {
         switch provider {
         case .deepSeek:
-            return "在 platform.deepseek.com 创建 API Key（适合文字纠错/翻译/总结，暂不支持 AI 图像修图）。"
+            return "在 platform.deepseek.com 创建 API Key（按量计费极便宜，适合文字纠错/翻译/总结，暂不支持图像修图）。"
         case .doubao:
-            return "在火山引擎方舟 console.volcengine.com/ark 创建 API Key，并在控制台开通 SeedEdit 图像编辑与 Doubao 对话模型（国内直连，支持 AI 无痕改字）。"
+            return "在火山引擎方舟 console.volcengine.com/ark 创建 API Key 并开通 Doubao 与 SeedEdit 模型（国内直连，支持 AI 无痕改字）。"
         case .openAI:
-            return "在 platform.openai.com 创建 API Key，支持 gpt-4o 文本处理与 gpt-image-1 无痕改字。"
+            return "说明：OpenAI 官方将 ChatGPT Plus/Pro 网页会员与 API 计费完全分开，不支持用账号密码在第三方 App 中直接登录，需在 platform.openai.com 获取 API Key 使用。"
         case .custom:
-            return "填写任意兼容 OpenAI 接口协议的 Base URL、模型名与 API Key。"
+            return "填写任意兼容 OpenAI 接口协议的中转站或自建服务地址与 API Key。"
         }
     }
 
@@ -129,6 +181,7 @@ struct AISettingsView: View {
         chatModel = cfg.chatModel
         imageEditModel = cfg.imageEditModel
         apiKeyInput = store.apiKey(for: provider)
+        showAdvancedCustom = false
         testResultMessage = nil
     }
 
