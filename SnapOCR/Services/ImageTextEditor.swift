@@ -8,6 +8,7 @@ enum ImageTextEditError: LocalizedError {
     case aiUnsupportedProvider(String)
     case renderingFailed
     case misalignedResult
+    case textVerificationFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -21,6 +22,9 @@ enum ImageTextEditError: LocalizedError {
             return "图片合成失败，请重试。"
         case .misalignedResult:
             return "模型返回的画布比例已改变，无法对齐原图。"
+        case .textVerificationFailed(let recognized):
+            return recognized.isEmpty ? "重绘后仍无法识别目标文字，未应用此次修改。" :
+                "重绘后识别为「\(recognized.prefix(80))」，与输入不符，未应用此次修改。"
         }
     }
 }
@@ -776,6 +780,7 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
 struct AIImageTextEditor: ImageTextEditorProtocol {
     let store: AIProviderStore
     var analyzeStyle = false
+    var fallbackProvider: AIProviderKind? = nil
     var onProgress: @MainActor (String) -> Void = { _ in }
 
     func replaceText(
@@ -812,22 +817,63 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
                 await onProgress("风格分析不可用，使用图中原字作为参考…")
             }
         }
-        await onProgress("局部重绘文字…")
-        let output = try await AIServiceClient.editImage(
-            image: reference,
-            mask: config.provider == .doubao ? nil : edit.requestMask(forWanx: config.provider == .wanx),
-            prompt: prompt,
-            config: config,
-            apiKey: apiKey
-        )
-        await onProgress("对齐色彩并羽化融合…")
-        return try edit.composite(output, onto: upright)
+        let backup = fallbackProvider.flatMap { provider -> AIProviderConfig? in
+            guard provider != config.provider, provider.supportsImageEditing,
+                  !store.apiKey(for: provider).isEmpty else { return nil }
+            return store.config(for: provider)
+        }
+        let expected = newText.precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
+        var recognized = ""
+        for attempt in 0..<2 {
+            try Task.checkCancellation()
+            let attemptConfig = attempt == 1 ? backup ?? config : config
+            let attemptKey = attemptConfig.provider == config.provider ? apiKey : store.apiKey(for: attemptConfig.provider)
+            var instruction = prompt
+            if attempt == 1 {
+                instruction = "请逐字核对最终文字必须为「\(newText.prefix(160))」，保持字体、位置和周围图像。\n\(prompt)"
+            }
+            await onProgress(attempt == 0 ? "局部重绘文字…" : "使用 \(attemptConfig.provider.displayName) 重新绘制…")
+            let output: UIImage
+            do {
+                output = try await AIServiceClient.editImage(
+                    image: reference,
+                    mask: attemptConfig.provider == .doubao ? nil : edit.requestMask(forWanx: attemptConfig.provider == .wanx),
+                    prompt: instruction,
+                    config: attemptConfig,
+                    apiKey: attemptKey
+                )
+            } catch {
+                try Task.checkCancellation()
+                if attempt == 0, backup != nil { continue }
+                throw error
+            }
+            await onProgress("对齐色彩并羽化融合…")
+            let composed: UIImage
+            do {
+                composed = try edit.composite(output, onto: upright)
+            } catch ImageTextEditError.misalignedResult where attempt == 0 {
+                continue
+            }
+            await onProgress("识别并核对重绘文字…")
+            do {
+                let preview = try edit.verificationImage(from: composed)
+                recognized = try await TextRecognizer.recognize(from: preview, forVerification: true).fullText
+            } catch TextRecognitionError.noTextFound {
+                recognized = ""
+            }
+            try Task.checkCancellation()
+            if recognized.precomposedStringWithCanonicalMapping.filter({ !$0.isWhitespace }) == expected {
+                return composed
+            }
+        }
+        throw ImageTextEditError.textVerificationFailed(recognized)
     }
 }
 
 private struct AITextEditRegion {
     private static let side: CGFloat = 1024
     let crop: CGRect
+    let verificationRect: CGRect
     let viewport: CGRect
     let targets: [CGRect]
     let protected: [CGRect]
@@ -839,6 +885,8 @@ private struct AITextEditRegion {
         let bounds = CGRect(origin: .zero, size: size)
         let line = target.rect(in: size).intersection(bounds)
         guard !line.isEmpty else { throw ImageTextEditError.renderingFailed }
+        verificationRect = line.insetBy(dx: -max(2, line.height * 0.15), dy: -max(2, line.height * 0.12))
+            .integral.intersection(bounds)
         let crop = line.insetBy(dx: -max(line.width * 0.4, line.height),
                                 dy: -max(line.height * 0.6, 8)).integral.intersection(bounds)
         self.crop = crop
@@ -907,6 +955,16 @@ private struct AITextEditRegion {
                                   width: CGFloat(image.cgImage!.width) * scale,
                                   height: CGFloat(image.cgImage!.height) * scale))
         }
+    }
+
+    func verificationImage(from image: UIImage) throws -> UIImage {
+        guard let line = image.cgImage?.cropping(to: verificationRect) else {
+            throw ImageTextEditError.renderingFailed
+        }
+        // Small glyphs need extra pixels for on-device OCR.
+        let scale = max(1, min(3, 48 / CGFloat(line.height)))
+        let size = CGSize(width: CGFloat(line.width) * scale, height: CGFloat(line.height) * scale)
+        return renderer(size).image { _ in UIImage(cgImage: line).draw(in: CGRect(origin: .zero, size: size)) }
     }
 
     func requestMask(forWanx: Bool) -> UIImage {

@@ -489,8 +489,9 @@ struct OCRWorkspaceView: View {
                     sourceImage: activeImg,
                     block: block,
                     aiStore: aiStore
-                ) { newText, style, engineMode, analyzeStyle in
-                    applyTextReplacement(block: block, newText: newText, style: style, engineMode: engineMode, analyzeStyle: analyzeStyle)
+                ) { newText, style, engineMode, analyzeStyle, fallbackProvider in
+                    applyTextReplacement(block: block, newText: newText, style: style, engineMode: engineMode,
+                                         analyzeStyle: analyzeStyle, fallbackProvider: fallbackProvider)
                 }
             }
         }
@@ -835,7 +836,8 @@ struct OCRWorkspaceView: View {
         newText: String,
         style: TextReplacementStyle,
         engineMode: ImageEditEngineMode,
-        analyzeStyle: Bool
+        analyzeStyle: Bool,
+        fallbackProvider: AIProviderKind?
     ) {
         guard !isProcessing, let baseImage = currentImage else { return }
         if engineMode == .ai && newText == block.currentText { return }
@@ -844,7 +846,9 @@ struct OCRWorkspaceView: View {
 
         let editor: ImageTextEditorProtocol = (engineMode == .local)
             ? LocalImageTextEditor()
-            : AIImageTextEditor(store: aiStore, analyzeStyle: analyzeStyle) { processingHint = $0 }
+            : AIImageTextEditor(store: aiStore, analyzeStyle: analyzeStyle, fallbackProvider: fallbackProvider) {
+                processingHint = $0
+            }
 
         Task {
             do {

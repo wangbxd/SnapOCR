@@ -29,6 +29,8 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -65,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.wangbxd.snapocr.model.ImageEditEngineMode
+import com.wangbxd.snapocr.model.AIProviderKind
 import com.wangbxd.snapocr.model.RecognizedTextBlock
 import com.wangbxd.snapocr.model.ReplacementFontFamily
 import com.wangbxd.snapocr.model.ReplacementTextAlignment
@@ -93,11 +96,13 @@ fun TextEditDialog(
     onDismiss: () -> Unit,
     onOpenAISettings: () -> Unit,
     onOpenGuide: () -> Unit,
-    onApply: (String, TextReplacementStyle, ImageEditEngineMode, Boolean) -> Unit
+    onApply: (String, TextReplacementStyle, ImageEditEngineMode, Boolean, AIProviderKind?) -> Unit
 ) {
     var newText by remember { mutableStateOf(block.currentText) }
     var engineMode by remember { mutableStateOf(ImageEditEngineMode.LOCAL) }
     var analyzeStyle by remember { mutableStateOf(false) }
+    var fallbackProvider by remember { mutableStateOf<AIProviderKind?>(null) }
+    var showFallbackMenu by remember { mutableStateOf(false) }
     var style by remember { mutableStateOf(TextReplacementStyle()) }
     var hasUserEdited by remember { mutableStateOf(false) }
 
@@ -131,7 +136,7 @@ fun TextEditDialog(
                     },
                     actions = {
                         Button(
-                            onClick = { onApply(newText, style, engineMode, analyzeStyle) },
+                            onClick = { onApply(newText, style, engineMode, analyzeStyle, fallbackProvider) },
                             enabled = newText.trim().isNotEmpty(),
                             modifier = Modifier.padding(end = 8.dp)
                         ) { Text("应用保存") }
@@ -282,6 +287,34 @@ fun TextEditDialog(
                                 color = if (provider.supportsImageEditing && hasKey) Color.Gray else Color(0xFFD97706)
                             )
                             ToggleRow("视觉风格诊断（额外调用模型）", analyzeStyle) { analyzeStyle = it }
+                            Text("应用前核对重绘文字，最多调用两次图像模型。", fontSize = 12.sp, color = Color.Gray)
+                            val backups = AIProviderKind.entries.filter {
+                                it != provider && it.supportsImageEditing && aiStore.getApiKey(it).isNotBlank()
+                            }
+                            if (backups.isNotEmpty() && provider.supportsImageEditing && hasKey) {
+                                val selected = fallbackProvider?.takeIf { it in backups }
+                                Box {
+                                    OutlinedButton(onClick = { showFallbackMenu = true }) {
+                                        Text("重试时使用 ${selected?.displayName ?: "当前服务商"}")
+                                    }
+                                    DropdownMenu(expanded = showFallbackMenu, onDismissRequest = { showFallbackMenu = false }) {
+                                        DropdownMenuItem(
+                                            text = { Text("当前服务商") },
+                                            onClick = { fallbackProvider = null; showFallbackMenu = false }
+                                        )
+                                        backups.forEach { backup ->
+                                            DropdownMenuItem(
+                                                text = { Text(backup.displayName) },
+                                                onClick = { fallbackProvider = backup; showFallbackMenu = false }
+                                            )
+                                        }
+                                    }
+                                }
+                                if (selected != null) {
+                                    Text("首次重绘失败或核验未通过时，局部图会发送至 ${selected.displayName}。",
+                                        fontSize = 12.sp, color = Color.Gray)
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = onOpenAISettings, modifier = Modifier.weight(1f)) {
                                     Text("配置 / 切换 AI", fontSize = 12.sp)

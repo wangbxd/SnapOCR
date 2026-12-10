@@ -25,7 +25,7 @@ struct OCRResult {
 }
 
 struct TextRecognizer {
-    static func recognize(from image: UIImage) async throws -> OCRResult {
+    static func recognize(from image: UIImage, forVerification: Bool = false) async throws -> OCRResult {
         let normalized = image.normalizedUpImage()
         guard let cgImage = normalized.cgImage else {
             throw TextRecognitionError.invalidImage
@@ -62,7 +62,7 @@ struct TextRecognizer {
                     var charBoxes: [CGRect] = []
                     let str = candidate.string
                     var idx = str.startIndex
-                    while idx < str.endIndex {
+                    while !forVerification && idx < str.endIndex {
                         let nextIdx = str.index(after: idx)
                         if let boxObs = try? candidate.boundingBox(for: idx..<nextIdx) {
                             charBoxes.append(boxObs.boundingBox)
@@ -92,7 +92,7 @@ struct TextRecognizer {
 
             request.recognitionLevel = .accurate
             request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
-            request.usesLanguageCorrection = true
+            request.usesLanguageCorrection = !forVerification
 
             DispatchQueue.global(qos: .userInitiated).async {
                 let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
@@ -105,7 +105,7 @@ struct TextRecognizer {
         }
         // Accurate recognition may return the same word box for every glyph.
         // Keep its transcription and use fast recognition for geometry when the strings agree.
-        guard result.blocks.contains(where: { block in
+        guard !forVerification, result.blocks.contains(where: { block in
             block.charBoxes.contains(where: \.isEmpty) ||
                 zip(block.charBoxes, block.charBoxes.dropFirst()).contains { $0.0 == $0.1 }
         }) else { return result }

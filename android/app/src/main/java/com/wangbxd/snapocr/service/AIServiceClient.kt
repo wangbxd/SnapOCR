@@ -19,6 +19,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.Normalizer
 import java.util.UUID
 
 data class FetchedModelCatalog(
@@ -135,6 +136,7 @@ object AIServiceClient {
         config: AIProviderConfig,
         apiKey: String,
         analyzeStyle: Boolean,
+        backup: Pair<AIProviderConfig, String>?,
         onProgress: (String) -> Unit
     ): Bitmap = withContext(Dispatchers.IO) {
         require(config.provider.supportsImageEditing) {
@@ -157,8 +159,56 @@ object AIServiceClient {
                 progress("风格分析不可用，使用图中原字作为参考…")
             }
         }
-        progress("局部重绘文字…")
-        val result = if (config.provider == AIProviderKind.DOUBAO) {
+        fun normalize(text: String) = Normalizer.normalize(text, Normalizer.Form.NFC).filterNot(Char::isWhitespace)
+        val expected = normalize(newText)
+        var recognized = ""
+        for (attempt in 0..1) {
+            val (attemptConfig, attemptKey) = if (attempt == 1 && backup != null) backup else config to apiKey
+            val instruction = if (attempt == 0) prompt else {
+                "请逐字核对最终文字必须为「${newText.take(160)}」，保持字体、位置和周围图像。\n$prompt"
+            }
+            progress(if (attempt == 0) "局部重绘文字…" else "使用 ${attemptConfig.provider.displayName} 重新绘制…")
+            val result = try {
+                renderImage(reference, editor, instruction, attemptConfig, attemptKey)
+            } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (attempt == 0 && backup != null) continue
+                throw error
+            }
+            if (kotlin.math.abs(result.width - result.height) > 2) {
+                result.recycle()
+                if (attempt == 0) continue
+                error("模型返回的画布比例已改变，无法对齐原图")
+            }
+            progress("对齐色彩并羽化融合…")
+            val composed = try {
+                editor.composite(image, result)
+            } finally {
+                result.recycle()
+            }
+            progress("识别并核对重绘文字…")
+            val preview = editor.verificationImage(composed)
+            recognized = try {
+                TextRecognizerService.recognize(preview).fullText.also { preview.recycle() }
+            } catch (error: Exception) {
+                composed.recycle()
+                throw error
+            }
+            if (normalize(recognized) == expected) return@withContext composed
+            composed.recycle()
+        }
+        if (recognized.isBlank()) error("重绘后仍无法识别目标文字，未应用此次修改。")
+        error("重绘后识别为「${recognized.take(80)}」，与输入不符，未应用此次修改。")
+    }
+
+    private suspend fun renderImage(
+        reference: Bitmap,
+        editor: AIImageTextEditor,
+        prompt: String,
+        config: AIProviderConfig,
+        apiKey: String
+    ): Bitmap {
+        return if (config.provider == AIProviderKind.DOUBAO) {
             val payload = JSONObject().apply {
                 put("model", config.imageEditModel)
                 put("prompt", prompt)
@@ -219,8 +269,6 @@ object AIServiceClient {
             if (code !in 200..299) error("AI 修图失败 HTTP $code: ${body.take(180)}")
             decodeImageResponse(body)
         }
-        progress("对齐色彩并羽化融合…")
-        editor.composite(image, result)
     }
 
     private fun imageDataUrl(image: Bitmap, forMask: Boolean): String {

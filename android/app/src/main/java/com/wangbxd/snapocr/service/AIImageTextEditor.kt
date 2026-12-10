@@ -98,6 +98,23 @@ internal class AIImageTextEditor(source: Bitmap, target: RecognizedTextBlock, ne
         protectedRects.forEach { canvas.drawRect(map(it), paint) }
     }
 
+    fun verificationImage(source: Bitmap): Bitmap {
+        val rect = RectF(line).apply {
+            inset(-max(2f, height() * 0.15f), -max(2f, height() * 0.12f))
+            intersect(bounds)
+        }
+        val pixels = pixelBounds(rect, source.width, source.height)
+        val scale = (48f / pixels.height()).coerceIn(1f, 3f)
+        val w = ceil(pixels.width() * scale).toInt().coerceAtLeast(32)
+        val h = ceil(pixels.height() * scale).toInt().coerceAtLeast(32)
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            val canvas = Canvas(this)
+            canvas.drawColor(Color.WHITE)
+            canvas.drawBitmap(source, pixels, RectF(0f, 0f, pixels.width() * scale, pixels.height() * scale),
+                Paint(Paint.FILTER_BITMAP_FLAG))
+        }
+    }
+
     fun composite(source: Bitmap, result: Bitmap): Bitmap {
         require(abs(result.width - result.height) <= 2) { "模型返回的画布比例已改变，无法对齐原图" }
         val w = crop.width().toInt()

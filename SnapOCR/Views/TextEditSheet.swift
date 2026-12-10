@@ -5,13 +5,14 @@ struct TextEditSheet: View {
     let sourceImage: UIImage
     let block: RecognizedTextBlock
     @ObservedObject var aiStore: AIProviderStore
-    let onApply: (String, TextReplacementStyle, ImageEditEngineMode, Bool) -> Void
+    let onApply: (String, TextReplacementStyle, ImageEditEngineMode, Bool, AIProviderKind?) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
     @State private var newText: String
     @State private var engineMode: ImageEditEngineMode = .local
     @State private var analyzeStyle = false
+    @State private var fallbackProvider: AIProviderKind?
     @State private var autoMatchStyle = true
     @State private var onlyReplaceChangedPart: Bool = true
     @State private var fontSizeScale: Double = 1.0
@@ -49,7 +50,7 @@ struct TextEditSheet: View {
         sourceImage: UIImage,
         block: RecognizedTextBlock,
         aiStore: AIProviderStore,
-        onApply: @escaping (String, TextReplacementStyle, ImageEditEngineMode, Bool) -> Void
+        onApply: @escaping (String, TextReplacementStyle, ImageEditEngineMode, Bool, AIProviderKind?) -> Void
     ) {
         self.sourceImage = sourceImage
         self.block = block
@@ -64,6 +65,12 @@ struct TextEditSheet: View {
 
     private var hasActiveAPIKey: Bool {
         !aiStore.apiKey(for: activeProvider).isEmpty
+    }
+
+    private var fallbackOptions: [AIProviderKind] {
+        AIProviderKind.allCases.filter {
+            $0 != activeProvider && $0.supportsImageEditing && !aiStore.apiKey(for: $0).isEmpty
+        }
     }
 
     private var currentStyle: TextReplacementStyle {
@@ -270,7 +277,8 @@ struct TextEditSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("应用保存") {
                         previewTask?.cancel()
-                        onApply(newText, currentStyle, engineMode, analyzeStyle)
+                        let backup = fallbackProvider.flatMap { fallbackOptions.contains($0) ? $0 : nil }
+                        onApply(newText, currentStyle, engineMode, analyzeStyle, backup)
                         dismiss()
                     }
                     .disabled(newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -449,6 +457,23 @@ struct TextEditSheet: View {
 
             Toggle("视觉风格诊断（额外调用模型）", isOn: $analyzeStyle)
                 .disabled(!activeProvider.supportsImageEditing || !hasActiveAPIKey)
+            Text("应用前核对重绘文字，最多调用两次图像模型。")
+                .font(.caption)
+                .foregroundStyle(Color.secondary)
+
+            if !fallbackOptions.isEmpty && activeProvider.supportsImageEditing && hasActiveAPIKey {
+                Picker("重试时使用", selection: $fallbackProvider) {
+                    Text("当前服务商").tag(nil as AIProviderKind?)
+                    ForEach(fallbackOptions) { provider in
+                        Text(provider.displayName).tag(Optional(provider))
+                    }
+                }
+                if let fallbackProvider, fallbackOptions.contains(fallbackProvider) {
+                    Text("首次重绘失败或核验未通过时，局部图会发送至 \(fallbackProvider.displayName)。")
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
+                }
+            }
 
             HStack(spacing: 8) {
                 Button {

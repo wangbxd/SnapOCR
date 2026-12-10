@@ -549,7 +549,7 @@ fun MainScreen(
                 onDismiss = { editingBlock = null },
                 onOpenAISettings = { showAISettings = true },
                 onOpenGuide = { guideProvider = aiStore.selectedProvider },
-                onApply = applyEdit@{ newText, style, editMode, analyzeStyle ->
+                onApply = applyEdit@{ newText, style, editMode, analyzeStyle, fallbackProvider ->
                     editingBlock = null
                     if (isProcessing || (editMode == ImageEditEngineMode.AI && newText == block.currentText)) return@applyEdit
                     isProcessing = true
@@ -559,8 +559,15 @@ fun MainScreen(
                             if (editMode == ImageEditEngineMode.LOCAL) {
                                 ImageTextEditor.replaceTextLocal(bmp, block, newText, style)
                             } else {
-                                AIServiceClient.editImage(bmp, block, newText, aiStore.activeConfig, aiStore.activeApiKey,
-                                    analyzeStyle) { processingHint = it }
+                                val config = aiStore.activeConfig
+                                val backup = fallbackProvider?.takeIf {
+                                    it != config.provider && it.supportsImageEditing
+                                }?.let { provider ->
+                                    val key = aiStore.getApiKey(provider)
+                                    if (key.isBlank()) null else aiStore.getConfig(provider) to key
+                                }
+                                AIServiceClient.editImage(bmp, block, newText, config, aiStore.getApiKey(config.provider),
+                                    analyzeStyle, backup) { processingHint = it }
                             }
                         }.onSuccess { edited ->
                             if (currentBitmap !== bmp) return@onSuccess
