@@ -1,11 +1,15 @@
-name: iOS Build & IPA Package
+name: iOS Build & Release IPA
 
 on:
   push:
     branches: [ main, V0.1 ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -43,3 +47,23 @@ jobs:
           name: SnapOCR-iOS-IPA
           path: SnapOCR.ipa
           retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" SnapOCR.ipa \
+            --title "SnapOCR $TAG" \
+            --notes "## SnapOCR $TAG
+
+### 功能亮点
+- **拍照识字 & 相册选图**：基于 Apple Vision 原生离线高精度 OCR，支持简体中文、繁体中文与英文
+- **图片原位改字（修图）**：点击图片中任意文字直接替换（如 3556 → 3557），支持字号、字重、颜色、位置微调、撤销与保存到相册
+- **多模型 AI 接入**：支持 DeepSeek / 豆包（火山引擎）/ ChatGPT，API Key 通过 iOS Keychain 加密保存，支持 AI 文本纠错/翻译/总结及豆包/ChatGPT 图像无痕改字
+
+### 安装方式（Windows 免费装机）
+1. 直接点击下方 **Assets** 中的 \`SnapOCR.ipa\` 下载
+2. 使用 [Sideloadly](https://sideloadly.io) 将 \`SnapOCR.ipa\` 拖入并填入 Apple ID 安装到 iPhone
+3. 手机进入 **设置 → 通用 → VPN 与设备管理** 信任开发者证书即可打开使用"
