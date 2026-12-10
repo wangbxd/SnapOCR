@@ -1,0 +1,107 @@
+# AGENTS.md — SnapOCR 项目开发与交接指南
+
+> 本文件供任意 AI 助手或新会话快速上手 **SnapOCR** 项目。开始修改代码前请先通读本文件。
+
+---
+
+## 1. 项目概览
+
+- **项目名称**：SnapOCR（应用显示名：`拍照识字`）
+- **平台与技术栈**：iOS 16.0+，Swift 5，SwiftUI，Apple 原生 `Vision` / `CoreGraphics` / `Security (Keychain)`，**零第三方依赖**。
+- **GitHub 仓库**：`https://github.com/wangbxd/SnapOCR`（SSH：`git@github.com:wangbxd/SnapOCR.git`）
+- **核心功能**：
+  1. **拍照识字 & 相册选图**：基于 `VNRecognizeTextRequest`（`.accurate` + `zh-Hans`/`zh-Hant`/`en-US` + 语言纠错）离线识别文字及精确坐标（`boundingBox`）。
+  2. **图片原位改字（修图）**：在图片上叠加可点击的识别热区框，点击图中任意文字（如 `3556` → `3557`）即可原位替换，支持：
+     - **本地极速修图（`LocalImageTextEditor`）**：离线像素级采样文字上下边缘背景色（纯色/渐变 + 边缘羽化）擦除原字，自动提取原字前景色与字号，支持字号缩放、字重、自定义颜色、X/Y 偏移微调、单步撤销、还原原图与保存到相册。
+     - **AI 无痕精修（`AIImageTextEditor`）**：根据 `boundingBox` 自动生成局部重绘蒙版（Mask），调用豆包（火山引擎 SeedEdit）或 ChatGPT（`gpt-image-1` `/v1/images/edits`）进行云端局部重绘。
+  3. **多模型 AI 接入**：内置 **DeepSeek / 豆包（火山引擎 Ark）/ ChatGPT（OpenAI）/ 自定义 OpenAI 兼容接口**，API Key 通过 iOS Keychain 安全存储；文字提取页支持一键 **纠错润色 / 中英互译 / 提炼总结 / 排版整理**。
+
+---
+
+## 2. 开发环境与重要约束（必读）
+
+1. **本地环境为 Windows（无 Xcode）**：
+   - 本地无法直接运行 `xcodebuild`，所有编译校验与 `.ipa` 打包均由 **GitHub Actions（`macos-latest`）** 自动完成。
+   - **每次修改代码并推送后，请检查 GitHub Actions 编译结果**：`https://github.com/wangbxd/SnapOCR/actions`
+2. **Git 推送方式**：
+   - 本机已配置 SSH 免密推送（`origin` = `git@github.com:wangbxd/SnapOCR.git`），**不要把远程地址改成 HTTPS**。
+3. **新增/删除/重命名文件必做事项**：
+   - 本项目使用原生 `SnapOCR.xcodeproj/project.pbxproj`（非 XcodeGen 自动生成）。
+   - **每当新增、删除或移动 `.swift` / 资源文件时，必须同步更新 `SnapOCR.xcodeproj/project.pbxproj`** 中的 `PBXFileReference`、`PBXBuildFile`、`PBXGroup` 与 `PBXSourcesBuildPhase`，否则云端 Xcode 不会编译新文件！
+4. **已踩过的编译坑点（避免重犯）**：
+   - 使用 `ObservableObject` / `@Published` 的文件必须显式 `import Combine`（不能只 `import Foundation`）。
+   - SwiftUI `.foregroundStyle` 三元表达式混用 `.secondary` 和颜色时，必须显式写 `Color.secondary : Color.orange`，避免与 `HierarchicalShapeStyle` 类型冲突。
+   - GitHub Actions 必须使用 `runs-on: macos-latest`（`macos-14` 已下线）；YAML 中 `run: |` 多行内容必须严格保持缩进。
+   - API Key 严禁硬编码到代码或提交到 Git，必须通过 `KeychainStore` 在真机运行期读写。
+
+---
+
+## 3. 目录结构与文件索引
+
+```text
+d:\app\
+├── AGENTS.md                              # 本文件（AI 交接与开发规范）
+├── README.md                              # 项目说明文档
+├── docs/
+│   └── V0.1-plan.md                       # V0.1 需求与技术方案文档
+├── .github/workflows/
+│   └── ios-build.yml                      # macOS 自动编译、打 SnapOCR.ipa、tag 自动发 GitHub Release
+├── SnapOCR.xcodeproj/
+│   └── project.pbxproj                    # Xcode 工程文件（增删文件必须同步维护）
+└── SnapOCR/
+    ├── SnapOCRApp.swift                   # App 入口
+    ├── ContentView.swift                  # 主界面（图片改字 / 文字提取 双模式切换、AI 文本助手、相册保存）
+    ├── Info.plist                         # 权限声明（相机、相册读取、相册写入）
+    ├── Models/
+    │   ├── RecognizedTextBlock.swift      # 识别文字块模型（Vision 坐标 <-> UIKit 坐标转换）、修图样式参数
+    │   └── AIProviderConfig.swift         # DeepSeek / 豆包 / ChatGPT / 自定义配置与 AIProviderStore
+    ├── Services/
+    │   ├── TextRecognizer.swift           # Vision OCR 服务 + UIImage.normalizedUpImage() 方向标准化
+    │   ├── ImageTextEditor.swift          # 双引擎协议 + LocalImageTextEditor + AIImageTextEditor
+    │   ├── AIServiceClient.swift          # OpenAI 兼容文本接口 + 豆包 SeedEdit / OpenAI images/edits 图像接口
+    │   └── KeychainStore.swift            # iOS Keychain 加密读写工具
+    ├── Views/
+    │   ├── ImagePicker.swift              # 系统相机 / 相册选择器封装
+    │   ├── ImageTextEditView.swift        # 图片交互层（计算 scaledToFit 区域并叠加可点击文字框）
+    │   ├── TextEditSheet.swift            # 原位改字弹窗（文本输入、引擎切换、样式微调）
+    │   └── AISettingsView.swift           # AI 服务商与 API Key 设置页（含连通性测试）
+    └── Assets.xcassets/                   # 应用图标与主题色
+```
+
+---
+
+## 4. 核心架构约定
+
+- **坐标一致性**：所有图片在进入 OCR 和修图前，先经 `UIImage.normalizedUpImage()` 渲染为 `.up` 正向原图；Vision 返回的左下角归一化 `boundingBox` 通过 `RecognizedTextBlock.rect(in:)` 统一翻转到左上角坐标系。
+- **双引擎修图扩展**：所有图片文字替换实现均遵循 `ImageTextEditorProtocol`，在 `ContentView.applyTextReplacement` 中按 `ImageEditEngineMode` 路由。
+- **多模型能力路由**：
+  - 文本能力（纠错/翻译/总结/排版）：DeepSeek、豆包、ChatGPT、自定义接口全部走 `AIServiceClient.runTextAction`（`/chat/completions`）。
+  - 图像编辑能力：DeepSeek 为纯文本模型（`supportsImageEditing = false`）；豆包走火山引擎 `/images/generations`（SeedEdit）；ChatGPT/自定义走 `/images/edits`（`multipart/form-data` + 透明孔洞 Mask）。
+
+---
+
+## 5. 分支管理、发版与装机流程
+
+1. **开发分支规范**：
+   - 新版本开发建议从 `main` 切出版本分支（如 `V0.2`），验证通过后合并回 `main`。
+2. **自动打包与发布 Release**：
+   - 推送任意分支（`main` / `V0.1`）会触发编译并上传 `SnapOCR-iOS-IPA` Artifact。
+   - **正式发版**：在目标提交打上 `v*` 标签并推送，GitHub Actions 会自动编译 `SnapOCR.ipa` 并发布到 **GitHub Releases**（`Assets` 中可直接下载 `SnapOCR.ipa`）：
+     ```powershell
+     git tag -a v0.2.0 -m "SnapOCR v0.2.0"
+     git push origin main v0.2.0
+     ```
+3. **用户真机安装方式（Windows 免费方案）**：
+   - 从 `https://github.com/wangbxd/SnapOCR/releases` 直接下载 `SnapOCR.ipa` → 用 Windows 工具 **Sideloadly**（配合网页版 iTunes + iCloud）签入 iPhone → 手机信任开发者证书并开启开发者模式即可使用。
+
+---
+
+## 6. 当前状态与后续迭代建议
+
+- **已发布版本**：`v0.1.0`（已合并至 `main` 并打标签，云端编译与 `.ipa` 打包已验证通过）。
+- **后续可迭代方向（V0.2+）**：
+  - 识别与修图历史记录本地持久化（查看/重新编辑/删除）
+  - 拍照/选图前的图片裁剪与旋转预处理
+  - 精细到单个词/子串级别的 `boundingBox(for:)` 点选改字（无需整行替换）
+  - 自定义字体选择与更多 AI 模型预设（如 Gemini / 通义千问等）
+  - 应用正式 AppIcon 图标设计与多语言支持

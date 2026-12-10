@@ -19,6 +19,7 @@
 
 ## 文档
 
+- [AI 交接与开发指南 (AGENTS.md)](AGENTS.md)
 - [V0.1 项目介绍与实施方案](docs/V0.1-plan.md)
 
 ## 运行方式
