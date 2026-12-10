@@ -54,8 +54,13 @@ d:\app\
 │   ├── V0.1.3-plan.md                     # V0.1.3 实时拉取模型、专业修图与 API Key 教程
 │   ├── V0.2.0-plan.md                     # V0.2.0 内嵌教程、全屏缩放、艺术字与用户中心
 │   ├── V0.2.1-plan.md                     # V0.2.1 Supabase 开箱即用与 6 位邮箱/短信认证
+│   ├── V0.3.0-android-plan.md             # V0.3.0 安卓端同步与底部 3 Tab 工作台重构方案
+│   ├── V0.3.1-plan.md                     # V0.3.1 登录/注册拆分与趣味 3D AppIcon 方案
+│   ├── V0.4.0-plan.md                     # V0.4.0 暗房画布、Before/After 对比滑块、黑金 VIP 卡与作品画廊
+│   ├── V0.4.1-plan.md                     # V0.4.1 Google 一键登录（Supabase OAuth）与免短信精简方案
+│   ├── V0.5.0-plan.md                     # V0.5.0 高保真原位改字方案（视觉模仿 Agent + 本地样式自动提取，待开发）
 │   └── supabase-aliyun-setup.md           # Supabase 保活、备份与阿里云短信完整对接手册
-├── .env.local                             # 仅本机存放（已 gitignore，含 DB 密码/SMTP 授权码/阿里云 Key，严禁提交 Git）
+├── .env.local                             # 仅本机存放（已 gitignore，含 DB 密码/SMTP 授权码/阿里云 Key/Google OAuth Secret，严禁提交 Git）
 ├── .github/workflows/
 │   ├── ios-build.yml                      # macOS 自动编译、打 SnapOCR.ipa、tag 自动发 GitHub Release
 │   ├── android-build.yml                  # Ubuntu 自动编译、打 SnapOCR-Android.apk、tag 自动附到 GitHub Release
@@ -78,16 +83,18 @@ d:\app\
     │   ├── TextRecognizer.swift           # Vision OCR 服务（方向标准化、倾角计算、逐字 boundingBox 采集）
     │   ├── ImageTextEditor.swift          # 双引擎协议 + LocalImageTextEditor（双线性背景+噪点+局部差异替换+艺术字）+ AIImageTextEditor
     │   ├── AIServiceClient.swift          # /models 实时拉取、/chat/completions 文本接口、豆包 SeedEdit / OpenAI images/edits
-    │   ├── AuthService.swift              # AuthManager：默认预置 Supabase 云端 6 位邮箱/手机 OTP 登录、注册、退出与注销
+    │   ├── AuthService.swift              # AuthManager：Supabase 云端 Google 一键登录（ASWebAuthenticationSession）+ 邮箱 6 位验证码注册/密码登录
+    │   ├── HistoryStore.swift             # 本地最近识字/修图作品历史持久化（最多 24 条）
     │   └── KeychainStore.swift            # iOS Keychain 加密读写工具
     ├── Views/
     │   ├── ImagePicker.swift              # 系统相机 / 相册选择器封装
     │   ├── ImageTextEditView.swift        # 图片交互层（计算 scaledToFit 区域并叠加可点击文字框）
+    │   ├── CompareSliderView.swift        # Before/After 滑动对比线、OCR 激光扫描动效与触感反馈工具
     │   ├── TextEditSheet.swift            # 上下分屏实时预览改字弹窗 + 全屏双指缩放查看器（FullScreenImagePreview）
     │   ├── AISettingsView.swift           # AI 服务商配置页（实时拉取模型下拉选择、连通性测试、教程入口）
     │   ├── APIKeyGuideView.swift          # 内置离线动画演示播放器 + 分步图文 + 内嵌网页视频教程
     │   ├── InAppWebView.swift             # SFSafariViewController 封装（App 内直开官网与 B站/YouTube 视频）
-    │   ├── UserCenterView.swift           # 用户中心（手机/邮箱 6 位验证码登录注册、会员占位、退出、永久注销、后端切换）
+    │   ├── UserCenterView.swift           # 用户中心（Google 一键登录、邮箱注册/密码登录、黑金 VIP 卡、退出、永久注销）
     │   └── SplashScreenView.swift         # 3 秒全屏品牌开屏页（SplashHero + BrandLogo + 倒计时跳过）
     └── Assets.xcassets/                   # AppIcon (1024x1024)、BrandLogo、SplashHero、AccentColor
 ```
@@ -158,9 +165,30 @@ d:\app\
   - **已发布 `v0.3.0`（详见 `docs/V0.3.0-android-plan.md`）**：同步推出 Android 版（`android/`，`SnapOCR-Android.apk`），重构首页为底部 3 Tab 分类工作台，修复开屏底栏并隐藏开发者后端设置。
   - **已发布 `v0.3.1`（详见 `docs/V0.3.1-plan.md`）**：登录与注册彻底拆分（登录走账号+密码 `/auth/v1/token?grant_type=password`，注册/重置走 6 位验证码 + `PUT /auth/v1/user` 设密），并同步换装全新趣味 3D AppIcon（iOS `SnapOCR.ipa` + Android `SnapOCR-Android.apk` 均已双端发版）。
   - **已发布 `v0.4.0`（详见 `docs/V0.4.0-plan.md`）**：独立分支 `V0.4.0` 双端 CI 绿勾后合并 `main` 发版——暗房沉浸式修图画布 + Before/After 滑动对比线（`CompareSliderView.swift`）+ OCR 科技激光扫描动效 + 触感反馈 + 登录/VIP 黑金卡视觉重塑 + 首页最近作品画廊（`HistoryStore.swift`）+ Android 端同步升级为 3 Tab 分类工作台。
+  - **Google OAuth 云端登录状态（已 100% 打通可用）**：
+    - **Google Cloud 项目**：`SnapOCR`（`snapocr-517312`），Web OAuth 客户端已创建，回调 URI 为 `https://jpwkjvbznzcavqttpfot.supabase.co/auth/v1/callback`，授权网域 `jpwkjvbznzcavqttpfot.supabase.co` 已保存。
+    - **Supabase 配置**：`Auth → URL Configuration → Redirect URLs` 已添加 `snapocr://auth/callback`；`Auth → Providers → Google` 已开启并填入 Client ID / Client Secret（凭据已存档于本机 gitignored 的 `.env.local`）。
+    - **测试用户**：`wangboxin288@gmail.com` 已加入 Google 测试用户白名单（`1/100`），可直接在 iOS / Android 真机一键登录。
   - **已发布 `v0.4.1`（详见 `docs/V0.4.1-plan.md`）**：独立分支 `V0.4.1` 双端 CI 绿勾后合并 `main` 发版——双端新增 Google 一键登录（Supabase OAuth + `snapocr://auth/callback` 零依赖原生实现，兼容免费 Sideloadly 装机），隐藏未开通的国内手机号接码入口，保留邮箱 6 位验证码注册与密码登录。
-- **后续可迭代方向（V0.2+）**：
-  - 识别与修图历史记录本地持久化（查看/重新编辑/删除）
-  - 拍照/选图前的图片裁剪与旋转预处理
-  - 精细到单个词/子串级别的 `boundingBox(for:)` 点选改字（无需整行替换）
-  - 自定义字体选择与更多 AI 模型预设（如 Gemini / 通义千问等）
+
+---
+
+## 7. 待处理事项与下一阶段交接（Pending / Next）
+
+1. **【下一开发主线】`V0.5.0` 高保真原位改字（详见 `docs/V0.5.0-plan.md`）**：
+   - 独立开发分支 **`V0.5.0`** 已建立并已同步合并 `main`（含 `v0.4.1` 全部代码），新 AI 可直接在 `V0.5.0` 分支开始编码：
+     - **阶段一（核心）**：将「AI 无痕精修」升级为视觉模仿 Agent 流水线（局部上下文裁剪保留相邻原字作范本 → Vision/ML Kit 差异羽化 Mask → 视觉风格诊断 + 接入阿里通义万相 `wanx2.1-imageedit` / 豆包 SeedEdit 3.0 / OpenAI `gpt-image-1` 局部重绘 → 羽化回贴原图保证其余 99% 区域零失真）。
+     - **阶段二（离线增强）**：给 `LocalImageTextEditor` 新增描边色自动吸取、字重自动估算、斜体剪切角检测。
+     - **阶段三（后期商业化）**：云端智能路由 Agent + 按字子集化字体下发 + VIP 次数包变现。
+2. **【待处理】iPhone 原生「通过 Apple 登录（Sign in with Apple / 刷 Face ID 直登）」**：
+   - **现状与卡点**：`Sign in with Apple` 强制要求付费 **\$99/年 Apple Developer 正式开发者账号**签名权限（`com.apple.developer.applesignin`），当前 Windows + Sideloadly 免费个人 Apple ID 无法签入（强加会在真机报 `Error 1000`）。
+   - **后续动作**：待购买正式 Apple Developer 账号并准备上架 App Store 时，在 Xcode 开启 `Sign in with Apple` Capability，并在 Supabase `Auth → Providers → Apple` 填入配置即可对接。
+3. **【待处理】Google OAuth 从「测试模式」切换为「正式发布（全网开放）」**：
+   - **现状**：目前 `wangboxin288@gmail.com` 已在白名单内可直接登录测试；Google「发布应用」按钮需先在 `Google Auth Platform → 品牌塑造` 页面补填「应用首页链接」与「隐私权政策链接」（例如填写 GitHub 仓库主页或自建静态页）。
+   - **后续动作**：对外开放任意陌生人 Google 账号登录前，补填上述链接后点击「发布应用」即可，App 无需重新打包。
+4. **【待处理】国内手机号 6 位短信验证恢复**：
+   - 阿里云国内短信需企业营业执照过审签名后，在 Supabase `Edge Functions → Secrets` 补填 `ALIYUN_SMS_SIGN_NAME`；Twilio 免费试用对大陆 `+86` 号段触发 `[0x07]` 风控拦截已放弃。
+5. **【其他可选迭代】**：
+   - 拍照/选图前的图片裁剪与旋转预处理
+   - 精细到单个词/子串级别的 `boundingBox(for:)` 点选改字（无需整行替换）
+   - 自定义字体选择与更多 AI 模型预设（如 Gemini / 通义千问等）
