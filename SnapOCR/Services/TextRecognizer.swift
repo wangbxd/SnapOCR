@@ -15,13 +15,21 @@ enum TextRecognitionError: LocalizedError {
     }
 }
 
+struct OCRResult {
+    let normalizedImage: UIImage
+    let blocks: [RecognizedTextBlock]
+
+    var fullText: String {
+        blocks.map(\.currentText).joined(separator: "\n")
+    }
+}
+
 struct TextRecognizer {
-    static func recognizeText(from image: UIImage) async throws -> String {
-        guard let cgImage = image.cgImage else {
+    static func recognize(from image: UIImage) async throws -> OCRResult {
+        let normalized = image.normalizedUpImage()
+        guard let cgImage = normalized.cgImage else {
             throw TextRecognitionError.invalidImage
         }
-
-        let orientation = CGImagePropertyOrientation(image.imageOrientation)
 
         return try await withCheckedThrowingContinuation { continuation in
             let request = VNRecognizeTextRequest { request, error in
@@ -36,15 +44,20 @@ struct TextRecognizer {
                     return
                 }
 
-                let recognizedLines = observations.compactMap { observation in
-                    observation.topCandidates(1).first?.string
+                let blocks: [RecognizedTextBlock] = observations.compactMap { observation in
+                    guard let candidate = observation.topCandidates(1).first else { return nil }
+                    let trimmed = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return nil }
+                    return RecognizedTextBlock(
+                        originalText: trimmed,
+                        boundingBox: observation.boundingBox
+                    )
                 }
 
-                let fullText = recognizedLines.joined(separator: "\n")
-                if fullText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if blocks.isEmpty {
                     continuation.resume(throwing: TextRecognitionError.noTextFound)
                 } else {
-                    continuation.resume(returning: fullText)
+                    continuation.resume(returning: OCRResult(normalizedImage: normalized, blocks: blocks))
                 }
             }
 
@@ -53,7 +66,7 @@ struct TextRecognizer {
             request.usesLanguageCorrection = true
 
             DispatchQueue.global(qos: .userInitiated).async {
-                let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
+                let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
                 do {
                     try handler.perform([request])
                 } catch {
@@ -64,18 +77,19 @@ struct TextRecognizer {
     }
 }
 
-private extension CGImagePropertyOrientation {
-    init(_ uiOrientation: UIImage.Orientation) {
-        switch uiOrientation {
-        case .up: self = .up
-        case .upMirrored: self = .upMirrored
-        case .down: self = .down
-        case .downMirrored: self = .downMirrored
-        case .left: self = .left
-        case .leftMirrored: self = .leftMirrored
-        case .right: self = .right
-        case .rightMirrored: self = .rightMirrored
-        @unknown default: self = .up
+extension UIImage {
+    /// Renders the image into an upright (.up) orientation at native pixel resolution
+    /// so Vision bounding boxes and CoreGraphics editing share an identical coordinate space.
+    func normalizedUpImage() -> UIImage {
+        if imageOrientation == .up, cgImage != nil {
+            return self
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        return renderer.image { _ in
+            draw(in: CGRect(origin: .zero, size: size))
         }
     }
 }

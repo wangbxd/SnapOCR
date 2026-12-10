@@ -1,39 +1,88 @@
 import SwiftUI
 import UIKit
 
+enum WorkspaceMode: String, CaseIterable, Identifiable {
+    case imageEdit = "图片改字"
+    case textExtract = "文字提取"
+
+    var id: String { rawValue }
+}
+
 struct ContentView: View {
-    @State private var selectedImage: UIImage?
+    @StateObject private var aiStore = AIProviderStore.shared
+
+    @State private var workspaceMode: WorkspaceMode = .imageEdit
+    @State private var pickedRawImage: UIImage?
+    @State private var originalImage: UIImage?
+    @State private var currentImage: UIImage?
+    @State private var editHistory: [UIImage] = []
+    @State private var textBlocks: [RecognizedTextBlock] = []
     @State private var recognizedText: String = ""
-    @State private var isRecognizing: Bool = false
+
+    @State private var showTextOverlays: Bool = true
+    @State private var editingBlock: RecognizedTextBlock?
+    @State private var isProcessing: Bool = false
+    @State private var processingHint: String = "正在识别文字..."
+
     @State private var showImagePicker: Bool = false
     @State private var pickerSourceType: UIImagePickerController.SourceType = .photoLibrary
+    @State private var showAISettings: Bool = false
     @State private var errorMessage: String?
-    @State private var showCopyToast: Bool = false
+    @State private var toastMessage: String?
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
-                imagePreviewSection
+            VStack(spacing: 12) {
+                Picker("模式", selection: $workspaceMode) {
+                    ForEach(WorkspaceMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
                 actionButtonsSection
-                resultSection
+
+                if workspaceMode == .imageEdit {
+                    imageEditSection
+                } else {
+                    textExtractSection
+                }
             }
             .padding()
             .navigationTitle("拍照识字")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if selectedImage != nil || !recognizedText.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarLeading) {
+                    if originalImage != nil || !recognizedText.isEmpty {
                         Button("清空") {
-                            selectedImage = nil
-                            recognizedText = ""
+                            resetAll()
                         }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showAISettings = true
+                    } label: {
+                        Label("AI 设置", systemImage: "slider.horizontal.3")
                     }
                 }
             }
             .sheet(isPresented: $showImagePicker) {
-                ImagePicker(sourceType: pickerSourceType, selectedImage: $selectedImage)
+                ImagePicker(sourceType: pickerSourceType, selectedImage: $pickedRawImage)
                     .ignoresSafeArea()
             }
-            .onChange(of: selectedImage) { newImage in
+            .sheet(isPresented: $showAISettings) {
+                AISettingsView(store: aiStore)
+            }
+            .sheet(item: $editingBlock) { block in
+                TextEditSheet(
+                    block: block,
+                    activeProvider: aiStore.selectedProvider
+                ) { newText, style, engineMode in
+                    applyTextReplacement(block: block, newText: newText, style: style, engineMode: engineMode)
+                }
+            }
+            .onChange(of: pickedRawImage) { newImage in
                 guard let image = newImage else { return }
                 runOCR(on: image)
             }
@@ -46,8 +95,8 @@ struct ContentView: View {
                 Text(errorMessage ?? "")
             }
             .overlay(alignment: .bottom) {
-                if showCopyToast {
-                    Text("已复制到剪贴板")
+                if let toast = toastMessage {
+                    Text(toast)
                         .font(.subheadline)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -59,31 +108,7 @@ struct ContentView: View {
         }
     }
 
-    private var imagePreviewSection: some View {
-        Group {
-            if let image = selectedImage {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxHeight: 240)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .shadow(radius: 2)
-            } else {
-                VStack(spacing: 10) {
-                    Image(systemName: "doc.text.viewfinder")
-                        .font(.system(size: 48))
-                        .foregroundStyle(.secondary)
-                    Text("拍照或选择图片以识别文字")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 180)
-                .background(Color(.secondarySystemBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-            }
-        }
-    }
+    // MARK: - Top Buttons
 
     private var actionButtonsSection: some View {
         HStack(spacing: 12) {
@@ -99,7 +124,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .controlSize(.regular)
 
             Button {
                 pickerSourceType = .photoLibrary
@@ -109,38 +134,153 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
-            .controlSize(.large)
+            .controlSize(.regular)
         }
     }
 
-    private var resultSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    // MARK: - Image Edit Mode
+
+    private var imageEditSection: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                if let image = currentImage {
+                    ImageTextEditView(
+                        image: image,
+                        blocks: textBlocks,
+                        showOverlays: showTextOverlays
+                    ) { tappedBlock in
+                        editingBlock = tappedBlock
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .background(
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(Color(.secondarySystemBackground))
+                    )
+                } else {
+                    VStack(spacing: 10) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 46))
+                            .foregroundStyle(.secondary)
+                        Text("拍照或选图后，点击图中任意文字即可原位改字")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(.secondarySystemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+
+                if isProcessing {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.large)
+                        Text(processingHint)
+                            .font(.subheadline)
+                    }
+                    .padding(20)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if currentImage != nil {
+                HStack(spacing: 8) {
+                    Image(systemName: "hand.tap")
+                        .foregroundStyle(.secondary)
+                    Text(textBlocks.isEmpty ? "未检测到可编辑文字" : "共识别 \(textBlocks.count) 处文字，点选框即可修改")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Toggle("文字框", isOn: $showTextOverlays)
+                        .labelsHidden()
+                        .scaleEffect(0.85)
+                    Text("框显")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        undoLastEdit()
+                    } label: {
+                        Label("撤销", systemImage: "arrow.uturn.backward")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(editHistory.isEmpty)
+
+                    Button {
+                        restoreOriginalImage()
+                    } label: {
+                        Label("还原", systemImage: "arrow.counterclockwise")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(editHistory.isEmpty)
+
+                    Button {
+                        saveCurrentImageToPhotos()
+                    } label: {
+                        Label("保存相册", systemImage: "square.and.arrow.down")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .font(.subheadline)
+            }
+        }
+    }
+
+    // MARK: - Text Extract & AI Assistant Mode
+
+    private var textExtractSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("识别结果")
                     .font(.headline)
                 Spacer()
                 if !recognizedText.isEmpty {
+                    ShareLink(item: recognizedText) {
+                        Label("分享", systemImage: "square.and.arrow.up")
+                            .font(.subheadline)
+                    }
                     Button {
                         UIPasteboard.general.string = recognizedText
-                        withAnimation {
-                            showCopyToast = true
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                            withAnimation {
-                                showCopyToast = false
-                            }
-                        }
+                        showToast("已复制到剪贴板")
                     } label: {
-                        Label("复制文字", systemImage: "doc.on.doc")
+                        Label("复制", systemImage: "doc.on.doc")
                             .font(.subheadline)
+                    }
+                    .padding(.leading, 8)
+                }
+            }
+
+            // AI Text Assistant Bar (DeepSeek / Doubao / ChatGPT)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Text("AI（\(aiStore.selectedProvider.displayName)）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    ForEach(AITextAction.allCases) { action in
+                        Button {
+                            runAITextAction(action)
+                        } label: {
+                            Label(action.rawValue, systemImage: action.systemIcon)
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isProcessing || recognizedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
             }
 
-            if isRecognizing {
+            if isProcessing {
                 VStack(spacing: 8) {
                     ProgressView()
-                    Text("正在识别文字...")
+                    Text(processingHint)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -160,24 +300,196 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - Actions
+
     private func runOCR(on image: UIImage) {
-        isRecognizing = true
+        isProcessing = true
+        processingHint = "正在识别文字与位置..."
+        textBlocks = []
         recognizedText = ""
+        editHistory = []
 
         Task {
             do {
-                let text = try await TextRecognizer.recognizeText(from: image)
+                let result = try await TextRecognizer.recognize(from: image)
                 await MainActor.run {
-                    recognizedText = text
-                    isRecognizing = false
+                    originalImage = result.normalizedImage
+                    currentImage = result.normalizedImage
+                    textBlocks = result.blocks
+                    recognizedText = result.fullText
+                    isProcessing = false
                 }
             } catch {
                 await MainActor.run {
+                    let upright = image.normalizedUpImage()
+                    originalImage = upright
+                    currentImage = upright
                     errorMessage = error.localizedDescription
-                    isRecognizing = false
+                    isProcessing = false
                 }
             }
         }
+    }
+
+    private func applyTextReplacement(
+        block: RecognizedTextBlock,
+        newText: String,
+        style: TextReplacementStyle,
+        engineMode: ImageEditEngineMode
+    ) {
+        guard let baseImage = currentImage else { return }
+        isProcessing = true
+        processingHint = engineMode == .local ? "正在本地原位修图..." : "正在调用 AI 无痕精修..."
+
+        let editor: ImageTextEditorProtocol = (engineMode == .local)
+            ? LocalImageTextEditor()
+            : AIImageTextEditor(store: aiStore)
+
+        Task {
+            do {
+                let edited = try await editor.replaceText(
+                    in: baseImage,
+                    target: block,
+                    newText: newText,
+                    style: style
+                )
+                await MainActor.run {
+                    editHistory.append(baseImage)
+                    currentImage = edited
+                    if let idx = textBlocks.firstIndex(where: { $0.id == block.id }) {
+                        textBlocks[idx].currentText = newText
+                        recognizedText = textBlocks.map(\.currentText).joined(separator: "\n")
+                    }
+                    isProcessing = false
+                    showToast("已替换为「\(newText)」")
+                }
+            } catch {
+                await MainActor.run {
+                    isProcessing = false
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func runAITextAction(_ action: AITextAction) {
+        let sourceText = recognizedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sourceText.isEmpty else { return }
+
+        let config = aiStore.activeConfig
+        let apiKey = aiStore.apiKey(for: config.provider)
+
+        isProcessing = true
+        processingHint = "正在使用 \(config.provider.displayName) \(action.rawValue)..."
+
+        Task {
+            do {
+                let output = try await AIServiceClient.runTextAction(
+                    action: action,
+                    text: sourceText,
+                    config: config,
+                    apiKey: apiKey
+                )
+                await MainActor.run {
+                    recognizedText = output
+                    isProcessing = false
+                    showToast("已完成\(action.rawValue)")
+                }
+            } catch {
+                await MainActor.run {
+                    isProcessing = false
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func undoLastEdit() {
+        guard let previous = editHistory.popLast() else { return }
+        currentImage = previous
+        showToast("已撤销上一步修图")
+    }
+
+    private func restoreOriginalImage() {
+        guard let original = originalImage else { return }
+        currentImage = original
+        editHistory.removeAll()
+        for idx in textBlocks.indices {
+            textBlocks[idx].currentText = textBlocks[idx].originalText
+        }
+        recognizedText = textBlocks.map(\.currentText).joined(separator: "\n")
+        showToast("已还原为原图")
+    }
+
+    private func saveCurrentImageToPhotos() {
+        guard let image = currentImage else { return }
+        PhotoLibrarySaver.save(image) { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .success:
+                    showToast("已保存到系统相册")
+                case .failure(let error):
+                    errorMessage = "保存失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func resetAll() {
+        pickedRawImage = nil
+        originalImage = nil
+        currentImage = nil
+        editHistory = []
+        textBlocks = []
+        recognizedText = ""
+    }
+
+    private func showToast(_ text: String) {
+        withAnimation {
+            toastMessage = text
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            withAnimation {
+                if toastMessage == text {
+                    toastMessage = nil
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Photo Library Saver Helper
+
+private final class PhotoLibrarySaver: NSObject {
+    private static var activeSavers: [PhotoLibrarySaver] = []
+    private let completion: (Result<Void, Error>) -> Void
+
+    private init(completion: @escaping (Result<Void, Error>) -> Void) {
+        self.completion = completion
+    }
+
+    static func save(_ image: UIImage, completion: @escaping (Result<Void, Error>) -> Void) {
+        let saver = PhotoLibrarySaver(completion: completion)
+        activeSavers.append(saver)
+        UIImageWriteToSavedPhotosAlbum(
+            image,
+            saver,
+            #selector(saveCompleted(_:didFinishSavingWithError:contextInfo:)),
+            nil
+        )
+    }
+
+    @objc private func saveCompleted(
+        _ image: UIImage,
+        didFinishSavingWithError error: Error?,
+        contextInfo: UnsafeRawPointer
+    ) {
+        if let error = error {
+            completion(.failure(error))
+        } else {
+            completion(.success(()))
+        }
+        Self.activeSavers.removeAll { $0 === self }
     }
 }
 
