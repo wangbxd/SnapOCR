@@ -1,0 +1,35 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    # Run every 3 days at 04:00 UTC (12:00 Beijing Time) to prevent 7-day Free-tier auto-pause
+    - cron: '0 4 */3 * *'
+  workflow_dispatch:
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase Auth & REST API
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "SUPABASE_URL or SUPABASE_ANON_KEY secret is not configured yet. Skipping keep-alive."
+            exit 0
+          fi
+
+          BASE_URL="${SUPABASE_URL%/}"
+          echo "Pinging Supabase Auth health endpoint..."
+          curl -fsSL \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            "$BASE_URL/auth/v1/health"
+          echo ""
+
+          echo "Pinging Supabase REST endpoint..."
+          curl -fsSL \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+            "$BASE_URL/rest/v1/" >/dev/null
+          echo "Supabase keep-alive succeeded!"

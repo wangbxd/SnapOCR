@@ -1,0 +1,53 @@
+name: Supabase Weekly DB Backup
+
+on:
+  schedule:
+    # Run every Sunday at 03:00 UTC (11:00 Beijing Time)
+    - cron: '0 3 * * 0'
+  workflow_dispatch:
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install PostgreSQL client
+        if: env.HAS_DB_URL == 'true'
+        env:
+          HAS_DB_URL: ${{ secrets.SUPABASE_DB_URL != '' }}
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y postgresql-client
+
+      - name: Dump Supabase PostgreSQL database
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "SUPABASE_DB_URL secret is not configured yet. Skipping backup."
+            exit 0
+          fi
+
+          TIMESTAMP=$(date -u +"%Y%m%d-%H%M%S")
+          OUT_FILE="supabase-backup-${TIMESTAMP}.sql.gz"
+
+          echo "Running pg_dump..."
+          pg_dump "$SUPABASE_DB_URL" --no-owner --no-privileges | gzip > "$OUT_FILE"
+
+          if [ -n "$BACKUP_PASSPHRASE" ]; then
+            echo "Encrypting backup with AES-256..."
+            openssl enc -aes-256-cbc -pbkdf2 -salt -in "$OUT_FILE" -out "${OUT_FILE}.enc" -pass env:BACKUP_PASSPHRASE
+            rm -f "$OUT_FILE"
+            OUT_FILE="${OUT_FILE}.enc"
+          fi
+
+          ls -lh "$OUT_FILE"
+          echo "BACKUP_FILE=$OUT_FILE" >> "$GITHUB_ENV"
+
+      - name: Upload Backup Artifact (90 days retention)
+        if: env.BACKUP_FILE != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-db-backup-${{ github.run_id }}
+          path: ${{ env.BACKUP_FILE }}
+          retention-days: 90

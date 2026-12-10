@@ -20,6 +20,7 @@
 ## 文档
 
 - [AI 交接与开发指南 (AGENTS.md)](AGENTS.md)
+- [Supabase 保活、备份与阿里云短信对接指南](docs/supabase-aliyun-setup.md)
 - [V0.2.0 艺术字、内嵌教程与用户中心方案](docs/V0.2.0-plan.md)
 - [V0.1.3 专业修图、实时拉取模型与教程方案](docs/V0.1.3-plan.md)
 - [V0.1.2 交互与开屏体验升级方案](docs/V0.1.2-plan.md)

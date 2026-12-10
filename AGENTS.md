@@ -45,7 +45,11 @@ d:\app\
 ├── docs/
 │   └── V0.1-plan.md                       # V0.1 需求与技术方案文档
 ├── .github/workflows/
-│   └── ios-build.yml                      # macOS 自动编译、打 SnapOCR.ipa、tag 自动发 GitHub Release
+│   ├── ios-build.yml                      # macOS 自动编译、打 SnapOCR.ipa、tag 自动发 GitHub Release
+│   ├── supabase-keepalive.yml             # 每 3 天自动 ping Supabase 防止 Free 版 7 天休眠
+│   └── supabase-backup.yml                # 每周日自动 pg_dump 导出备份（支持 AES-256 加密，留存 90 天）
+├── supabase/functions/send-aliyun-sms/
+│   └── index.ts                           # Supabase Send SMS Hook 边缘函数，直连阿里云短信（Dysmsapi）
 ├── SnapOCR.xcodeproj/
 │   └── project.pbxproj                    # Xcode 工程文件（增删文件必须同步维护）
 └── SnapOCR/
