@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 enum AIProviderKind: String, CaseIterable, Identifiable, Codable {

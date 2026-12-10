@@ -482,7 +482,7 @@ private final class PhotoLibrarySaver: NSObject {
     @objc private func saveCompleted(
         _ image: UIImage,
         didFinishSavingWithError error: Error?,
-        contextInfo: UnsafeRawPointer
+        contextInfo: UnsafeRawPointer?
     ) {
         if let error = error {
             completion(.failure(error))
