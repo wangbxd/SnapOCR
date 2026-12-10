@@ -8,17 +8,21 @@ struct RecognizedTextBlock: Identifiable, Equatable {
     var currentText: String
     /// Vision normalized bounding box (origin at bottom-left, values in 0...1)
     let boundingBox: CGRect
+    /// Auto-detected clockwise rotation angle in radians (UIKit top-left space)
+    let rotationAngle: CGFloat
 
     init(
         id: UUID = UUID(),
         originalText: String,
         currentText: String? = nil,
-        boundingBox: CGRect
+        boundingBox: CGRect,
+        rotationAngle: CGFloat = 0
     ) {
         self.id = id
         self.originalText = originalText
         self.currentText = currentText ?? originalText
         self.boundingBox = boundingBox
+        self.rotationAngle = rotationAngle
     }
 
     /// Converts Vision normalized bounding box to UIKit/SwiftUI coordinate space (origin at top-left)
@@ -36,6 +40,7 @@ enum ReplacementFontWeight: String, CaseIterable, Identifiable {
     case medium = "中等"
     case semibold = "半粗"
     case bold = "粗体"
+    case heavy = "特粗"
 
     var id: String { rawValue }
 
@@ -45,6 +50,43 @@ enum ReplacementFontWeight: String, CaseIterable, Identifiable {
         case .medium: return .medium
         case .semibold: return .semibold
         case .bold: return .bold
+        case .heavy: return .heavy
+        }
+    }
+}
+
+enum ReplacementFontFamily: String, CaseIterable, Identifiable {
+    case system = "黑体"
+    case rounded = "圆体"
+    case serif = "宋体"
+    case monospaced = "等宽"
+
+    var id: String { rawValue }
+
+    func uiFont(ofSize size: CGFloat, weight: UIFont.Weight) -> UIFont {
+        switch self {
+        case .system:
+            return UIFont.systemFont(ofSize: size, weight: weight)
+        case .rounded:
+            let base = UIFont.systemFont(ofSize: size, weight: weight)
+            if let desc = base.fontDescriptor.withDesign(.rounded) {
+                return UIFont(descriptor: desc, size: size)
+            }
+            return base
+        case .serif:
+            let serifNames = ["Songti SC", "STSong", "Georgia"]
+            for name in serifNames {
+                if let font = UIFont(name: name, size: size) {
+                    return font
+                }
+            }
+            let base = UIFont.systemFont(ofSize: size, weight: weight)
+            if let desc = base.fontDescriptor.withDesign(.serif) {
+                return UIFont(descriptor: desc, size: size)
+            }
+            return base
+        case .monospaced:
+            return UIFont.monospacedSystemFont(ofSize: size, weight: weight)
         }
     }
 }
@@ -68,16 +110,27 @@ enum ReplacementTextAlignment: String, CaseIterable, Identifiable {
 struct TextReplacementStyle: Equatable {
     /// Multiplier applied to auto-estimated font size (0.6 ... 1.6)
     var fontSizeScale: CGFloat = 1.0
-    var fontWeight: ReplacementFontWeight = .regular
-    var alignment: ReplacementTextAlignment = .left
+    var fontWeight: ReplacementFontWeight = .semibold
+    var fontFamily: ReplacementFontFamily = .system
+    var alignment: ReplacementTextAlignment = .center
+    /// Letter spacing in points (-4 ... +16)
+    var letterSpacing: CGFloat = 0.0
+    /// Extra rotation adjustment in degrees (-45 ... +45) added to auto-detected tilt
+    var rotationDegrees: CGFloat = 0.0
     /// Optional user-chosen color; nil means auto-sampled foreground color
     var customColor: UIColor? = nil
+    /// Outer text stroke (ideal for bottles, posters, signs, subtitles)
+    var strokeEnabled: Bool = false
+    var strokeColor: UIColor = .black
+    var strokeWidth: CGFloat = 2.0
+    /// Subtle realistic drop shadow
+    var shadowEnabled: Bool = false
     /// Fine-tuning offset in normalized fraction of bounding box size (-0.5 ... 0.5)
     var offsetX: CGFloat = 0.0
     var offsetY: CGFloat = 0.0
-    /// Optical softness for natural photo blending (0.0 = sharp digital, 0.45 = natural photo, 1.0 = soft)
-    var blendSoftness: CGFloat = 0.45
-    /// Slight translucency so text absorbs underlying lighting (0.75 ... 1.0)
+    /// Optical softness for natural photo blending (0.0 = sharp digital, 0.35 = natural photo, 1.0 = soft)
+    var blendSoftness: CGFloat = 0.35
+    /// Slight translucency so text absorbs underlying lighting (0.60 ... 1.0)
     var textOpacity: CGFloat = 0.94
 }
 

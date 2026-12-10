@@ -20,6 +20,7 @@
 ## 文档
 
 - [AI 交接与开发指南 (AGENTS.md)](AGENTS.md)
+- [V0.1.3 专业修图、实时拉取模型与教程方案](docs/V0.1.3-plan.md)
 - [V0.1.2 交互与开屏体验升级方案](docs/V0.1.2-plan.md)
 - [V0.1.1 体验优化方案](docs/V0.1.1-plan.md)
 - [V0.1 项目介绍与实施方案](docs/V0.1-plan.md)

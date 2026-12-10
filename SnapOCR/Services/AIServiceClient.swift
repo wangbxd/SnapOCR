@@ -24,7 +24,69 @@ enum AIServiceError: LocalizedError {
     }
 }
 
+struct FetchedModelCatalog {
+    let chatModels: [String]
+    let imageModels: [String]
+    let allModels: [String]
+}
+
 struct AIServiceClient {
+    // MARK: - Live Fetch Available Models (GET /models)
+
+    static func fetchAvailableModels(
+        config: AIProviderConfig,
+        apiKey: String
+    ) async throws -> FetchedModelCatalog {
+        guard !apiKey.isEmpty else {
+            throw AIServiceError.missingAPIKey(config.provider.displayName)
+        }
+
+        let trimmedBase = config.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let url = URL(string: "\(trimmedBase)/models") else {
+            throw AIServiceError.invalidURL
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try validateHTTPResponse(response, data: data)
+
+        struct ModelsResponse: Decodable {
+            struct ModelItem: Decodable {
+                let id: String
+            }
+            let data: [ModelItem]
+        }
+
+        let decoded = try JSONDecoder().decode(ModelsResponse.self, from: data)
+        let ids = Array(Set(decoded.data.map(\.id))).sorted()
+        guard !ids.isEmpty else {
+            throw AIServiceError.invalidResponse
+        }
+
+        let imageKeywords = ["image", "seededit", "seedream", "dall-e", "flux", "edit", "i2i"]
+        let excludedChatKeywords = ["embedding", "whisper", "tts", "moderation", "audio", "realtime", "transcribe", "dall-e", "seededit", "seedream", "gpt-image"]
+
+        let imageModels = ids.filter { id in
+            let lower = id.lowercased()
+            return imageKeywords.contains(where: { lower.contains($0) })
+        }
+
+        let chatModels = ids.filter { id in
+            let lower = id.lowercased()
+            return !excludedChatKeywords.contains(where: { lower.contains($0) })
+        }
+
+        return FetchedModelCatalog(
+            chatModels: chatModels.isEmpty ? ids : chatModels,
+            imageModels: imageModels,
+            allModels: ids
+        )
+    }
+
     // MARK: - OpenAI-Compatible Chat Completions (DeepSeek / Doubao / ChatGPT / Custom)
 
     static func runTextAction(

@@ -8,19 +8,50 @@ struct AISettingsView: View {
     @State private var chatModel: String = ""
     @State private var imageEditModel: String = ""
     @State private var apiKeyInput: String = ""
-    @State private var showAdvancedCustom: Bool = false
+
+    @State private var fetchedChatModels: [String] = []
+    @State private var fetchedImageModels: [String] = []
+    @State private var isFetchingModels: Bool = false
+    @State private var fetchStatusMessage: String?
+    @State private var fetchSucceeded: Bool = false
+
     @State private var isTesting: Bool = false
     @State private var testResultMessage: String?
     @State private var testSucceeded: Bool = false
+    @State private var showAPIKeyGuide: Bool = false
 
     private var isCustomProvider: Bool {
         store.selectedProvider == .custom
     }
 
+    private var availableChatOptions: [String] {
+        var list = fetchedChatModels
+        if !chatModel.isEmpty, !list.contains(chatModel) {
+            list.insert(chatModel, at: 0)
+        }
+        let def = store.selectedProvider.defaultChatModel
+        if !def.isEmpty, !list.contains(def) {
+            list.append(def)
+        }
+        return list
+    }
+
+    private var availableImageOptions: [String] {
+        var list = fetchedImageModels
+        if !imageEditModel.isEmpty, !list.contains(imageEditModel) {
+            list.insert(imageEditModel, at: 0)
+        }
+        let def = store.selectedProvider.defaultImageEditModel
+        if !def.isEmpty, !list.contains(def) {
+            list.append(def)
+        }
+        return list
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                Section("选择默认 AI 服务商") {
+                Section("选择 AI 服务商") {
                     Picker("服务商", selection: $store.selectedProvider) {
                         ForEach(AIProviderKind.allCases) { kind in
                             Text(kind.displayName).tag(kind)
@@ -33,6 +64,26 @@ struct AISettingsView: View {
                     Text(store.selectedProvider.capabilitySummary)
                         .font(.caption)
                         .foregroundStyle(store.selectedProvider.supportsImageEditing ? Color.secondary : Color.orange)
+
+                    if isCustomProvider {
+                        HStack {
+                            Text("接口地址")
+                                .foregroundStyle(.secondary)
+                            TextField("https://api.openai.com/v1", text: $baseURL)
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .multilineTextAlignment(.trailing)
+                        }
+                    } else {
+                        LabeledContent("接口地址（自动匹配）") {
+                            Text(baseURL)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
                 }
 
                 Section {
@@ -40,69 +91,86 @@ struct AISettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
 
+                    Button {
+                        showAPIKeyGuide = true
+                    } label: {
+                        HStack {
+                            Image(systemName: "play.rectangle.fill")
+                                .foregroundStyle(Color.accentColor)
+                            Text("如何获取 API Key？（图文 + 视频教程）")
+                                .fontWeight(.medium)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
                     if !apiKeyInput.isEmpty {
                         Button("清除当前 API Key", role: .destructive) {
                             apiKeyInput = ""
+                            fetchedChatModels = []
+                            fetchedImageModels = []
+                            fetchStatusMessage = nil
                             store.setAPIKey("", for: store.selectedProvider)
                         }
                     }
                 } header: {
-                    Text("API Key（使用 iOS Keychain 加密保存）")
+                    Text("API Key（iOS Keychain 本地加密保存）")
                 } footer: {
-                    Text(apiKeyGuideText(for: store.selectedProvider))
+                    if store.selectedProvider == .openAI {
+                        Text("说明：OpenAI 官方将 ChatGPT Plus/Pro 会员与 API 计费体系完全分开，无法用账号密码直接登录，请点击上方教程查看 API Key 获取步骤。")
+                    } else {
+                        Text("填入 API Key 后点击下方「实时拉取可用模型」，App 会自动联网获取你账号下可用的模型列表。")
+                    }
                 }
 
-                if isCustomProvider {
-                    Section("自定义接口与模型") {
-                        labeledTextField(title: "接口地址", placeholder: "https://api.openai.com/v1", text: $baseURL, isURL: true)
-                        labeledTextField(title: "文本模型", placeholder: "例如 gpt-4o-mini", text: $chatModel)
-                        labeledTextField(title: "修图模型", placeholder: "例如 gpt-image-1", text: $imageEditModel)
-                    }
-                } else {
-                    Section("自动匹配的官方参数（无需手动修改）") {
-                        LabeledContent("接口地址") {
-                            Text(baseURL)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-
-                        LabeledContent("文本模型") {
-                            Text(chatModel)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        if store.selectedProvider.supportsImageEditing {
-                            LabeledContent("修图模型") {
-                                Text(imageEditModel)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } else {
-                            LabeledContent("修图模型") {
-                                Text("暂不支持（请选豆包或 ChatGPT）")
-                                    .font(.caption)
-                                    .foregroundStyle(Color.orange)
-                            }
-                        }
-
-                        DisclosureGroup("高级自定义（中转站 / 更换模型名）", isExpanded: $showAdvancedCustom) {
-                            labeledTextField(title: "接口地址", placeholder: "Base URL", text: $baseURL, isURL: true)
-                            labeledTextField(title: "文本模型", placeholder: "对话模型名称", text: $chatModel)
-                            if store.selectedProvider.supportsImageEditing {
-                                labeledTextField(title: "修图模型", placeholder: "图像编辑模型名称", text: $imageEditModel)
-                            }
-                            Button("恢复官方默认参数") {
-                                let def = AIProviderConfig.defaultConfig(for: store.selectedProvider)
-                                baseURL = def.baseURL
-                                chatModel = def.chatModel
-                                imageEditModel = def.imageEditModel
-                                saveCurrentFields()
+                Section {
+                    Button {
+                        saveCurrentFields()
+                        fetchLiveModels()
+                    } label: {
+                        HStack {
+                            Label("实时拉取可用模型列表", systemImage: "arrow.triangle.2.circlepath")
+                            Spacer()
+                            if isFetchingModels {
+                                ProgressView()
                             }
                         }
                     }
+                    .disabled(isFetchingModels || apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    if let status = fetchStatusMessage {
+                        Text(status)
+                            .font(.caption)
+                            .foregroundStyle(fetchSucceeded ? Color.green : Color.orange)
+                    }
+
+                    if !availableChatOptions.isEmpty {
+                        Picker("文本模型", selection: $chatModel) {
+                            ForEach(availableChatOptions, id: \.self) { model in
+                                Text(model).tag(model)
+                            }
+                        }
+                    }
+
+                    if store.selectedProvider.supportsImageEditing {
+                        if !availableImageOptions.isEmpty {
+                            Picker("修图模型", selection: $imageEditModel) {
+                                ForEach(availableImageOptions, id: \.self) { model in
+                                    Text(model).tag(model)
+                                }
+                            }
+                        }
+                    } else {
+                        LabeledContent("修图模型") {
+                            Text("暂不支持（请选豆包或 ChatGPT）")
+                                .font(.caption)
+                                .foregroundStyle(Color.orange)
+                        }
+                    }
+                } header: {
+                    Text("模型选择（实时从服务端获取）")
                 }
 
                 Section {
@@ -111,7 +179,7 @@ struct AISettingsView: View {
                         runConnectionTest()
                     } label: {
                         HStack {
-                            Text("测试连通性")
+                            Text("测试对话连通性")
                             Spacer()
                             if isTesting {
                                 ProgressView()
@@ -137,63 +205,78 @@ struct AISettingsView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showAPIKeyGuide) {
+                APIKeyGuideView(initialProvider: store.selectedProvider)
+            }
             .onAppear {
                 loadFields(for: store.selectedProvider)
+                if !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    fetchLiveModels()
+                }
             }
-        }
-    }
-
-    @ViewBuilder
-    private func labeledTextField(
-        title: String,
-        placeholder: String,
-        text: Binding<String>,
-        isURL: Bool = false
-    ) -> some View {
-        HStack {
-            Text(title)
-                .frame(width: 72, alignment: .leading)
-                .foregroundStyle(.secondary)
-            TextField(placeholder, text: text)
-                .keyboardType(isURL ? .URL : .default)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .multilineTextAlignment(.trailing)
-        }
-    }
-
-    private func apiKeyGuideText(for provider: AIProviderKind) -> String {
-        switch provider {
-        case .deepSeek:
-            return "在 platform.deepseek.com 创建 API Key（按量计费极便宜，适合文字纠错/翻译/总结，暂不支持图像修图）。"
-        case .doubao:
-            return "在火山引擎方舟 console.volcengine.com/ark 创建 API Key 并开通 Doubao 与 SeedEdit 模型（国内直连，支持 AI 无痕改字）。"
-        case .openAI:
-            return "说明：OpenAI 官方将 ChatGPT Plus/Pro 网页会员与 API 计费完全分开，不支持用账号密码在第三方 App 中直接登录，需在 platform.openai.com 获取 API Key 使用。"
-        case .custom:
-            return "填写任意兼容 OpenAI 接口协议的中转站或自建服务地址与 API Key。"
         }
     }
 
     private func loadFields(for provider: AIProviderKind) {
         let cfg = store.config(for: provider)
-        baseURL = cfg.baseURL
+        baseURL = provider == .custom ? cfg.baseURL : provider.defaultBaseURL
         chatModel = cfg.chatModel
         imageEditModel = cfg.imageEditModel
         apiKeyInput = store.apiKey(for: provider)
-        showAdvancedCustom = false
+        fetchedChatModels = []
+        fetchedImageModels = []
+        fetchStatusMessage = nil
         testResultMessage = nil
     }
 
     private func saveCurrentFields() {
+        let effectiveURL = isCustomProvider
+            ? baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            : store.selectedProvider.defaultBaseURL
         let updated = AIProviderConfig(
             provider: store.selectedProvider,
-            baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            baseURL: effectiveURL,
             chatModel: chatModel.trimmingCharacters(in: .whitespacesAndNewlines),
             imageEditModel: imageEditModel.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         store.updateConfig(updated)
         store.setAPIKey(apiKeyInput, for: store.selectedProvider)
+    }
+
+    private func fetchLiveModels() {
+        isFetchingModels = true
+        fetchStatusMessage = nil
+        let cfg = store.activeConfig
+        let key = store.apiKey(for: cfg.provider)
+
+        Task {
+            do {
+                let catalog = try await AIServiceClient.fetchAvailableModels(config: cfg, apiKey: key)
+                await MainActor.run {
+                    fetchedChatModels = catalog.chatModels
+                    fetchedImageModels = catalog.imageModels
+                    if !catalog.chatModels.contains(chatModel), let firstChat = catalog.chatModels.first {
+                        chatModel = firstChat
+                    }
+                    if cfg.provider.supportsImageEditing,
+                       !catalog.imageModels.isEmpty,
+                       !catalog.imageModels.contains(imageEditModel),
+                       let firstImg = catalog.imageModels.first {
+                        imageEditModel = firstImg
+                    }
+                    saveCurrentFields()
+                    fetchSucceeded = true
+                    fetchStatusMessage = "已实时拉取 \(catalog.allModels.count) 个可用模型（文本 \(catalog.chatModels.count) / 修图 \(catalog.imageModels.count)）"
+                    isFetchingModels = false
+                }
+            } catch {
+                await MainActor.run {
+                    fetchSucceeded = false
+                    fetchStatusMessage = "实时拉取失败（已保留推荐默认模型）：\(error.localizedDescription)"
+                    isFetchingModels = false
+                }
+            }
+        }
     }
 
     private func runConnectionTest() {

@@ -21,6 +21,7 @@
 		A100000C0000000000000001 /* TextEditSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000E0000000000000001 /* TextEditSheet.swift */; };
 		A100000D0000000000000001 /* AISettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000F0000000000000001 /* AISettingsView.swift */; };
 		A100000E0000000000000001 /* SplashScreenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000100000000000000001 /* SplashScreenView.swift */; };
+		A100000F0000000000000001 /* APIKeyGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000110000000000000001 /* APIKeyGuideView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -40,6 +41,7 @@
 		A200000E0000000000000001 /* TextEditSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextEditSheet.swift; sourceTree = "<group>"; };
 		A200000F0000000000000001 /* AISettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AISettingsView.swift; sourceTree = "<group>"; };
 		A20000100000000000000001 /* SplashScreenView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SplashScreenView.swift; sourceTree = "<group>"; };
+		A20000110000000000000001 /* APIKeyGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyGuideView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -94,6 +96,7 @@
 				A200000E0000000000000001 /* TextEditSheet.swift */,
 				A200000F0000000000000001 /* AISettingsView.swift */,
 				A20000100000000000000001 /* SplashScreenView.swift */,
+				A20000110000000000000001 /* APIKeyGuideView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -198,6 +201,7 @@
 				A100000C0000000000000001 /* TextEditSheet.swift in Sources */,
 				A100000D0000000000000001 /* AISettingsView.swift in Sources */,
 				A100000E0000000000000001 /* SplashScreenView.swift in Sources */,
+				A100000F0000000000000001 /* APIKeyGuideView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -247,7 +251,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_PREVIEWS = YES;
 				INFOPLIST_FILE = SnapOCR/Info.plist;
@@ -255,7 +259,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.0.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.wangbxd.SnapOCR;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -270,7 +274,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_PREVIEWS = YES;
 				INFOPLIST_FILE = SnapOCR/Info.plist;
@@ -278,7 +282,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.0.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.wangbxd.SnapOCR;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;

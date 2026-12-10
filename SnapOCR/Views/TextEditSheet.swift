@@ -12,19 +12,29 @@ struct TextEditSheet: View {
     @State private var newText: String
     @State private var engineMode: ImageEditEngineMode = .local
     @State private var fontSizeScale: Double = 1.0
-    @State private var fontWeight: ReplacementFontWeight = .regular
-    @State private var alignment: ReplacementTextAlignment = .left
-    @State private var blendSoftness: Double = 0.45
+    @State private var fontWeight: ReplacementFontWeight = .semibold
+    @State private var fontFamily: ReplacementFontFamily = .system
+    @State private var alignment: ReplacementTextAlignment = .center
+    @State private var letterSpacing: Double = 0.0
+    @State private var rotationDegrees: Double = 0.0
+    @State private var blendSoftness: Double = 0.35
+    @State private var textOpacity: Double = 0.94
     @State private var useCustomColor: Bool = false
-    @State private var pickedColor: Color = .black
+    @State private var pickedColor: Color = .white
+    @State private var strokeEnabled: Bool = false
+    @State private var strokeColor: Color = .black
+    @State private var strokeWidth: Double = 2.0
+    @State private var shadowEnabled: Bool = false
     @State private var offsetX: Double = 0.0
     @State private var offsetY: Double = 0.0
 
     @State private var previewImage: UIImage?
     @State private var isRenderingPreview: Bool = false
     @State private var showOriginalCompare: Bool = false
+    @State private var zoomToTarget: Bool = true
     @State private var previewTask: Task<Void, Never>?
     @State private var showAISettings: Bool = false
+    @State private var showAPIKeyGuide: Bool = false
 
     init(
         sourceImage: UIImage,
@@ -51,18 +61,26 @@ struct TextEditSheet: View {
         TextReplacementStyle(
             fontSizeScale: CGFloat(fontSizeScale),
             fontWeight: fontWeight,
+            fontFamily: fontFamily,
             alignment: alignment,
+            letterSpacing: CGFloat(letterSpacing),
+            rotationDegrees: CGFloat(rotationDegrees),
             customColor: useCustomColor ? UIColor(pickedColor) : nil,
+            strokeEnabled: strokeEnabled,
+            strokeColor: UIColor(strokeColor),
+            strokeWidth: CGFloat(strokeWidth),
+            shadowEnabled: shadowEnabled,
             offsetX: CGFloat(offsetX),
             offsetY: CGFloat(offsetY),
-            blendSoftness: CGFloat(blendSoftness)
+            blendSoftness: CGFloat(blendSoftness),
+            textOpacity: CGFloat(textOpacity)
         )
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Top Live Real-Time Preview Canvas
+                // Top Live Real-Time Preview Canvas (supports Zoomed Close-Up vs Full View)
                 livePreviewCanvas
                     .frame(height: 250)
                     .background(Color(.systemGroupedBackground))
@@ -91,7 +109,7 @@ struct TextEditSheet: View {
                         .pickerStyle(.segmented)
 
                         if engineMode == .local {
-                            Text("调整下方任意参数，上方画布会实时预览效果。")
+                            Text("适合快速调整与实时微调；复杂曲面/艺术字包装可切换「AI 无痕精修」获得最佳融合效果。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
@@ -100,21 +118,26 @@ struct TextEditSheet: View {
                     }
 
                     if engineMode == .local {
-                        Section("实时微调") {
+                        Section("字体与排版") {
+                            Picker("字体风格", selection: $fontFamily) {
+                                ForEach(ReplacementFontFamily.allCases) { family in
+                                    Text(family.rawValue).tag(family)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+
+                            Picker("字体粗细", selection: $fontWeight) {
+                                ForEach(ReplacementFontWeight.allCases) { weight in
+                                    Text(weight.rawValue).tag(weight)
+                                }
+                            }
+
                             Picker("对齐方式", selection: $alignment) {
                                 ForEach(ReplacementTextAlignment.allCases) { item in
                                     Text(item.rawValue).tag(item)
                                 }
                             }
                             .pickerStyle(.segmented)
-
-                            sliderRow(
-                                title: "自然柔和度",
-                                valueText: "\(Int(blendSoftness * 100))%",
-                                value: $blendSoftness,
-                                range: 0.0...1.0,
-                                step: 0.05
-                            )
 
                             sliderRow(
                                 title: "字号缩放",
@@ -124,16 +147,23 @@ struct TextEditSheet: View {
                                 step: 0.05
                             )
 
-                            Picker("字体粗细", selection: $fontWeight) {
-                                ForEach(ReplacementFontWeight.allCases) { weight in
-                                    Text(weight.rawValue).tag(weight)
-                                }
-                            }
+                            sliderRow(
+                                title: "字间距",
+                                valueText: String(format: "%.0f", letterSpacing),
+                                value: $letterSpacing,
+                                range: -4.0...16.0,
+                                step: 0.5
+                            )
+                        }
 
-                            Toggle("自定义文字颜色", isOn: $useCustomColor)
-                            if useCustomColor {
-                                ColorPicker("选择颜色", selection: $pickedColor, supportsOpacity: false)
-                            }
+                        Section("角度与位置微调") {
+                            sliderRow(
+                                title: "倾斜角度微调",
+                                valueText: String(format: "%+.0f°", rotationDegrees),
+                                value: $rotationDegrees,
+                                range: -45.0...45.0,
+                                step: 1.0
+                            )
 
                             sliderRow(
                                 title: "水平微调",
@@ -148,6 +178,43 @@ struct TextEditSheet: View {
                                 valueText: String(format: "%.0f%%", offsetY * 100),
                                 value: $offsetY,
                                 range: -0.4...0.4,
+                                step: 0.02
+                            )
+                        }
+
+                        Section("颜色、描边与自然融合") {
+                            Toggle("自定义文字颜色", isOn: $useCustomColor)
+                            if useCustomColor {
+                                ColorPicker("文字颜色", selection: $pickedColor, supportsOpacity: false)
+                            }
+
+                            Toggle("文字描边（适配包装 / 海报）", isOn: $strokeEnabled)
+                            if strokeEnabled {
+                                ColorPicker("描边颜色", selection: $strokeColor, supportsOpacity: false)
+                                sliderRow(
+                                    title: "描边粗细",
+                                    valueText: String(format: "%.1f", strokeWidth),
+                                    value: $strokeWidth,
+                                    range: 0.5...5.0,
+                                    step: 0.5
+                                )
+                            }
+
+                            Toggle("立体阴影", isOn: $shadowEnabled)
+
+                            sliderRow(
+                                title: "自然柔和度（匹配虚焦）",
+                                valueText: "\(Int(blendSoftness * 100))%",
+                                value: $blendSoftness,
+                                range: 0.0...1.0,
+                                step: 0.05
+                            )
+
+                            sliderRow(
+                                title: "文字融合透明度",
+                                valueText: "\(Int(textOpacity * 100))%",
+                                value: $textOpacity,
+                                range: 0.60...1.0,
                                 step: 0.02
                             )
                         }
@@ -175,6 +242,9 @@ struct TextEditSheet: View {
             .sheet(isPresented: $showAISettings) {
                 AISettingsView(store: aiStore)
             }
+            .sheet(isPresented: $showAPIKeyGuide) {
+                APIKeyGuideView(initialProvider: activeProvider)
+            }
             .onAppear {
                 scheduleLivePreview()
             }
@@ -182,10 +252,18 @@ struct TextEditSheet: View {
             .onChange(of: engineMode) { _ in scheduleLivePreview() }
             .onChange(of: fontSizeScale) { _ in scheduleLivePreview() }
             .onChange(of: fontWeight) { _ in scheduleLivePreview() }
+            .onChange(of: fontFamily) { _ in scheduleLivePreview() }
             .onChange(of: alignment) { _ in scheduleLivePreview() }
+            .onChange(of: letterSpacing) { _ in scheduleLivePreview() }
+            .onChange(of: rotationDegrees) { _ in scheduleLivePreview() }
             .onChange(of: blendSoftness) { _ in scheduleLivePreview() }
+            .onChange(of: textOpacity) { _ in scheduleLivePreview() }
             .onChange(of: useCustomColor) { _ in scheduleLivePreview() }
             .onChange(of: pickedColor) { _ in scheduleLivePreview() }
+            .onChange(of: strokeEnabled) { _ in scheduleLivePreview() }
+            .onChange(of: strokeColor) { _ in scheduleLivePreview() }
+            .onChange(of: strokeWidth) { _ in scheduleLivePreview() }
+            .onChange(of: shadowEnabled) { _ in scheduleLivePreview() }
             .onChange(of: offsetX) { _ in scheduleLivePreview() }
             .onChange(of: offsetY) { _ in scheduleLivePreview() }
             .onDisappear {
@@ -194,20 +272,23 @@ struct TextEditSheet: View {
         }
     }
 
-    // MARK: - Live Preview Canvas
+    // MARK: - Live Preview Canvas (Close-Up Zoom + Before/After Toggle)
 
     private var livePreviewCanvas: some View {
         ZStack {
-            let displayImage = showOriginalCompare ? sourceImage : (previewImage ?? sourceImage)
+            let fullImage = showOriginalCompare ? sourceImage : (previewImage ?? sourceImage)
+            let displayImage = zoomToTarget ? croppedTargetPreview(from: fullImage) : fullImage
+
             Image(uiImage: displayImage)
                 .resizable()
                 .scaledToFit()
+                .clipShape(RoundedRectangle(cornerRadius: 8))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
 
             VStack {
-                HStack {
-                    Text(showOriginalCompare ? "原图对比" : (engineMode == .local ? "实时预览" : "AI 精修需点击应用后生成"))
+                HStack(spacing: 8) {
+                    Text(showOriginalCompare ? "原图对比" : (engineMode == .local ? "实时预览" : "AI 精修"))
                         .font(.caption2)
                         .fontWeight(.medium)
                         .padding(.horizontal, 8)
@@ -215,6 +296,19 @@ struct TextEditSheet: View {
                         .background(.ultraThinMaterial, in: Capsule())
 
                     Spacer()
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            zoomToTarget.toggle()
+                        }
+                    } label: {
+                        Label(zoomToTarget ? "看全图" : "局部放大", systemImage: zoomToTarget ? "arrow.down.right.and.arrow.up.left" : "plus.magnifyingglass")
+                            .font(.caption2)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
 
                     if engineMode == .local {
                         Button {
@@ -250,6 +344,25 @@ struct TextEditSheet: View {
         }
     }
 
+    private func croppedTargetPreview(from image: UIImage) -> UIImage {
+        guard let cg = image.cgImage else { return image }
+        let pixelSize = CGSize(width: cg.width, height: cg.height)
+        let targetRect = block.rect(in: pixelSize)
+
+        let marginX = max(targetRect.width * 0.9, pixelSize.width * 0.14)
+        let marginY = max(targetRect.height * 2.4, pixelSize.height * 0.12)
+        let cropRect = targetRect
+            .insetBy(dx: -marginX, dy: -marginY)
+            .intersection(CGRect(origin: .zero, size: pixelSize))
+            .integral
+
+        guard cropRect.width > 10, cropRect.height > 10,
+              let croppedCG = cg.cropping(to: cropRect) else {
+            return image
+        }
+        return UIImage(cgImage: croppedCG, scale: image.scale, orientation: .up)
+    }
+
     private var aiEngineStatusCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -262,7 +375,7 @@ struct TextEditSheet: View {
             }
 
             if !activeProvider.supportsImageEditing {
-                Text("\(activeProvider.displayName) 暂不支持直接修图，请点击下方按钮切换至「豆包（火山引擎）」或「ChatGPT」。")
+                Text("\(activeProvider.displayName) 暂不支持直接修图，请切换至「豆包（火山引擎）」或「ChatGPT」。")
                     .font(.caption)
                     .foregroundStyle(Color.orange)
             } else if !hasActiveAPIKey {
@@ -270,19 +383,30 @@ struct TextEditSheet: View {
                     .font(.caption)
                     .foregroundStyle(Color.orange)
             } else {
-                Text("已就绪，点击右上角「应用保存」将调用 \(activeProvider.displayName) 进行云端局部重绘。")
+                Text("已就绪，点击右上角「应用保存」将调用 \(activeProvider.displayName) 进行云端无痕局部重绘。")
                     .font(.caption)
                     .foregroundStyle(Color.secondary)
             }
 
-            Button {
-                showAISettings = true
-            } label: {
-                Label("配置 / 切换 AI 服务商", systemImage: "sparkles")
-                    .frame(maxWidth: .infinity)
+            HStack(spacing: 8) {
+                Button {
+                    showAISettings = true
+                } label: {
+                    Label("配置 / 切换 AI", systemImage: "sparkles")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                Button {
+                    showAPIKeyGuide = true
+                } label: {
+                    Label("获取教程", systemImage: "play.rectangle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
             .padding(.top, 2)
         }
         .padding(.vertical, 4)
@@ -323,8 +447,7 @@ struct TextEditSheet: View {
         let targetBlock = block
 
         previewTask = Task {
-            // 100ms debounce so slider drags stay silky smooth
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            try? await Task.sleep(nanoseconds: 90_000_000)
             guard !Task.isCancelled else { return }
 
             await MainActor.run {

@@ -44,13 +44,24 @@ struct TextRecognizer {
                     return
                 }
 
+                let imgWidth = CGFloat(cgImage.width)
+                let imgHeight = CGFloat(cgImage.height)
+
                 let blocks: [RecognizedTextBlock] = observations.compactMap { observation in
                     guard let candidate = observation.topCandidates(1).first else { return nil }
                     let trimmed = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return nil }
+
+                    // Estimate tilt angle from Vision quadrilateral corners in pixel space
+                    let dx = (observation.topRight.x - observation.topLeft.x) * imgWidth
+                    let dy = -(observation.topRight.y - observation.topLeft.y) * imgHeight
+                    var angle = atan2(dy, dx)
+                    if abs(angle) < 0.02 { angle = 0 } // snap nearly-horizontal text to 0
+
                     return RecognizedTextBlock(
                         originalText: trimmed,
-                        boundingBox: observation.boundingBox
+                        boundingBox: observation.boundingBox,
+                        rotationAngle: angle
                     )
                 }
 

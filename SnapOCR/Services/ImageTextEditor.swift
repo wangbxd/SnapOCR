@@ -199,62 +199,101 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
         }
         let healedBase = UIImage(cgImage: healedCGImage, scale: 1.0, orientation: .up)
 
-        // 4. Render replacement text onto an offscreen transparent layer, then apply optical softness
+        // 4. Render replacement text onto an offscreen transparent layer (with font, stroke, shadow, rotation & blur)
         let trimmedNewText = newText.trimmingCharacters(in: .newlines)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
         format.opaque = false
 
-        let finalImage = UIGraphicsImageRenderer(size: pixelSize, format: format).image { _ in
+        let finalImage = UIGraphicsImageRenderer(size: pixelSize, format: format).image { ctx in
             healedBase.draw(in: CGRect(origin: .zero, size: pixelSize))
 
             guard !trimmedNewText.isEmpty else { return }
 
-            let baseFontSize = max(10.0, rawRect.height * 0.85)
+            let baseFontSize = max(10.0, rawRect.height * 0.84)
             var fontSize = baseFontSize * style.fontSizeScale
-            var font = UIFont.systemFont(ofSize: fontSize, weight: style.fontWeight.uiFontWeight)
+            var font = style.fontFamily.uiFont(ofSize: fontSize, weight: style.fontWeight.uiFontWeight)
+
+            let scaledKern = style.letterSpacing * (fontSize / 24.0)
+            let measureAttrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .kern: scaledKern
+            ]
 
             // Fit width smoothly if replacement text is longer than original box
-            let maxAllowedWidth = max(rawRect.width * 1.12, eraseRect.width)
-            let measuredSize = (trimmedNewText as NSString).size(withAttributes: [.font: font])
+            let maxAllowedWidth = max(rawRect.width * 1.18, eraseRect.width)
+            let measuredSize = (trimmedNewText as NSString).size(withAttributes: measureAttrs)
             if measuredSize.width > maxAllowedWidth, measuredSize.width > 0 {
                 let shrinkRatio = maxAllowedWidth / measuredSize.width
                 fontSize = max(8.0, fontSize * shrinkRatio)
-                font = UIFont.systemFont(ofSize: fontSize, weight: style.fontWeight.uiFontWeight)
+                font = style.fontFamily.uiFont(ofSize: fontSize, weight: style.fontWeight.uiFontWeight)
             }
 
-            let finalSize = (trimmedNewText as NSString).size(withAttributes: [.font: font])
-            let drawX: CGFloat
-            switch style.alignment {
-            case .left:
-                drawX = rawRect.minX + style.offsetX * rawRect.width
-            case .center:
-                drawX = rawRect.midX - finalSize.width * 0.5 + style.offsetX * rawRect.width
-            case .right:
-                drawX = rawRect.maxX - finalSize.width + style.offsetX * rawRect.width
-            }
-            let drawY = rawRect.midY - finalSize.height * 0.5 + style.offsetY * rawRect.height
-
+            let finalKern = style.letterSpacing * (fontSize / 24.0)
             let paragraphStyle = NSMutableParagraphStyle()
             paragraphStyle.alignment = style.alignment.nsTextAlignment
 
-            let attributes: [NSAttributedString.Key: Any] = [
+            var fillAttributes: [NSAttributedString.Key: Any] = [
                 .font: font,
                 .foregroundColor: finalTextColor,
-                .paragraphStyle: paragraphStyle
+                .paragraphStyle: paragraphStyle,
+                .kern: finalKern
             ]
 
-            // Draw text into a small local transparent patch for optional subtle optical blur
-            let blurMargin: CGFloat = 12.0
+            if style.shadowEnabled {
+                let shadow = NSShadow()
+                shadow.shadowColor = UIColor.black.withAlphaComponent(0.45)
+                shadow.shadowOffset = CGSize(width: max(1, fontSize * 0.03), height: max(1, fontSize * 0.04))
+                shadow.shadowBlurRadius = max(2, fontSize * 0.08)
+                fillAttributes[.shadow] = shadow
+            }
+
+            let finalSize = (trimmedNewText as NSString).size(withAttributes: [
+                .font: font,
+                .kern: finalKern
+            ])
+
+            let anchorX: CGFloat
+            switch style.alignment {
+            case .left:
+                anchorX = rawRect.minX + finalSize.width * 0.5 + style.offsetX * rawRect.width
+            case .center:
+                anchorX = rawRect.midX + style.offsetX * rawRect.width
+            case .right:
+                anchorX = rawRect.maxX - finalSize.width * 0.5 + style.offsetX * rawRect.width
+            }
+            let anchorY = rawRect.midY + style.offsetY * rawRect.height
+
+            // Draw text into a local transparent patch for clean stroke, shadow & subtle optical blur
+            let blurMargin: CGFloat = max(16.0, fontSize * 0.35)
             let patchSize = CGSize(
                 width: ceil(finalSize.width + blurMargin * 2),
                 height: ceil(finalSize.height + blurMargin * 2)
             )
+            let textDrawRect = CGRect(
+                x: blurMargin,
+                y: blurMargin,
+                width: finalSize.width + 4,
+                height: finalSize.height + 4
+            )
+
             let textPatch = UIGraphicsImageRenderer(size: patchSize, format: format).image { _ in
-                (trimmedNewText as NSString).draw(
-                    in: CGRect(x: blurMargin, y: blurMargin, width: finalSize.width + 2, height: finalSize.height + 2),
-                    withAttributes: attributes
-                )
+                // Optional outer stroke pass drawn cleanly behind the fill
+                if style.strokeEnabled {
+                    let strokePercent = max(2.0, style.strokeWidth * 3.5)
+                    let strokeAttributes: [NSAttributedString.Key: Any] = [
+                        .font: font,
+                        .foregroundColor: style.strokeColor,
+                        .strokeColor: style.strokeColor,
+                        .strokeWidth: strokePercent,
+                        .paragraphStyle: paragraphStyle,
+                        .kern: finalKern
+                    ]
+                    (trimmedNewText as NSString).draw(in: textDrawRect, withAttributes: strokeAttributes)
+                }
+
+                // Crisp foreground fill pass on top
+                (trimmedNewText as NSString).draw(in: textDrawRect, withAttributes: fillAttributes)
             }
 
             let blendedPatch: UIImage
@@ -265,11 +304,20 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
                 blendedPatch = textPatch
             }
 
+            // Apply auto-detected tilt + manual rotation around text center
+            let totalAngle = target.rotationAngle + (style.rotationDegrees * .pi / 180.0)
+            let cgCtx = ctx.cgContext
+            cgCtx.saveGState()
+            cgCtx.translateBy(x: anchorX, y: anchorY)
+            if abs(totalAngle) > 0.002 {
+                cgCtx.rotate(by: totalAngle)
+            }
             blendedPatch.draw(
-                at: CGPoint(x: drawX - blurMargin, y: drawY - blurMargin),
+                at: CGPoint(x: -patchSize.width * 0.5, y: -patchSize.height * 0.5),
                 blendMode: .normal,
                 alpha: style.textOpacity
             )
+            cgCtx.restoreGState()
         }
 
         if let outputCG = finalImage.cgImage {

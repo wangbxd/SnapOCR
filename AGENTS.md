@@ -103,10 +103,14 @@ d:\app\
   1. 本地原位改字自然度升级（逐列像素双线性背景插值 + 噪点匹配 + 余弦柔边羽化 + 景深柔焦文字融合）。
   2. 集成 `1024×1024` 定制 AppIcon。
   3. 主页显式「AI 配置」按钮与改字弹窗直达入口。
-- **进行中 `v0.1.2`（详见 `docs/V0.1.2-plan.md`）**：
-  1. **AI 设置页清晰化**：内置服务商字段带中文标签自动反显（默认只读 + 折叠高级自定义），补充 ChatGPT Plus/Pro 与 API Key 独立计费说明。
-  2. **原位改字实时预览**：`TextEditSheet` 改为上下分屏，上半屏实时渲染图片修改效果（支持按住对比原图），下半屏调节参数即改即看。
-  3. **3 秒品牌开屏页**：新增 `Views/SplashScreenView.swift` 与 `Assets.xcassets/SplashHero.imageset`，全屏高端视觉 + 底部纯白品牌栏 + 右上角 3 秒倒计时跳过。
+- **已发布 `v0.1.2`（详见 `docs/V0.1.2-plan.md`）**：
+  1. AI 设置页清晰化（内置服务商中文标签只读反显 + ChatGPT Plus/Pro 说明）。
+  2. 原位改字上下分屏实时预览（支持一键对比原图）。
+  3. 3 秒品牌开屏页（`SplashScreenView.swift` + `SplashHero`）。
+- **进行中 `v0.1.3`（详见 `docs/V0.1.3-plan.md`）**：
+  1. **实时拉取模型列表**：`AIServiceClient.fetchAvailableModels` 实时请求 `/models` 并在 `AISettingsView` 下拉选择。
+  2. **专业修图能力细化**：Vision 四角自动检测文字倾角 + 旋转微调、字体风格、字间距、文字描边（颜色/粗细）、立体投影、透明度、以及顶部画布默认「局部放大 / 全图」切换预览。
+  3. **内置 API Key 图文+视频教程**：新增 `Views/APIKeyGuideView.swift`，涵盖 DeepSeek / 豆包 / ChatGPT 分步图文、官网直达与视频教程入口。
 - **后续可迭代方向（V0.2+）**：
   - 识别与修图历史记录本地持久化（查看/重新编辑/删除）
   - 拍照/选图前的图片裁剪与旋转预处理
