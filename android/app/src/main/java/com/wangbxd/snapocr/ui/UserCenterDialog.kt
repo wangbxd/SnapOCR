@@ -62,7 +62,6 @@ fun UserCenterDialog(
 ) {
     val scope = rememberCoroutineScope()
     var method by remember { mutableStateOf(AuthLoginMethod.EMAIL) }
-    var backendMode by remember { mutableStateOf(authManager.backendMode) }
     var identifier by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var nickname by remember { mutableStateOf("") }
@@ -102,7 +101,7 @@ fun UserCenterDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (currentUser == null) {
-                    Text("欢迎使用拍照识字 · SnapOCR", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Text("欢迎使用 SnapOCR", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                     Text("支持邮箱与手机号 6 位验证码登录/注册，与 iOS 端共用同一云端账号。", fontSize = 12.sp, color = Color.Gray)
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -110,9 +109,17 @@ fun UserCenterDialog(
                             FilterChip(
                                 selected = method == m,
                                 onClick = { method = m; identifier = ""; code = ""; errorMsg = null },
-                                label = { Text("${m.label}验证码") }
+                                label = { Text(if (m == AuthLoginMethod.EMAIL) "邮箱（推荐）" else "手机号") }
                             )
                         }
+                    }
+
+                    if (method == AuthLoginMethod.PHONE) {
+                        Text(
+                            text = "注：国内手机短信通道正在企业资质审核中，推荐优先使用「邮箱」获取 6 位验证码。",
+                            fontSize = 11.sp,
+                            color = Color(0xFFD97706)
+                        )
                     }
 
                     OutlinedTextField(
@@ -236,18 +243,6 @@ fun UserCenterDialog(
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("注销账号（永久删除本地凭证）") }
-                }
-
-                Spacer(Modifier.height(6.dp))
-                Text("认证后端模式", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AuthBackendMode.entries.forEach { m ->
-                        FilterChip(
-                            selected = backendMode == m,
-                            onClick = { backendMode = m; authManager.backendMode = m },
-                            label = { Text(m.label, fontSize = 12.sp) }
-                        )
-                    }
                 }
             }
         }

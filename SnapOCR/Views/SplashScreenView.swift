@@ -8,95 +8,100 @@ struct SplashScreenView: View {
     @State private var countdownTask: Task<Void, Never>?
 
     var body: some View {
-        GeometryReader { geometry in
-            let heroHeight = geometry.size.height * 0.82
-            let footerHeight = geometry.size.height * 0.18
+        ZStack {
+            // Full-bleed solid white base prevents any underlying view from peeking at the bottom safe area
+            Color.white.ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                // Upper 82%: Full-bleed luxury visual artwork + poetic headline + Skip countdown
-                ZStack(alignment: .top) {
-                    Image("SplashHero")
-                        .resizable()
-                        .scaledToFill()
+            GeometryReader { geometry in
+                let totalHeight = geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
+                let heroHeight = totalHeight * 0.80
+                let footerHeight = totalHeight * 0.20
+
+                VStack(spacing: 0) {
+                    // Upper 80%: Full-bleed luxury visual artwork + poetic headline + Skip countdown
+                    ZStack(alignment: .top) {
+                        Image("SplashHero")
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geometry.size.width, height: heroHeight)
+                            .clipped()
+
+                        LinearGradient(
+                            colors: [Color.black.opacity(0.45), Color.black.opacity(0.05), Color.clear],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
                         .frame(width: geometry.size.width, height: heroHeight)
-                        .clipped()
-
-                    // Subtle dark scrim at top for crisp white typography readability
-                    LinearGradient(
-                        colors: [Color.black.opacity(0.45), Color.black.opacity(0.05), Color.clear],
-                        startPoint: .top,
-                        endPoint: .center
-                    )
-                    .frame(width: geometry.size.width, height: heroHeight)
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Spacer()
-                            Button {
-                                finishNow()
-                            } label: {
-                                Text("跳过 \(remainingSeconds)s")
-                                    .font(.caption)
-                                    .fontWeight(.medium)
-                                    .foregroundStyle(Color.white)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 6)
-                                    .background(Color.black.opacity(0.38), in: Capsule())
-                                    .overlay(
-                                        Capsule()
-                                            .stroke(Color.white.opacity(0.25), lineWidth: 0.8)
-                                    )
-                            }
-                        }
-                        .padding(.top, geometry.safeAreaInsets.top + 12)
-                        .padding(.horizontal, 20)
-
-                        Spacer()
-                            .frame(height: 32)
 
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("定格光影，文字随心而变")
-                                .font(.system(size: 26, weight: .light, design: .serif))
-                                .tracking(2)
-                                .foregroundStyle(Color.white)
-                                .shadow(color: Color.black.opacity(0.35), radius: 8, x: 0, y: 2)
+                            HStack {
+                                Spacer()
+                                Button {
+                                    finishNow()
+                                } label: {
+                                    Text("跳过 \(remainingSeconds)s")
+                                        .font(.caption)
+                                        .fontWeight(.medium)
+                                        .foregroundStyle(Color.white)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 6)
+                                        .background(Color.black.opacity(0.38), in: Capsule())
+                                        .overlay(
+                                            Capsule()
+                                                .stroke(Color.white.opacity(0.25), lineWidth: 0.8)
+                                        )
+                                }
+                            }
+                            .padding(.top, geometry.safeAreaInsets.top + 12)
+                            .padding(.horizontal, 20)
 
-                            Text("CAPTURE · RECOGNIZE · REIMAGINE")
-                                .font(.system(size: 11, weight: .medium, design: .rounded))
-                                .tracking(3)
-                                .foregroundStyle(Color.white.opacity(0.78))
+                            Spacer()
+                                .frame(height: 36)
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("定格灵感，探索智能视界")
+                                    .font(.system(size: 26, weight: .light, design: .serif))
+                                    .tracking(2)
+                                    .foregroundStyle(Color.white)
+                                    .shadow(color: Color.black.opacity(0.35), radius: 8, x: 0, y: 2)
+
+                                Text("CAPTURE · CREATE · IMAGINE")
+                                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                                    .tracking(3)
+                                    .foregroundStyle(Color.white.opacity(0.78))
+                            }
+                            .padding(.horizontal, 28)
+                            .opacity(textOpacity)
+
+                            Spacer()
                         }
-                        .padding(.horizontal, 28)
-                        .opacity(textOpacity)
-
-                        Spacer()
+                        .frame(width: geometry.size.width, height: heroHeight)
                     }
-                    .frame(width: geometry.size.width, height: heroHeight)
-                }
 
-                // Bottom 18%: Pure white brand footer (AppIcon + App Name)
-                ZStack {
-                    Color.white
-                    HStack(spacing: 14) {
-                        Image("BrandLogo")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 44, height: 44)
-                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            .shadow(color: Color.black.opacity(0.12), radius: 6, x: 0, y: 2)
+                    // Bottom 20%: Clean edge-to-edge white brand footer
+                    ZStack {
+                        Color.white
+                        HStack(spacing: 14) {
+                            Image("BrandLogo")
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 46, height: 46)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .shadow(color: Color.black.opacity(0.12), radius: 6, x: 0, y: 2)
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("拍照识字")
-                                .font(.system(size: 21, weight: .bold))
-                                .foregroundStyle(Color(red: 0.12, green: 0.14, blue: 0.18))
-                            Text("SnapOCR · AI 识图修字")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(Color.gray)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("SnapOCR")
+                                    .font(.system(size: 21, weight: .bold))
+                                    .foregroundStyle(Color(red: 0.12, green: 0.14, blue: 0.18))
+                                Text("AI 视觉与智能工具箱")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Color.gray)
+                            }
                         }
+                        .padding(.bottom, geometry.safeAreaInsets.bottom * 0.45)
                     }
-                    .padding(.bottom, max(8, geometry.safeAreaInsets.bottom * 0.4))
+                    .frame(width: geometry.size.width, height: footerHeight)
                 }
-                .frame(width: geometry.size.width, height: footerHeight)
             }
             .ignoresSafeArea()
         }

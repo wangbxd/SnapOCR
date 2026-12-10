@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AISettingsView: View {
     @ObservedObject var store: AIProviderStore
+    var embeddedInTab: Bool = false
     @Environment(\.dismiss) private var dismiss
 
     @State private var baseURL: String = ""
@@ -201,7 +202,9 @@ struct AISettingsView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
                         saveCurrentFields()
-                        dismiss()
+                        if !embeddedInTab {
+                            dismiss()
+                        }
                     }
                 }
             }

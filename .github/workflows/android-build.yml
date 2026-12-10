@@ -54,11 +54,14 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" SnapOCR-Android.apk --clobber
           else
-            gh release create "$TAG" SnapOCR-Android.apk \
-              --title "SnapOCR $TAG" \
-              --notes "## SnapOCR ${TAG} (iOS + Android 双端同步发布)
+            cat <<'EOF' > android-release-notes.md
+          ## SnapOCR Release (iOS + Android 双端同步发布)
 
           ### 下载说明
-          - **Android 用户**：直接点击下方 Assets 中的 \`SnapOCR-Android.apk\` 下载安装（无需签名工具）
-          - **iOS 用户**：点击 \`SnapOCR.ipa\` 下载后通过 Sideloadly 安装到 iPhone"
+          - **Android 手机**：直接点击下方 **Assets** 中的 SnapOCR-Android.apk 下载安装（无需签名工具）
+          - **iPhone 手机**：下载 SnapOCR.ipa 后通过 Sideloadly 覆盖安装到 iPhone
+          EOF
+            gh release create "$TAG" SnapOCR-Android.apk \
+              --title "SnapOCR $TAG" \
+              --notes-file android-release-notes.md
           fi

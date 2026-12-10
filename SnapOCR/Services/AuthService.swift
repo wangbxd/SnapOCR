@@ -153,8 +153,8 @@ final class AuthManager: ObservableObject {
 
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                let msg = String(data: data, encoding: .utf8) ?? "请求失败"
-                throw AuthError.serverError(String(msg.prefix(160)))
+                let rawMsg = String(data: data, encoding: .utf8) ?? ""
+                throw AuthError.serverError(friendlyAuthErrorMessage(raw: rawMsg, method: method))
             }
             await MainActor.run {
                 lastDemoCodeHint = "验证码已发送至 \(identifier)，请查收\(method == .phone ? "短信" : "邮件")。"
@@ -228,8 +228,8 @@ final class AuthManager: ObservableObject {
 
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                let msg = String(data: data, encoding: .utf8) ?? "验证失败"
-                throw AuthError.serverError(String(msg.prefix(160)))
+                let rawMsg = String(data: data, encoding: .utf8) ?? ""
+                throw AuthError.serverError(friendlyAuthErrorMessage(raw: rawMsg, method: method))
             }
 
             struct SupabaseVerifyResponse: Decodable {
@@ -291,6 +291,20 @@ final class AuthManager: ObservableObject {
             self.currentUser = nil
             self.lastDemoCodeHint = nil
         }
+    }
+
+    private func friendlyAuthErrorMessage(raw: String, method: AuthLoginMethod) -> String {
+        let lower = raw.lowercased()
+        if method == .phone && (lower.contains("hook") || lower.contains("unexpected_failure") || lower.contains("sms")) {
+            return "短信通道正在运营商企业资质审核中，请先切换上方「邮箱」使用 6 位邮箱验证码登录。"
+        }
+        if lower.contains("rate_limit") || lower.contains("over_email_send_rate_limit") || lower.contains("429") {
+            return "发送过于频繁，请 60 秒后再试。"
+        }
+        if lower.contains("expired") || lower.contains("invalid") || lower.contains("token") {
+            return "验证码错误或已过期，请重新获取。"
+        }
+        return "服务暂时不可用，请检查网络或稍后重试。"
     }
 
     private func saveProfile(_ profile: UserProfile, token: String?) {

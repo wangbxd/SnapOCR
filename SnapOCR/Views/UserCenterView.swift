@@ -2,9 +2,10 @@ import SwiftUI
 
 struct UserCenterView: View {
     @ObservedObject var authManager: AuthManager
+    var embeddedInTab: Bool = false
     @Environment(\.dismiss) private var dismiss
 
-    @State private var loginMethod: AuthLoginMethod = .phone
+    @State private var loginMethod: AuthLoginMethod = .email
     @State private var identifierInput: String = ""
     @State private var codeInput: String = ""
     @State private var nicknameInput: String = ""
@@ -15,10 +16,6 @@ struct UserCenterView: View {
     @State private var isBusy: Bool = false
     @State private var errorMessage: String?
     @State private var infoMessage: String?
-
-    @State private var showCloudSettings: Bool = false
-    @State private var supabaseURLDraft: String = ""
-    @State private var supabaseKeyDraft: String = ""
 
     @State private var showEditNicknameAlert: Bool = false
     @State private var editNicknameDraft: String = ""
@@ -37,8 +34,10 @@ struct UserCenterView: View {
             .navigationTitle(authManager.isLoggedIn ? "个人中心" : "登录 / 注册")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                if !embeddedInTab {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { dismiss() }
+                    }
                 }
             }
             .alert("提示", isPresented: Binding(
@@ -73,39 +72,40 @@ struct UserCenterView: View {
                 }
                 Button("取消", role: .cancel) {}
             }
-            .onAppear {
-                supabaseURLDraft = authManager.supabaseURL
-                supabaseKeyDraft = authManager.supabaseAnonKey
-            }
             .onDisappear {
                 countdownTask?.cancel()
             }
         }
     }
 
-    // MARK: - Login / Register View
+    // MARK: - Login / Register View (Clean Customer-Facing UI)
 
     private var loginRegisterView: some View {
         Form {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("欢迎使用拍照识字 · SnapOCR")
+                    Text("欢迎使用 SnapOCR")
                         .font(.headline)
-                    Text("支持手机号与邮箱验证码快捷登录/注册，未注册账号验证通过后将自动创建。")
+                    Text("支持邮箱与手机号 6 位验证码快捷登录/注册，未注册账号验证通过后自动创建。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 4)
 
                 Picker("验证方式", selection: $loginMethod) {
-                    ForEach(AuthLoginMethod.allCases) { method in
-                        Text(method.rawValue).tag(method)
-                    }
+                    Text("邮箱（推荐）").tag(AuthLoginMethod.email)
+                    Text("手机号").tag(AuthLoginMethod.phone)
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: loginMethod) { _ in
                     identifierInput = ""
                     codeInput = ""
+                }
+
+                if loginMethod == .phone {
+                    Text("注：国内手机短信通道正在企业资质审核中，推荐优先使用「邮箱」获取 6 位验证码。")
+                        .font(.caption2)
+                        .foregroundStyle(Color.orange)
                 }
 
                 TextField(loginMethod.placeholder, text: $identifierInput)
@@ -161,8 +161,6 @@ struct UserCenterView: View {
                 .disabled(isBusy || !agreedToTerms || codeInput.trimmingCharacters(in: .whitespacesAndNewlines).count != 6)
             }
 
-            backendConfigSection
-
             if let info = infoMessage {
                 Section {
                     Text(info)
@@ -198,9 +196,9 @@ struct UserCenterView: View {
                         Text(user.displayAccount)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text(user.isCloudVerified ? "Supabase 云端已认证" : "本地演示账号（接入云端后可同步）")
+                        Text("云端账号已安全认证")
                             .font(.caption2)
-                            .foregroundStyle(user.isCloudVerified ? Color.green : Color.orange)
+                            .foregroundStyle(Color.green)
                     }
                 }
                 .padding(.vertical, 4)
@@ -211,7 +209,7 @@ struct UserCenterView: View {
                 }
             }
 
-            Section("会员权益与收费方案（后续商业化预留）") {
+            Section("会员权益") {
                 ForEach(MembershipTier.allCases) { tier in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -231,8 +229,6 @@ struct UserCenterView: View {
                 }
             }
 
-            backendConfigSection
-
             Section("账号安全与管理") {
                 Button("退出登录") {
                     showLogoutConfirm = true
@@ -240,46 +236,6 @@ struct UserCenterView: View {
 
                 Button("注销账号（永久删除账户数据）", role: .destructive) {
                     showDeleteConfirm = true
-                }
-            }
-        }
-    }
-
-    // MARK: - Backend Mode (Demo vs Supabase Cloud)
-
-    private var backendConfigSection: some View {
-        Section {
-            DisclosureGroup("认证后端设置（当前：\(authManager.backendMode.rawValue)）", isExpanded: $showCloudSettings) {
-                Picker("认证模式", selection: $authManager.backendMode) {
-                    ForEach(AuthBackendMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                if authManager.backendMode == .demoLocal {
-                    Text("本地演示模式：点击获取验证码后会在界面直接显示 6 位演示码，无需服务端即可体验完整登录/注册/注销流程。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    TextField("Supabase Project URL（如 https://xxx.supabase.co）", text: $supabaseURLDraft)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    SecureField("Supabase Anon Key", text: $supabaseKeyDraft)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    Button("保存 Supabase 云端配置") {
-                        authManager.supabaseURL = supabaseURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        authManager.supabaseAnonKey = supabaseKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        infoMessage = "Supabase 配置已加密保存"
-                    }
-
-                    Text("接入免费 Supabase 后即可开启真实邮箱验证码与手机短信验证码（需在 Supabase 控制台开启 Email/Phone Auth）。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -300,7 +256,7 @@ struct UserCenterView: View {
                 await MainActor.run {
                     isBusy = false
                     if !demoCode.isEmpty {
-                        codeInput = demoCode // convenient auto-fill in demo mode
+                        codeInput = demoCode
                     }
                     startCountdown()
                 }

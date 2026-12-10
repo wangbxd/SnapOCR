@@ -206,7 +206,19 @@ class AuthManager(context: Context) {
         val code = conn.responseCode
         val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
             ?.bufferedReader()?.readText().orEmpty()
-        if (code !in 200..299) error("云端认证失败（HTTP $code）：${body.take(160)}")
+        if (code !in 200..299) {
+            val lower = body.lowercase()
+            val friendly = when {
+                lower.contains("hook") || lower.contains("unexpected_failure") || lower.contains("sms") ->
+                    "短信通道正在运营商企业资质审核中，请先切换上方「邮箱」使用 6 位邮箱验证码登录。"
+                lower.contains("rate_limit") || code == 429 ->
+                    "发送过于频繁，请 60 秒后再试。"
+                lower.contains("expired") || lower.contains("invalid") || lower.contains("token") ->
+                    "验证码错误或已过期，请重新获取。"
+                else -> "服务暂时不可用，请检查网络或稍后重试。"
+            }
+            error(friendly)
+        }
         return body
     }
 }

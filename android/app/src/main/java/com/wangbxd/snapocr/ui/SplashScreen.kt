@@ -107,7 +107,7 @@ fun SplashScreen(onFinish: () -> Unit) {
                 Spacer(modifier = Modifier.height(36.dp))
 
                 Text(
-                    text = "定格光影，文字随心而变",
+                    text = "定格灵感，探索智能视界",
                     color = Color.White,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Light,
@@ -116,7 +116,7 @@ fun SplashScreen(onFinish: () -> Unit) {
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "CAPTURE · RECOGNIZE · REIMAGINE",
+                    text = "CAPTURE · CREATE · IMAGINE",
                     color = Color.White.copy(alpha = 0.78f),
                     fontSize = 11.sp,
                     letterSpacing = 2.5.sp
@@ -143,14 +143,14 @@ fun SplashScreen(onFinish: () -> Unit) {
                 Spacer(modifier = Modifier.width(14.dp))
                 Column {
                     Text(
-                        text = "拍照识字",
+                        text = "SnapOCR",
                         fontSize = 21.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF1F242E)
                     )
                     Text(
-                        text = "SnapOCR · AI 识图修字",
-                        fontSize = 11.sp,
+                        text = "AI 视觉与智能工具箱",
+                        fontSize = 12.sp,
                         color = Color.Gray
                     )
                 }
