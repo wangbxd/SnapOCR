@@ -1,0 +1,31 @@
+name: Sync GitHub Release Notes
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/releases/v*.md']
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Update published releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          changed=$(git diff --name-only --diff-filter=AM "$BEFORE" "$GITHUB_SHA" -- 'docs/releases/v*.md')
+          while IFS= read -r notes; do
+            [[ -n "$notes" && -f "$notes" ]] || continue
+            tag=${notes##*/}
+            tag=${tag%.md}
+            if git show-ref --verify --quiet "refs/tags/$tag"; then
+              gh release edit "$tag" --notes-file "$notes"
+            fi
+          done <<< "$changed"
