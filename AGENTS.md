@@ -111,20 +111,27 @@ d:\app\
 
 ---
 
-## 5. 分支管理、发版与装机流程
+## 5. 分支管理、升版本、发版与装机流程
 
 1. **开发分支规范（强制）**：
-   - **必须先从 `main` 切出独立版本分支**（如 `git checkout -b V0.4.0`）进行开发、推送与 CI 验证；
-   - 验证通过后再切回 `main` 合并（`git checkout main && git merge V0.4.0`），推送 `main` 与独立分支，最后打 `v*` 标签发版。
-2. **自动打包与发布 Release**：
-   - 推送任意分支（`main` / `V0.1`）会触发编译并上传 `SnapOCR-iOS-IPA` Artifact。
-   - **正式发版**：在目标提交打上 `v*` 标签并推送，GitHub Actions 会自动编译 `SnapOCR.ipa` 并发布到 **GitHub Releases**（`Assets` 中可直接下载 `SnapOCR.ipa`）：
+   - **禁止直接在 `main` 开发功能代码**；必须先从 `main` 切出独立版本分支（如 `git checkout -b V0.5.0`）进行需求文档更新、编码、提交推送与双端 CI 验证。
+2. **发版前必做：同步升级双端版本号与 Release 更新日志**：
+   - **iOS**：更新 `SnapOCR.xcodeproj/project.pbxproj` 中全部 `MARKETING_VERSION` 与 `CURRENT_PROJECT_VERSION`（当前 `v0.4.1` 为 `1.3.1` / `10`，下一版 `V0.5.0` 升至 `1.4.0` / `11`）。
+   - **Android**：更新 `android/app/build.gradle.kts` 中的 `versionName` 与 `versionCode`（与 iOS 保持一致）。
+   - **Release 说明**：更新 `.github/workflows/ios-build.yml` 中的 `release-notes.md` 更新日志，并在 `AGENTS.md` 与 `README.md` 同步记录。
+3. **CI 校验 → 合并 `main` → 打 Tag 自动发布 GitHub Releases**：
+   - 推送独立分支（`git push -u origin V0.5.0`）后，等待 GitHub Actions 中 **iOS Build & Release IPA** 与 **Android Build & Release APK** 两个工作流全部绿勾通过。
+   - 确认全绿后合并回 `main`、打 `v*` 标签并推送，GitHub Actions 会自动编译并将 **`SnapOCR.ipa`** 与 **`SnapOCR-Android.apk`** 双端安装包同时挂载到 **GitHub Releases**：
      ```powershell
-     git tag -a v0.2.0 -m "SnapOCR v0.2.0"
-     git push origin main v0.2.0
+     git checkout main
+     git merge V0.5.0 --no-edit
+     git tag -a v0.5.0 -m "SnapOCR v0.5.0 (iOS + Android)"
+     git push origin main V0.5.0 v0.5.0
      ```
-3. **用户真机安装方式（Windows 免费方案）**：
-   - 从 `https://github.com/wangbxd/SnapOCR/releases` 直接下载 `SnapOCR.ipa` → 用 Windows 工具 **Sideloadly**（配合网页版 iTunes + iCloud）签入 iPhone → 手机信任开发者证书并开启开发者模式即可使用。
+4. **用户真机安装方式**：
+   - 前往 `https://github.com/wangbxd/SnapOCR/releases` 下载对应版本 `Assets`：
+     - **iPhone（Windows 免费装机）**：下载 `SnapOCR.ipa` → 用 **Sideloadly**（配合网页版 iTunes + iCloud）签入 iPhone → 手机信任开发者证书即可使用。
+     - **Android**：直接下载 `SnapOCR-Android.apk` 安装即可。
 
 ---
 
