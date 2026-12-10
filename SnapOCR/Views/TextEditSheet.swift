@@ -56,7 +56,7 @@ struct TextEditSheet: View {
                     } else {
                         Text("使用当前 AI 服务商（\(activeProvider.displayName)）进行云端局部重绘，适合复杂背景与真实光影。")
                             .font(.caption)
-                            .foregroundStyle(activeProvider.supportsImageEditing ? .secondary : .orange)
+                            .foregroundStyle(activeProvider.supportsImageEditing ? Color.secondary : Color.orange)
                     }
                 } header: {
                     Text("修图方式")
