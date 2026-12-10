@@ -11,27 +11,34 @@ struct TextEditSheet: View {
 
     @State private var newText: String
     @State private var engineMode: ImageEditEngineMode = .local
+    @State private var onlyReplaceChangedPart: Bool = true
     @State private var fontSizeScale: Double = 1.0
     @State private var fontWeight: ReplacementFontWeight = .semibold
     @State private var fontFamily: ReplacementFontFamily = .system
     @State private var alignment: ReplacementTextAlignment = .center
     @State private var letterSpacing: Double = 0.0
     @State private var rotationDegrees: Double = 0.0
+    @State private var italicSkew: Double = 0.0
     @State private var blendSoftness: Double = 0.35
     @State private var textOpacity: Double = 0.94
     @State private var useCustomColor: Bool = false
     @State private var pickedColor: Color = .white
+    @State private var gradientEnabled: Bool = false
+    @State private var gradientEndColor: Color = .orange
     @State private var strokeEnabled: Bool = false
     @State private var strokeColor: Color = .black
     @State private var strokeWidth: Double = 2.0
     @State private var shadowEnabled: Bool = false
+    @State private var neonGlowEnabled: Bool = false
     @State private var offsetX: Double = 0.0
     @State private var offsetY: Double = 0.0
 
+    @State private var hasUserEdited: Bool = false
     @State private var previewImage: UIImage?
     @State private var isRenderingPreview: Bool = false
     @State private var showOriginalCompare: Bool = false
     @State private var zoomToTarget: Bool = true
+    @State private var showFullScreenPreview: Bool = false
     @State private var previewTask: Task<Void, Never>?
     @State private var showAISettings: Bool = false
     @State private var showAPIKeyGuide: Bool = false
@@ -59,17 +66,22 @@ struct TextEditSheet: View {
 
     private var currentStyle: TextReplacementStyle {
         TextReplacementStyle(
+            onlyReplaceChangedPart: onlyReplaceChangedPart,
             fontSizeScale: CGFloat(fontSizeScale),
             fontWeight: fontWeight,
             fontFamily: fontFamily,
             alignment: alignment,
             letterSpacing: CGFloat(letterSpacing),
             rotationDegrees: CGFloat(rotationDegrees),
+            italicSkew: CGFloat(italicSkew),
             customColor: useCustomColor ? UIColor(pickedColor) : nil,
+            gradientEnabled: gradientEnabled,
+            gradientEndColor: UIColor(gradientEndColor),
             strokeEnabled: strokeEnabled,
             strokeColor: UIColor(strokeColor),
             strokeWidth: CGFloat(strokeWidth),
             shadowEnabled: shadowEnabled,
+            neonGlowEnabled: neonGlowEnabled,
             offsetX: CGFloat(offsetX),
             offsetY: CGFloat(offsetY),
             blendSoftness: CGFloat(blendSoftness),
@@ -80,9 +92,9 @@ struct TextEditSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Top Live Real-Time Preview Canvas (supports Zoomed Close-Up vs Full View)
+                // Top Live Real-Time Preview Canvas (Tap to Full-Screen Pinch Zoom!)
                 livePreviewCanvas
-                    .frame(height: 250)
+                    .frame(height: 245)
                     .background(Color(.systemGroupedBackground))
 
                 Divider()
@@ -98,6 +110,11 @@ struct TextEditSheet: View {
                         TextField("输入要替换的新文字", text: $newText)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+
+                        if engineMode == .local && !block.charBoxes.isEmpty {
+                            Toggle("仅替换改动的字（保留未改动原图字体）", isOn: $onlyReplaceChangedPart)
+                                .font(.subheadline)
+                        }
                     }
 
                     Section("修图方式") {
@@ -109,7 +126,7 @@ struct TextEditSheet: View {
                         .pickerStyle(.segmented)
 
                         if engineMode == .local {
-                            Text("适合快速调整与实时微调；复杂曲面/艺术字包装可切换「AI 无痕精修」获得最佳融合效果。")
+                            Text("未改动前保持原图不变；点击上方预览图可全屏双指放大查看细节。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
@@ -118,13 +135,12 @@ struct TextEditSheet: View {
                     }
 
                     if engineMode == .local {
-                        Section("字体与排版") {
+                        Section("艺术字与排版") {
                             Picker("字体风格", selection: $fontFamily) {
                                 ForEach(ReplacementFontFamily.allCases) { family in
                                     Text(family.rawValue).tag(family)
                                 }
                             }
-                            .pickerStyle(.segmented)
 
                             Picker("字体粗细", selection: $fontWeight) {
                                 ForEach(ReplacementFontWeight.allCases) { weight in
@@ -154,11 +170,19 @@ struct TextEditSheet: View {
                                 range: -4.0...16.0,
                                 step: 0.5
                             )
+
+                            sliderRow(
+                                title: "艺术斜体倾斜",
+                                valueText: String(format: "%+.0f%%", italicSkew * 100),
+                                value: $italicSkew,
+                                range: -0.35...0.35,
+                                step: 0.05
+                            )
                         }
 
                         Section("角度与位置微调") {
                             sliderRow(
-                                title: "倾斜角度微调",
+                                title: "旋转角度微调",
                                 valueText: String(format: "%+.0f°", rotationDegrees),
                                 value: $rotationDegrees,
                                 range: -45.0...45.0,
@@ -182,13 +206,18 @@ struct TextEditSheet: View {
                             )
                         }
 
-                        Section("颜色、描边与自然融合") {
+                        Section("艺术字特效与自然融合") {
                             Toggle("自定义文字颜色", isOn: $useCustomColor)
                             if useCustomColor {
-                                ColorPicker("文字颜色", selection: $pickedColor, supportsOpacity: false)
+                                ColorPicker("文字主色", selection: $pickedColor, supportsOpacity: false)
                             }
 
-                            Toggle("文字描边（适配包装 / 海报）", isOn: $strokeEnabled)
+                            Toggle("双色渐变艺术字", isOn: $gradientEnabled)
+                            if gradientEnabled {
+                                ColorPicker("渐变尾色", selection: $gradientEndColor, supportsOpacity: false)
+                            }
+
+                            Toggle("文字外描边（包装 / 海报）", isOn: $strokeEnabled)
                             if strokeEnabled {
                                 ColorPicker("描边颜色", selection: $strokeColor, supportsOpacity: false)
                                 sliderRow(
@@ -201,6 +230,7 @@ struct TextEditSheet: View {
                             }
 
                             Toggle("立体阴影", isOn: $shadowEnabled)
+                            Toggle("霓虹外发光", isOn: $neonGlowEnabled)
 
                             sliderRow(
                                 title: "自然柔和度（匹配虚焦）",
@@ -245,34 +275,42 @@ struct TextEditSheet: View {
             .sheet(isPresented: $showAPIKeyGuide) {
                 APIKeyGuideView(initialProvider: activeProvider)
             }
-            .onAppear {
-                scheduleLivePreview()
+            .fullScreenCover(isPresented: $showFullScreenPreview) {
+                FullScreenImagePreview(
+                    originalImage: sourceImage,
+                    editedImage: previewImage ?? sourceImage
+                )
             }
-            .onChange(of: newText) { _ in scheduleLivePreview() }
-            .onChange(of: engineMode) { _ in scheduleLivePreview() }
-            .onChange(of: fontSizeScale) { _ in scheduleLivePreview() }
-            .onChange(of: fontWeight) { _ in scheduleLivePreview() }
-            .onChange(of: fontFamily) { _ in scheduleLivePreview() }
-            .onChange(of: alignment) { _ in scheduleLivePreview() }
-            .onChange(of: letterSpacing) { _ in scheduleLivePreview() }
-            .onChange(of: rotationDegrees) { _ in scheduleLivePreview() }
-            .onChange(of: blendSoftness) { _ in scheduleLivePreview() }
-            .onChange(of: textOpacity) { _ in scheduleLivePreview() }
-            .onChange(of: useCustomColor) { _ in scheduleLivePreview() }
-            .onChange(of: pickedColor) { _ in scheduleLivePreview() }
-            .onChange(of: strokeEnabled) { _ in scheduleLivePreview() }
-            .onChange(of: strokeColor) { _ in scheduleLivePreview() }
-            .onChange(of: strokeWidth) { _ in scheduleLivePreview() }
-            .onChange(of: shadowEnabled) { _ in scheduleLivePreview() }
-            .onChange(of: offsetX) { _ in scheduleLivePreview() }
-            .onChange(of: offsetY) { _ in scheduleLivePreview() }
+            .onChange(of: newText) { _ in triggerUserEditPreview() }
+            .onChange(of: engineMode) { _ in if hasUserEdited { scheduleLivePreview() } }
+            .onChange(of: onlyReplaceChangedPart) { _ in triggerUserEditPreview() }
+            .onChange(of: fontSizeScale) { _ in triggerUserEditPreview() }
+            .onChange(of: fontWeight) { _ in triggerUserEditPreview() }
+            .onChange(of: fontFamily) { _ in triggerUserEditPreview() }
+            .onChange(of: alignment) { _ in triggerUserEditPreview() }
+            .onChange(of: letterSpacing) { _ in triggerUserEditPreview() }
+            .onChange(of: rotationDegrees) { _ in triggerUserEditPreview() }
+            .onChange(of: italicSkew) { _ in triggerUserEditPreview() }
+            .onChange(of: blendSoftness) { _ in triggerUserEditPreview() }
+            .onChange(of: textOpacity) { _ in triggerUserEditPreview() }
+            .onChange(of: useCustomColor) { _ in triggerUserEditPreview() }
+            .onChange(of: pickedColor) { _ in triggerUserEditPreview() }
+            .onChange(of: gradientEnabled) { _ in triggerUserEditPreview() }
+            .onChange(of: gradientEndColor) { _ in triggerUserEditPreview() }
+            .onChange(of: strokeEnabled) { _ in triggerUserEditPreview() }
+            .onChange(of: strokeColor) { _ in triggerUserEditPreview() }
+            .onChange(of: strokeWidth) { _ in triggerUserEditPreview() }
+            .onChange(of: shadowEnabled) { _ in triggerUserEditPreview() }
+            .onChange(of: neonGlowEnabled) { _ in triggerUserEditPreview() }
+            .onChange(of: offsetX) { _ in triggerUserEditPreview() }
+            .onChange(of: offsetY) { _ in triggerUserEditPreview() }
             .onDisappear {
                 previewTask?.cancel()
             }
         }
     }
 
-    // MARK: - Live Preview Canvas (Close-Up Zoom + Before/After Toggle)
+    // MARK: - Live Preview Canvas (Tap to Full-Screen Zoom + Close-Up + Before/After)
 
     private var livePreviewCanvas: some View {
         ZStack {
@@ -285,10 +323,13 @@ struct TextEditSheet: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
+                .onTapGesture {
+                    showFullScreenPreview = true
+                }
 
             VStack {
                 HStack(spacing: 8) {
-                    Text(showOriginalCompare ? "原图对比" : (engineMode == .local ? "实时预览" : "AI 精修"))
+                    Text(showOriginalCompare ? "原图对比" : (hasUserEdited ? "实时预览" : "原图（点图全屏）"))
                         .font(.caption2)
                         .fontWeight(.medium)
                         .padding(.horizontal, 8)
@@ -296,6 +337,16 @@ struct TextEditSheet: View {
                         .background(.ultraThinMaterial, in: Capsule())
 
                     Spacer()
+
+                    Button {
+                        showFullScreenPreview = true
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.caption2)
+                            .padding(6)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .buttonStyle(.plain)
 
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
@@ -310,7 +361,7 @@ struct TextEditSheet: View {
                     }
                     .buttonStyle(.plain)
 
-                    if engineMode == .local {
+                    if engineMode == .local && hasUserEdited {
                         Button {
                             showOriginalCompare.toggle()
                         } label: {
@@ -432,7 +483,12 @@ struct TextEditSheet: View {
         }
     }
 
-    // MARK: - Debounced Live Rendering
+    // MARK: - Debounced Live Rendering (Only After User Edits)
+
+    private func triggerUserEditPreview() {
+        hasUserEdited = true
+        scheduleLivePreview()
+    }
 
     private func scheduleLivePreview() {
         previewTask?.cancel()
@@ -469,6 +525,115 @@ struct TextEditSheet: View {
                 await MainActor.run {
                     isRenderingPreview = false
                 }
+            }
+        }
+    }
+}
+
+// MARK: - Full-Screen Pinch-to-Zoom Preview Viewer
+
+struct FullScreenImagePreview: View {
+    let originalImage: UIImage
+    let editedImage: UIImage
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var showOriginal: Bool = false
+    @State private var scale: CGFloat = 1.0
+    @State private var lastScale: CGFloat = 1.0
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            Image(uiImage: showOriginal ? originalImage : editedImage)
+                .resizable()
+                .scaledToFit()
+                .scaleEffect(scale)
+                .offset(offset)
+                .gesture(
+                    MagnificationGesture()
+                        .onChanged { value in
+                            let next = lastScale * value
+                            scale = max(1.0, min(5.0, next))
+                        }
+                        .onEnded { _ in
+                            lastScale = scale
+                            if scale <= 1.02 {
+                                withAnimation(.spring()) {
+                                    scale = 1.0
+                                    lastScale = 1.0
+                                    offset = .zero
+                                    lastOffset = .zero
+                                }
+                            }
+                        }
+                )
+                .simultaneousGesture(
+                    DragGesture()
+                        .onChanged { value in
+                            guard scale > 1.0 else { return }
+                            offset = CGSize(
+                                width: lastOffset.width + value.translation.width,
+                                height: lastOffset.height + value.translation.height
+                            )
+                        }
+                        .onEnded { _ in
+                            lastOffset = offset
+                        }
+                )
+                .onTapGesture(count: 2) {
+                    withAnimation(.spring()) {
+                        if scale > 1.2 {
+                            scale = 1.0
+                            lastScale = 1.0
+                            offset = .zero
+                            lastOffset = .zero
+                        } else {
+                            scale = 2.6
+                            lastScale = 2.6
+                        }
+                    }
+                }
+
+            VStack {
+                HStack {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Label("关闭", systemImage: "xmark")
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.18), in: Capsule())
+                    }
+
+                    Spacer()
+
+                    Button {
+                        showOriginal.toggle()
+                    } label: {
+                        Label(showOriginal ? "看改后" : "对比原图", systemImage: "eye")
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.18), in: Capsule())
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
+                Spacer()
+
+                Text("双指缩放（最高 5×）· 双击放大/还原")
+                    .font(.caption)
+                    .foregroundStyle(Color.white.opacity(0.75))
+                    .padding(.bottom, 20)
             }
         }
     }

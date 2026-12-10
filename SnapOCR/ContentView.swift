@@ -10,6 +10,7 @@ enum WorkspaceMode: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     @StateObject private var aiStore = AIProviderStore.shared
+    @StateObject private var authManager = AuthManager.shared
 
     @State private var workspaceMode: WorkspaceMode = .imageEdit
     @State private var pickedRawImage: UIImage?
@@ -27,6 +28,7 @@ struct ContentView: View {
     @State private var showImagePicker: Bool = false
     @State private var pickerSourceType: UIImagePickerController.SourceType = .photoLibrary
     @State private var showAISettings: Bool = false
+    @State private var showUserCenter: Bool = false
     @State private var errorMessage: String?
     @State private var toastMessage: String?
 
@@ -53,9 +55,19 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if originalImage != nil || !recognizedText.isEmpty {
-                        Button("清空") {
-                            resetAll()
+                    Button {
+                        showUserCenter = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: authManager.isLoggedIn ? "person.crop.circle.fill" : "person.crop.circle")
+                            Text(authManager.currentUser?.nickname ?? "登录")
+                                .font(.subheadline)
+                                .lineLimit(1)
+                            if authManager.isLoggedIn {
+                                Circle()
+                                    .fill(Color.green)
+                                    .frame(width: 6, height: 6)
+                            }
                         }
                     }
                 }
@@ -80,6 +92,9 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showAISettings) {
                 AISettingsView(store: aiStore)
+            }
+            .sheet(isPresented: $showUserCenter) {
+                UserCenterView(authManager: authManager)
             }
             .sheet(item: $editingBlock) { block in
                 if let activeImg = currentImage {
@@ -228,6 +243,13 @@ struct ContentView: View {
                     }
                     .buttonStyle(.bordered)
                     .disabled(editHistory.isEmpty)
+
+                    Button {
+                        resetAll()
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.bordered)
 
                     Button {
                         saveCurrentImageToPhotos()

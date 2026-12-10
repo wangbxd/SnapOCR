@@ -107,10 +107,15 @@ d:\app\
   1. AI 设置页清晰化（内置服务商中文标签只读反显 + ChatGPT Plus/Pro 说明）。
   2. 原位改字上下分屏实时预览（支持一键对比原图）。
   3. 3 秒品牌开屏页（`SplashScreenView.swift` + `SplashHero`）。
-- **进行中 `v0.1.3`（详见 `docs/V0.1.3-plan.md`）**：
-  1. **实时拉取模型列表**：`AIServiceClient.fetchAvailableModels` 实时请求 `/models` 并在 `AISettingsView` 下拉选择。
-  2. **专业修图能力细化**：Vision 四角自动检测文字倾角 + 旋转微调、字体风格、字间距、文字描边（颜色/粗细）、立体投影、透明度、以及顶部画布默认「局部放大 / 全图」切换预览。
-  3. **内置 API Key 图文+视频教程**：新增 `Views/APIKeyGuideView.swift`，涵盖 DeepSeek / 豆包 / ChatGPT 分步图文、官网直达与视频教程入口。
+- **已发布 `v0.1.3`（详见 `docs/V0.1.3-plan.md`）**：
+  1. 实时拉取模型列表（`AIServiceClient.fetchAvailableModels`）。
+  2. 专业修图细化（Vision 倾角识别 + 旋转、字体、字间距、描边、投影、局部放大预览）。
+  3. 内置 API Key 图文+视频教程（`APIKeyGuideView.swift`）。
+- **进行中 `v0.2.0`（详见 `docs/V0.2.0-plan.md`）**：
+  1. **内嵌式动画+视频教程**：`APIKeyGuideView` 内置离线分步动画播放器 + `InAppWebView.swift`（`SFSafariViewController`）App 内直看 B站视频与官方控制台。
+  2. **预览图点击全屏缩放**：`TextEditSheet` 支持点击预览图进入 1×~5× 全屏双指缩放查看器。
+  3. **不误改原图 + 局部差异替换 + 艺术字引擎**：未修改时不重绘；基于 Vision `boundingBox(for:)` 实现只替换变动子串；新增楷体/手写/花体/复古/海报等艺术字体、双色渐变字、斜体倾斜与霓虹发光。
+  4. **用户中心（商业化基础）**：新增 `Models/UserAccount.swift`、`Services/AuthService.swift`、`Views/UserCenterView.swift`，支持手机/邮箱验证码登录注册、会员占位、退出登录、注销账号，默认演示模式 + 内置 Supabase 云端一键接入。
 - **后续可迭代方向（V0.2+）**：
   - 识别与修图历史记录本地持久化（查看/重新编辑/删除）
   - 拍照/选图前的图片裁剪与旋转预处理

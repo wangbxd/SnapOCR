@@ -58,10 +58,28 @@ struct TextRecognizer {
                     var angle = atan2(dy, dx)
                     if abs(angle) < 0.02 { angle = 0 } // snap nearly-horizontal text to 0
 
+                    // Capture per-character Vision bounding boxes for partial-diff replacement
+                    var charBoxes: [CGRect] = []
+                    let str = candidate.string
+                    var idx = str.startIndex
+                    while idx < str.endIndex {
+                        let nextIdx = str.index(after: idx)
+                        if let boxObs = try? candidate.boundingBox(for: idx..<nextIdx) {
+                            charBoxes.append(boxObs.boundingBox)
+                        } else {
+                            charBoxes.append(observation.boundingBox)
+                        }
+                        idx = nextIdx
+                    }
+
+                    // Keep charBoxes aligned with trimmed string if no leading/trailing whitespace
+                    let finalCharBoxes = (str == trimmed) ? charBoxes : []
+
                     return RecognizedTextBlock(
                         originalText: trimmed,
                         boundingBox: observation.boundingBox,
-                        rotationAngle: angle
+                        rotationAngle: angle,
+                        charBoxes: finalCharBoxes
                     )
                 }
 

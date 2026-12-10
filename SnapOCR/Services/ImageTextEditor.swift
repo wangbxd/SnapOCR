@@ -69,10 +69,14 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
 
         bufferContext.draw(cgImage, in: CGRect(origin: .zero, size: pixelSize))
 
-        // Target rect in pixel coordinates (origin top-left)
-        let rawRect = target.rect(in: pixelSize)
-        let padX = max(4.0, rawRect.height * 0.14)
-        let padY = max(3.0, rawRect.height * 0.16)
+        // Determine whether we can replace ONLY the changed substring (preserving untouched original pixels!)
+        let trimmedNewText = newText.trimmingCharacters(in: .newlines)
+        let resolvedEdit = resolveSubEdit(target: target, newText: trimmedNewText, style: style, pixelSize: pixelSize)
+        let rawRect = resolvedEdit.targetRect
+        let textToDraw = resolvedEdit.textToDraw
+
+        let padX = max(3.0, rawRect.height * 0.12)
+        let padY = max(3.0, rawRect.height * 0.15)
         let eraseRect = rawRect
             .insetBy(dx: -padX, dy: -padY)
             .intersection(CGRect(origin: .zero, size: pixelSize))
@@ -199,8 +203,7 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
         }
         let healedBase = UIImage(cgImage: healedCGImage, scale: 1.0, orientation: .up)
 
-        // 4. Render replacement text onto an offscreen transparent layer (with font, stroke, shadow, rotation & blur)
-        let trimmedNewText = newText.trimmingCharacters(in: .newlines)
+        // 4. Render replacement text onto an offscreen transparent layer (with art fonts, gradient, skew, glow, stroke, shadow, rotation & blur)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
         format.opaque = false
@@ -208,7 +211,7 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
         let finalImage = UIGraphicsImageRenderer(size: pixelSize, format: format).image { ctx in
             healedBase.draw(in: CGRect(origin: .zero, size: pixelSize))
 
-            guard !trimmedNewText.isEmpty else { return }
+            guard !textToDraw.isEmpty else { return }
 
             let baseFontSize = max(10.0, rawRect.height * 0.84)
             var fontSize = baseFontSize * style.fontSizeScale
@@ -222,7 +225,7 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
 
             // Fit width smoothly if replacement text is longer than original box
             let maxAllowedWidth = max(rawRect.width * 1.18, eraseRect.width)
-            let measuredSize = (trimmedNewText as NSString).size(withAttributes: measureAttrs)
+            let measuredSize = (textToDraw as NSString).size(withAttributes: measureAttrs)
             if measuredSize.width > maxAllowedWidth, measuredSize.width > 0 {
                 let shrinkRatio = maxAllowedWidth / measuredSize.width
                 fontSize = max(8.0, fontSize * shrinkRatio)
@@ -242,13 +245,19 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
 
             if style.shadowEnabled {
                 let shadow = NSShadow()
-                shadow.shadowColor = UIColor.black.withAlphaComponent(0.45)
-                shadow.shadowOffset = CGSize(width: max(1, fontSize * 0.03), height: max(1, fontSize * 0.04))
-                shadow.shadowBlurRadius = max(2, fontSize * 0.08)
+                shadow.shadowColor = UIColor.black.withAlphaComponent(0.50)
+                shadow.shadowOffset = CGSize(width: max(1, fontSize * 0.04), height: max(1, fontSize * 0.05))
+                shadow.shadowBlurRadius = max(2, fontSize * 0.10)
                 fillAttributes[.shadow] = shadow
+            } else if style.neonGlowEnabled {
+                let glow = NSShadow()
+                glow.shadowColor = finalTextColor.withAlphaComponent(0.85)
+                glow.shadowOffset = .zero
+                glow.shadowBlurRadius = max(6, fontSize * 0.28)
+                fillAttributes[.shadow] = glow
             }
 
-            let finalSize = (trimmedNewText as NSString).size(withAttributes: [
+            let finalSize = (textToDraw as NSString).size(withAttributes: [
                 .font: font,
                 .kern: finalKern
             ])
@@ -264,8 +273,8 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
             }
             let anchorY = rawRect.midY + style.offsetY * rawRect.height
 
-            // Draw text into a local transparent patch for clean stroke, shadow & subtle optical blur
-            let blurMargin: CGFloat = max(16.0, fontSize * 0.35)
+            // Draw text into a local transparent patch for clean art gradient, stroke, glow & subtle optical blur
+            let blurMargin: CGFloat = max(20.0, fontSize * 0.45)
             let patchSize = CGSize(
                 width: ceil(finalSize.width + blurMargin * 2),
                 height: ceil(finalSize.height + blurMargin * 2)
@@ -277,7 +286,9 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
                 height: finalSize.height + 4
             )
 
-            let textPatch = UIGraphicsImageRenderer(size: patchSize, format: format).image { _ in
+            let textPatch = UIGraphicsImageRenderer(size: patchSize, format: format).image { patchCtx in
+                let pCg = patchCtx.cgContext
+
                 // Optional outer stroke pass drawn cleanly behind the fill
                 if style.strokeEnabled {
                     let strokePercent = max(2.0, style.strokeWidth * 3.5)
@@ -289,11 +300,44 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
                         .paragraphStyle: paragraphStyle,
                         .kern: finalKern
                     ]
-                    (trimmedNewText as NSString).draw(in: textDrawRect, withAttributes: strokeAttributes)
+                    (textToDraw as NSString).draw(in: textDrawRect, withAttributes: strokeAttributes)
                 }
 
-                // Crisp foreground fill pass on top
-                (trimmedNewText as NSString).draw(in: textDrawRect, withAttributes: fillAttributes)
+                if style.gradientEnabled {
+                    // Render alpha mask of the text, then clip and paint 2-color artistic linear gradient
+                    let maskImage = UIGraphicsImageRenderer(size: patchSize, format: format).image { _ in
+                        var maskAttrs = fillAttributes
+                        maskAttrs[.foregroundColor] = UIColor.white
+                        maskAttrs[.shadow] = nil
+                        (textToDraw as NSString).draw(in: textDrawRect, withAttributes: maskAttrs)
+                    }
+                    if let maskCG = maskImage.cgImage,
+                       let gradient = CGGradient(
+                        colorsSpace: colorSpace,
+                        colors: [finalTextColor.cgColor, style.gradientEndColor.cgColor] as CFArray,
+                        locations: [0.0, 1.0]
+                       ) {
+                        pCg.saveGState()
+                        if style.neonGlowEnabled {
+                            pCg.setShadow(offset: .zero, blur: max(6, fontSize * 0.28), color: finalTextColor.withAlphaComponent(0.85).cgColor)
+                        } else if style.shadowEnabled {
+                            pCg.setShadow(offset: CGSize(width: max(1, fontSize * 0.04), height: max(1, fontSize * 0.05)), blur: max(2, fontSize * 0.10), color: UIColor.black.withAlphaComponent(0.50).cgColor)
+                        }
+                        // Flip CTM for CGContext.clip(to:mask:)
+                        pCg.translateBy(x: 0, y: patchSize.height)
+                        pCg.scaleBy(x: 1, y: -1)
+                        pCg.clip(to: CGRect(origin: .zero, size: patchSize), mask: maskCG)
+                        pCg.drawLinearGradient(
+                            gradient,
+                            start: CGPoint(x: 0, y: patchSize.height - textDrawRect.minY),
+                            end: CGPoint(x: 0, y: patchSize.height - textDrawRect.maxY),
+                            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+                        )
+                        pCg.restoreGState()
+                    }
+                } else {
+                    (textToDraw as NSString).draw(in: textDrawRect, withAttributes: fillAttributes)
+                }
             }
 
             let blendedPatch: UIImage
@@ -304,13 +348,17 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
                 blendedPatch = textPatch
             }
 
-            // Apply auto-detected tilt + manual rotation around text center
+            // Apply auto-detected tilt + manual rotation + italic skew around text center
             let totalAngle = target.rotationAngle + (style.rotationDegrees * .pi / 180.0)
             let cgCtx = ctx.cgContext
             cgCtx.saveGState()
             cgCtx.translateBy(x: anchorX, y: anchorY)
             if abs(totalAngle) > 0.002 {
                 cgCtx.rotate(by: totalAngle)
+            }
+            if abs(style.italicSkew) > 0.01 {
+                let shear = CGAffineTransform(a: 1, b: 0, c: -style.italicSkew, d: 1, tx: 0, ty: 0)
+                cgCtx.concatenate(shear)
             }
             blendedPatch.draw(
                 at: CGPoint(x: -patchSize.width * 0.5, y: -patchSize.height * 0.5),
@@ -324,6 +372,61 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
             return UIImage(cgImage: outputCG, scale: uprightImage.scale, orientation: .up)
         }
         return finalImage
+    }
+
+    // MARK: - Partial-Diff Substring Resolution
+
+    private func resolveSubEdit(
+        target: RecognizedTextBlock,
+        newText: String,
+        style: TextReplacementStyle,
+        pixelSize: CGSize
+    ) -> (targetRect: CGRect, textToDraw: String) {
+        let fullRect = target.rect(in: pixelSize)
+        guard style.onlyReplaceChangedPart,
+              target.currentText == target.originalText,
+              !newText.isEmpty,
+              newText != target.originalText else {
+            return (fullRect, newText)
+        }
+
+        let oldChars = Array(target.originalText)
+        let newChars = Array(newText)
+        guard target.charBoxes.count == oldChars.count, oldChars.count >= 2 else {
+            return (fullRect, newText)
+        }
+
+        var prefixLen = 0
+        while prefixLen < oldChars.count && prefixLen < newChars.count && oldChars[prefixLen] == newChars[prefixLen] {
+            prefixLen += 1
+        }
+
+        var suffixLen = 0
+        while suffixLen < (oldChars.count - prefixLen) &&
+                suffixLen < (newChars.count - prefixLen) &&
+                oldChars[oldChars.count - 1 - suffixLen] == newChars[newChars.count - 1 - suffixLen] {
+            suffixLen += 1
+        }
+
+        // Only do partial replacement if at least 1 character is preserved and old changed range is non-empty
+        let oldChangedEnd = oldChars.count - suffixLen
+        let newChangedEnd = newChars.count - suffixLen
+        guard (prefixLen > 0 || suffixLen > 0), oldChangedEnd > prefixLen else {
+            return (fullRect, newText)
+        }
+
+        var unionBox = target.charBoxes[prefixLen]
+        for idx in (prefixLen + 1)..<oldChangedEnd {
+            unionBox = unionBox.union(target.charBoxes[idx])
+        }
+
+        let subRect = RecognizedTextBlock.convertVisionRect(unionBox, in: pixelSize)
+        guard subRect.width > 2, subRect.height > 2 else {
+            return (fullRect, newText)
+        }
+
+        let changedSubstring = String(newChars[prefixLen..<newChangedEnd])
+        return (subRect, changedSubstring)
     }
 
     // MARK: - Optical Blur & Pixel Sampling Helpers

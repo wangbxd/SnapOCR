@@ -10,27 +10,35 @@ struct RecognizedTextBlock: Identifiable, Equatable {
     let boundingBox: CGRect
     /// Auto-detected clockwise rotation angle in radians (UIKit top-left space)
     let rotationAngle: CGFloat
+    /// Optional per-character Vision normalized boxes parallel to Array(originalText)
+    let charBoxes: [CGRect]
 
     init(
         id: UUID = UUID(),
         originalText: String,
         currentText: String? = nil,
         boundingBox: CGRect,
-        rotationAngle: CGFloat = 0
+        rotationAngle: CGFloat = 0,
+        charBoxes: [CGRect] = []
     ) {
         self.id = id
         self.originalText = originalText
         self.currentText = currentText ?? originalText
         self.boundingBox = boundingBox
         self.rotationAngle = rotationAngle
+        self.charBoxes = charBoxes
     }
 
     /// Converts Vision normalized bounding box to UIKit/SwiftUI coordinate space (origin at top-left)
     func rect(in size: CGSize) -> CGRect {
-        let width = boundingBox.width * size.width
-        let height = boundingBox.height * size.height
-        let x = boundingBox.minX * size.width
-        let y = (1.0 - boundingBox.maxY) * size.height
+        Self.convertVisionRect(boundingBox, in: size)
+    }
+
+    static func convertVisionRect(_ box: CGRect, in size: CGSize) -> CGRect {
+        let width = box.width * size.width
+        let height = box.height * size.height
+        let x = box.minX * size.width
+        let y = (1.0 - box.maxY) * size.height
         return CGRect(x: x, y: y, width: width, height: height)
     }
 }
@@ -59,7 +67,11 @@ enum ReplacementFontFamily: String, CaseIterable, Identifiable {
     case system = "黑体"
     case rounded = "圆体"
     case serif = "宋体"
-    case monospaced = "等宽"
+    case kaiti = "楷体"
+    case handwriting = "手写艺术"
+    case poster = "海报粗体"
+    case script = "英文花体"
+    case retro = "复古衬线"
 
     var id: String { rawValue }
 
@@ -74,20 +86,33 @@ enum ReplacementFontFamily: String, CaseIterable, Identifiable {
             }
             return base
         case .serif:
-            let serifNames = ["Songti SC", "STSong", "Georgia"]
-            for name in serifNames {
-                if let font = UIFont(name: name, size: size) {
-                    return font
-                }
-            }
-            let base = UIFont.systemFont(ofSize: size, weight: weight)
-            if let desc = base.fontDescriptor.withDesign(.serif) {
-                return UIFont(descriptor: desc, size: size)
-            }
-            return base
-        case .monospaced:
-            return UIFont.monospacedSystemFont(ofSize: size, weight: weight)
+            return firstAvailable(["STSong", "Songti SC", "PingFangSC-Regular", "Georgia"], size: size)
+                ?? UIFont.systemFont(ofSize: size, weight: weight)
+        case .kaiti:
+            return firstAvailable(["STKaiti", "Kaiti SC", "BiauKai", "HiraginoSans-W3"], size: size)
+                ?? UIFont.systemFont(ofSize: size, weight: weight)
+        case .handwriting:
+            return firstAvailable(["MarkerFelt-Wide", "BradleyHandITCTT-Bold", "ChalkboardSE-Bold"], size: size)
+                ?? UIFont.systemFont(ofSize: size, weight: .bold)
+        case .poster:
+            return firstAvailable(["PingFangSC-Semibold", "Arial-BoldMT", "Impact", "HelveticaNeue-CondensedBlack"], size: size)
+                ?? UIFont.systemFont(ofSize: size, weight: .heavy)
+        case .script:
+            return firstAvailable(["SnellRoundhand-Bold", "Zapfino", "SavoyeLetPlain"], size: size)
+                ?? UIFont.italicSystemFont(ofSize: size)
+        case .retro:
+            return firstAvailable(["Copperplate-Bold", "Didot-Bold", "BodoniSvtyTwoITCTT-Bold"], size: size)
+                ?? UIFont.systemFont(ofSize: size, weight: weight)
         }
+    }
+
+    private func firstAvailable(_ names: [String], size: CGFloat) -> UIFont? {
+        for name in names {
+            if let font = UIFont(name: name, size: size) {
+                return font
+            }
+        }
+        return nil
     }
 }
 
@@ -108,6 +133,8 @@ enum ReplacementTextAlignment: String, CaseIterable, Identifiable {
 }
 
 struct TextReplacementStyle: Equatable {
+    /// Only erase & replace the changed substring when editing part of a line
+    var onlyReplaceChangedPart: Bool = true
     /// Multiplier applied to auto-estimated font size (0.6 ... 1.6)
     var fontSizeScale: CGFloat = 1.0
     var fontWeight: ReplacementFontWeight = .semibold
@@ -117,14 +144,21 @@ struct TextReplacementStyle: Equatable {
     var letterSpacing: CGFloat = 0.0
     /// Extra rotation adjustment in degrees (-45 ... +45) added to auto-detected tilt
     var rotationDegrees: CGFloat = 0.0
+    /// Italic slant shear factor (-0.35 ... +0.35)
+    var italicSkew: CGFloat = 0.0
     /// Optional user-chosen color; nil means auto-sampled foreground color
     var customColor: UIColor? = nil
+    /// 2-color artistic gradient fill
+    var gradientEnabled: Bool = false
+    var gradientEndColor: UIColor = UIColor.systemOrange
     /// Outer text stroke (ideal for bottles, posters, signs, subtitles)
     var strokeEnabled: Bool = false
     var strokeColor: UIColor = .black
     var strokeWidth: CGFloat = 2.0
     /// Subtle realistic drop shadow
     var shadowEnabled: Bool = false
+    /// Artistic neon outer glow
+    var neonGlowEnabled: Bool = false
     /// Fine-tuning offset in normalized fraction of bounding box size (-0.5 ... 0.5)
     var offsetX: CGFloat = 0.0
     var offsetY: CGFloat = 0.0
