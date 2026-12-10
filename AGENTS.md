@@ -115,11 +115,17 @@ d:\app\
   1. 实时拉取模型列表（`AIServiceClient.fetchAvailableModels`）。
   2. 专业修图细化（Vision 倾角识别 + 旋转、字体、字间距、描边、投影、局部放大预览）。
   3. 内置 API Key 图文+视频教程（`APIKeyGuideView.swift`）。
-- **进行中 `v0.2.0`（详见 `docs/V0.2.0-plan.md`）**：
-  1. **内嵌式动画+视频教程**：`APIKeyGuideView` 内置离线分步动画播放器 + `InAppWebView.swift`（`SFSafariViewController`）App 内直看 B站视频与官方控制台。
-  2. **预览图点击全屏缩放**：`TextEditSheet` 支持点击预览图进入 1×~5× 全屏双指缩放查看器。
-  3. **不误改原图 + 局部差异替换 + 艺术字引擎**：未修改时不重绘；基于 Vision `boundingBox(for:)` 实现只替换变动子串；新增楷体/手写/花体/复古/海报等艺术字体、双色渐变字、斜体倾斜与霓虹发光。
-  4. **用户中心（商业化基础）**：新增 `Models/UserAccount.swift`、`Services/AuthService.swift`、`Views/UserCenterView.swift`，支持手机/邮箱验证码登录注册、会员占位、退出登录、注销账号，默认演示模式 + 内置 Supabase 云端一键接入。
+- **已发布 `v0.2.0`（详见 `docs/V0.2.0-plan.md`）**：
+  1. 内嵌式动画+视频教程（`APIKeyGuideView` + `InAppWebView`）。
+  2. 预览图点击全屏双指缩放查看器（1×~5×）。
+  3. 不误改原图 + Vision 逐字 `boundingBox(for:)` 局部差异替换 + 8 种艺术字体与渐变/斜体/霓虹特效。
+  4. 用户中心（`UserAccount.swift` / `AuthService.swift` / `UserCenterView.swift`）：手机/邮箱验证码登录注册、会员占位、退出与注销账号。
+- **云端基础设施状态（Supabase Free + GitHub Actions）**：
+  - **Supabase 项目**：`https://jpwkjvbznzcavqttpfot.supabase.co`（Project Ref：`jpwkjvbznzcavqttpfot`，Region：`us-east-1`，Pooler Host：`aws-2-us-east-1.pooler.supabase.com:5432`）。
+  - **密钥格式注意**：本项目使用 Supabase 新版 `sb_publishable_...` 公开密钥；调用 Auth/REST 接口时只传 `apikey` 请求头，**不要**把 `sb_publishable_` 放进 `Authorization: Bearer`（已在 `AuthService.swift` 与 `supabase-keepalive.yml` 兼容）。
+  - **GitHub Secrets（已全部配置并验证通过）**：`SUPABASE_URL`、`SUPABASE_ANON_KEY`、`SUPABASE_DB_URL`、`BACKUP_ENCRYPTION_PASSPHRASE`（所有真实密码与密钥严禁写入 Git 文件）。
+  - **自动化运维（已验证绿勾）**：`Supabase Keep-Alive`（每 3 天 ping `/auth/v1/health` 与 `/auth/v1/settings` 防休眠）与 `Supabase Weekly DB Backup`（每周日 `pg_dump` + AES-256 加密，留存 90 天）。
+  - **待完成（下一版 `v0.2.1` 前）**：配置 Supabase 邮箱 SMTP、部署阿里云短信 Edge Function（`supabase/functions/send-aliyun-sms`）并开启 Send SMS Hook、在 App 中默认预置公开的 Supabase URL/Publishable Key 后发版。
 - **后续可迭代方向（V0.2+）**：
   - 识别与修图历史记录本地持久化（查看/重新编辑/删除）
   - 拍照/选图前的图片裁剪与旋转预处理
