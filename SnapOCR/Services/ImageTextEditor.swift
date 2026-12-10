@@ -435,10 +435,10 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
             return (fullRect, newText)
         }
 
-        var unionBox = target.charBoxes[prefixLen]
-        for idx in (prefixLen + 1)..<oldChangedEnd {
-            unionBox = unionBox.union(target.charBoxes[idx])
-        }
+        let edited = target.charBoxes[prefixLen..<oldChangedEnd]
+        let retained = target.charBoxes.prefix(prefixLen) + target.charBoxes.suffix(suffixLen)
+        guard edited.allSatisfy({ box in !box.isEmpty && !retained.contains(box) }) else { return (fullRect, newText) }
+        let unionBox = edited.reduce(CGRect.null) { $0.union($1) }
 
         let subRect = RecognizedTextBlock.convertVisionRect(unionBox, in: pixelSize)
         guard subRect.width > 2, subRect.height > 2 else {
@@ -860,7 +860,7 @@ private struct AITextEditRegion {
                 let edits = indices.filter { !boxes[$0].isEmpty }
                 if edits.count == indices.count {
                     changed = edits.map { boxes[$0] }
-                    locked = before.indices.filter { before[$0] == after[$0] }.map { boxes[$0] }
+                    locked = before.indices.filter { before[$0] == after[$0] && !changed.contains(boxes[$0]) }.map { boxes[$0] }
                 }
             } else {
                 let prefix = zip(before, after).prefix(while: { $0.0 == $0.1 }).count
@@ -872,9 +872,12 @@ private struct AITextEditRegion {
                 // A pure insertion has no OCR extent. Redraw the line to give it room.
                 if !span.isEmpty, oldRange.allSatisfy({ !boxes[$0].isEmpty }) {
                     changed = [span]
-                    locked = before.indices.filter { !oldRange.contains($0) }.map { boxes[$0] }
+                    let edited = boxes[oldRange]
+                    locked = before.indices.filter { !oldRange.contains($0) && !edited.contains(boxes[$0]) }.map { boxes[$0] }
                     let replacement = String(after[newRange].prefix(160))
-                    instruction += replacement.isEmpty ? "移除目标位置的原字。" : "仅在指定区域写入「\(replacement)」。"
+                    if !before.indices.contains(where: { !oldRange.contains($0) && edited.contains(boxes[$0]) }) {
+                        instruction += replacement.isEmpty ? "移除目标位置的原字。" : "仅在指定区域写入「\(replacement)」。"
+                    }
                 }
             }
         }

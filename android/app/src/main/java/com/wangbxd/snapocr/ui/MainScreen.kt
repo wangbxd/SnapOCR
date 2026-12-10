@@ -138,7 +138,7 @@ fun MainScreen(
 
     var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var currentBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var editHistory by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var editHistory by remember { mutableStateOf<List<Pair<Bitmap, List<RecognizedTextBlock>>>>(emptyList()) }
     var textBlocks by remember { mutableStateOf<List<RecognizedTextBlock>>(emptyList()) }
     var recognizedText by remember { mutableStateOf("") }
     var showOverlays by remember { mutableStateOf(true) }
@@ -438,7 +438,10 @@ fun MainScreen(
                             DarkBarAction(Icons.Default.PhotoLibrary, "换图", true) { galleryLauncher.launch("image/*") }
                             DarkBarAction(Icons.AutoMirrored.Filled.Undo, "撤销", editHistory.isNotEmpty()) {
                                 if (editHistory.isNotEmpty()) {
-                                    currentBitmap = editHistory.last()
+                                    val (image, blocks) = editHistory.last()
+                                    currentBitmap = image
+                                    textBlocks = blocks
+                                    recognizedText = blocks.joinToString("\n") { it.currentText }
                                     editHistory = editHistory.dropLast(1)
                                 }
                             }
@@ -561,7 +564,7 @@ fun MainScreen(
                             }
                         }.onSuccess { edited ->
                             if (currentBitmap !== bmp) return@onSuccess
-                            editHistory = editHistory + bmp
+                            editHistory = editHistory + (bmp to textBlocks)
                             currentBitmap = edited
                             textBlocks = textBlocks.map { if (it.id == block.id) it.copy(currentText = newText) else it }
                             recognizedText = textBlocks.joinToString("\n") { it.currentText }

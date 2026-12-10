@@ -404,7 +404,7 @@ struct OCRWorkspaceView: View {
     @State private var pickedRawImage: UIImage?
     @State private var originalImage: UIImage?
     @State private var currentImage: UIImage?
-    @State private var editHistory: [UIImage] = []
+    @State private var editHistory: [(image: UIImage, blocks: [RecognizedTextBlock])] = []
     @State private var textBlocks: [RecognizedTextBlock] = []
     @State private var recognizedText: String = ""
 
@@ -858,7 +858,7 @@ struct OCRWorkspaceView: View {
                         isProcessing = false
                         return
                     }
-                    editHistory.append(baseImage)
+                    editHistory.append((baseImage, textBlocks))
                     currentImage = edited
                     if let idx = textBlocks.firstIndex(where: { $0.id == block.id }) {
                         textBlocks[idx].currentText = newText
@@ -912,7 +912,9 @@ struct OCRWorkspaceView: View {
 
     private func undoLastEdit() {
         guard let previous = editHistory.popLast() else { return }
-        currentImage = previous
+        currentImage = previous.image
+        textBlocks = previous.blocks
+        recognizedText = textBlocks.map(\.currentText).joined(separator: "\n")
         if editHistory.isEmpty { showCompareSlider = false }
         HapticFeedback.light()
         showToast("已撤销上一步修图")
