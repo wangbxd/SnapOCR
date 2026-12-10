@@ -233,7 +233,7 @@ object ImageTextEditor {
     suspend fun saveBitmapToGallery(context: Context, bitmap: Bitmap): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val filename = "SnapOCR_`{System.currentTimeMillis()}.png"
+                val filename = "SnapOCR_" + System.currentTimeMillis() + ".png"
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, filename)
                     put(MediaStore.Images.Media.MIME_TYPE, "image/png")
