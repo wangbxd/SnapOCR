@@ -43,7 +43,14 @@ d:\app\
 ├── AGENTS.md                              # 本文件（AI 交接与开发规范）
 ├── README.md                              # 项目说明文档
 ├── docs/
-│   └── V0.1-plan.md                       # V0.1 需求与技术方案文档
+│   ├── V0.1-plan.md                       # V0.1 需求与技术方案文档
+│   ├── V0.1.1-plan.md                     # V0.1.1 自然度融合、AppIcon 与 AI 入口方案
+│   ├── V0.1.2-plan.md                     # V0.1.2 AI 设置清晰化、实时分屏预览与 3s 开屏页
+│   ├── V0.1.3-plan.md                     # V0.1.3 实时拉取模型、专业修图与 API Key 教程
+│   ├── V0.2.0-plan.md                     # V0.2.0 内嵌教程、全屏缩放、艺术字与用户中心
+│   ├── V0.2.1-plan.md                     # V0.2.1 Supabase 开箱即用与 6 位邮箱/短信认证
+│   └── supabase-aliyun-setup.md           # Supabase 保活、备份与阿里云短信完整对接手册
+├── .env.local                             # 仅本机存放（已 gitignore，含 DB 密码/SMTP 授权码/阿里云 Key，严禁提交 Git）
 ├── .github/workflows/
 │   ├── ios-build.yml                      # macOS 自动编译、打 SnapOCR.ipa、tag 自动发 GitHub Release
 │   ├── supabase-keepalive.yml             # 每 3 天自动 ping Supabase 防止 Free 版 7 天休眠
@@ -57,19 +64,25 @@ d:\app\
     ├── ContentView.swift                  # 主界面（图片改字 / 文字提取 双模式切换、AI 文本助手、相册保存）
     ├── Info.plist                         # 权限声明（相机、相册读取、相册写入）
     ├── Models/
-    │   ├── RecognizedTextBlock.swift      # 识别文字块模型（Vision 坐标 <-> UIKit 坐标转换）、修图样式参数
-    │   └── AIProviderConfig.swift         # DeepSeek / 豆包 / ChatGPT / 自定义配置与 AIProviderStore
+    │   ├── RecognizedTextBlock.swift      # 识别文字块模型（Vision 坐标、倾角、逐字 charBoxes）、8 种艺术字与特效样式
+    │   ├── AIProviderConfig.swift         # DeepSeek / 豆包 / ChatGPT / 自定义配置与 AIProviderStore
+    │   └── UserAccount.swift              # 用户模型、手机号/邮箱登录方式、会员等级占位、后端模式
     ├── Services/
-    │   ├── TextRecognizer.swift           # Vision OCR 服务 + UIImage.normalizedUpImage() 方向标准化
-    │   ├── ImageTextEditor.swift          # 双引擎协议 + LocalImageTextEditor + AIImageTextEditor
-    │   ├── AIServiceClient.swift          # OpenAI 兼容文本接口 + 豆包 SeedEdit / OpenAI images/edits 图像接口
+    │   ├── TextRecognizer.swift           # Vision OCR 服务（方向标准化、倾角计算、逐字 boundingBox 采集）
+    │   ├── ImageTextEditor.swift          # 双引擎协议 + LocalImageTextEditor（双线性背景+噪点+局部差异替换+艺术字）+ AIImageTextEditor
+    │   ├── AIServiceClient.swift          # /models 实时拉取、/chat/completions 文本接口、豆包 SeedEdit / OpenAI images/edits
+    │   ├── AuthService.swift              # AuthManager：默认预置 Supabase 云端 6 位邮箱/手机 OTP 登录、注册、退出与注销
     │   └── KeychainStore.swift            # iOS Keychain 加密读写工具
     ├── Views/
     │   ├── ImagePicker.swift              # 系统相机 / 相册选择器封装
     │   ├── ImageTextEditView.swift        # 图片交互层（计算 scaledToFit 区域并叠加可点击文字框）
-    │   ├── TextEditSheet.swift            # 原位改字弹窗（文本输入、引擎切换、样式微调）
-    │   └── AISettingsView.swift           # AI 服务商与 API Key 设置页（含连通性测试）
-    └── Assets.xcassets/                   # 应用图标与主题色
+    │   ├── TextEditSheet.swift            # 上下分屏实时预览改字弹窗 + 全屏双指缩放查看器（FullScreenImagePreview）
+    │   ├── AISettingsView.swift           # AI 服务商配置页（实时拉取模型下拉选择、连通性测试、教程入口）
+    │   ├── APIKeyGuideView.swift          # 内置离线动画演示播放器 + 分步图文 + 内嵌网页视频教程
+    │   ├── InAppWebView.swift             # SFSafariViewController 封装（App 内直开官网与 B站/YouTube 视频）
+    │   ├── UserCenterView.swift           # 用户中心（手机/邮箱 6 位验证码登录注册、会员占位、退出、永久注销、后端切换）
+    │   └── SplashScreenView.swift         # 3 秒全屏品牌开屏页（SplashHero + BrandLogo + 倒计时跳过）
+    └── Assets.xcassets/                   # AppIcon (1024x1024)、BrandLogo、SplashHero、AccentColor
 ```
 
 ---
@@ -126,9 +139,13 @@ d:\app\
   - **GitHub Secrets（已全部配置并验证通过）**：`SUPABASE_URL`、`SUPABASE_ANON_KEY`、`SUPABASE_DB_URL`、`BACKUP_ENCRYPTION_PASSPHRASE`（所有真实密码与密钥严禁写入 Git 文件）。
   - **自动化运维（已验证绿勾）**：`Supabase Keep-Alive`（每 3 天 ping `/auth/v1/health` 与 `/auth/v1/settings` 防休眠）与 `Supabase Weekly DB Backup`（每周日 `pg_dump` + AES-256 加密，留存 90 天）。
   - **本地敏感配置存放**：本机所有密码/授权码等敏感信息统一保存在 gitignored 的 `.env.local`（严禁提交到公开仓库），新会话在本机可直接读取 `.env.local`。
-  - **邮箱与短信状态**：
-    - 邮箱 SMTP 已在 Supabase 配通（`wangbxd@foxmail.com` / `smtp.qq.com:465`），6 位中文验证码模板已生效。
-    - 阿里云短信已有免费通过的验证码模板 `SMS_340560546`（待阿里云短信签名审核通过后填入 `ALIYUN_SMS_SIGN_NAME` 即可下发真实短信）。
+  - **邮箱与短信状态（全部已按 6 位验证码配置完成）**：
+    - **邮箱验证（已 100% 可用）**：Supabase Custom SMTP 已绑定 `wangbxd@foxmail.com`（`smtp.qq.com:465`），Email Auth `ENABLED`，OTP 长度 = **6 位**，中文验证码模板 `SnapOCR 拍照识字验证码`（`{{ .Token }}`）已生效。
+    - **手机短信验证（Supabase 侧已 100% 就绪，仅差阿里云企业签名）**：
+      - Supabase Phone Auth 已 `ENABLED`，**SMS OTP Length = 6 位**，注册与登录均强制走 6 位动态验证码。
+      - 边缘函数 `send-aliyun-sms` 已部署 `ACTIVE`（`https://jpwkjvbznzcavqttpfot.supabase.co/functions/v1/send-aliyun-sms`，`Verify JWT = OFF`），并已绑定到 Supabase Auth **Send SMS Hook**。
+      - Supabase Edge Function Secrets 已写入 **3 / 4**：`ALIYUN_SMS_TEMPLATE_CODE`（`SMS_340560546`，阿里云免费赠送已通过）、`ALIYUN_ACCESS_KEY_ID`、`ALIYUN_ACCESS_KEY_SECRET`。
+      - **唯一剩余外部条件**：阿里云国内短信强制要求企业营业执照资质报备签名（个人账号自用资质被拒）；未来拿到审核通过的企业短信签名后，在 Supabase `Edge Functions → Secrets` 补填 `ALIYUN_SMS_SIGN_NAME`（不带 `【】`）即刻生效，App 无需重打（若个人免执照发国内短信可改接 Twilio）。
   - **已发布 `v0.2.1`（详见 `docs/V0.2.1-plan.md`）**：App 默认启用 Supabase 云端认证并预置公开 URL/Publishable Key，开箱即用 6 位真实邮箱验证码登录。
 - **后续可迭代方向（V0.2+）**：
   - 识别与修图历史记录本地持久化（查看/重新编辑/删除）
