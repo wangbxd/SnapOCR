@@ -158,6 +158,7 @@ d:\app\
   - **已发布 `v0.3.0`（详见 `docs/V0.3.0-android-plan.md`）**：同步推出 Android 版（`android/`，`SnapOCR-Android.apk`），重构首页为底部 3 Tab 分类工作台，修复开屏底栏并隐藏开发者后端设置。
   - **已发布 `v0.3.1`（详见 `docs/V0.3.1-plan.md`）**：登录与注册彻底拆分（登录走账号+密码 `/auth/v1/token?grant_type=password`，注册/重置走 6 位验证码 + `PUT /auth/v1/user` 设密），并同步换装全新趣味 3D AppIcon（iOS `SnapOCR.ipa` + Android `SnapOCR-Android.apk` 均已双端发版）。
   - **已发布 `v0.4.0`（详见 `docs/V0.4.0-plan.md`）**：独立分支 `V0.4.0` 双端 CI 绿勾后合并 `main` 发版——暗房沉浸式修图画布 + Before/After 滑动对比线（`CompareSliderView.swift`）+ OCR 科技激光扫描动效 + 触感反馈 + 登录/VIP 黑金卡视觉重塑 + 首页最近作品画廊（`HistoryStore.swift`）+ Android 端同步升级为 3 Tab 分类工作台。
+  - **规划中 `V0.5.0` 分支（详见 `docs/V0.5.0-plan.md`）**：高保真原位改字方案（AI 视觉模仿 Agent 局部裁剪/差异 Mask/通义万相&豆包 SeedEdit 3.0 羽化回贴 + 本地离线描边/字重/斜体自动吸取 + 云端智能路由演进），方案已归档待后续开发。
 - **后续可迭代方向（V0.2+）**：
   - 识别与修图历史记录本地持久化（查看/重新编辑/删除）
   - 拍照/选图前的图片裁剪与旋转预处理
