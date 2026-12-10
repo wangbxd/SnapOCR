@@ -23,7 +23,7 @@
 ## 2. 开发环境与重要约束（必读）
 
 1. **本地环境为 Windows（无 Xcode）**：
-   - 本地无法直接运行 `xcodebuild`，所有编译校验与 `.ipa` 打包均由 **GitHub Actions（`macos-latest`）** 自动完成。
+   - 本地无法直接运行 `xcodebuild`，所有编译校验与 `.ipa` 打包均由 **GitHub Actions（`macos-15-intel`）** 自动完成。
    - **每次修改代码并推送后，请检查 GitHub Actions 编译结果**：`https://github.com/wangbxd/SnapOCR/actions`
 2. **Git 推送方式**：
    - 本机已配置 SSH 免密推送（`origin` = `git@github.com:wangbxd/SnapOCR.git`），**不要把远程地址改成 HTTPS**。
@@ -33,7 +33,7 @@
 4. **已踩过的编译坑点（避免重犯）**：
    - 使用 `ObservableObject` / `@Published` 的文件必须显式 `import Combine`（不能只 `import Foundation`）。
    - SwiftUI `.foregroundStyle` 三元表达式混用 `.secondary` 和颜色时，必须显式写 `Color.secondary : Color.orange`，避免与 `HierarchicalShapeStyle` 类型冲突。
-   - GitHub Actions 使用 `runs-on: macos-latest` 或 `macos-15-intel`。当前 `ios-build.yml` 使用 `macos-latest`。YAML 中 `run: |` 多行内容必须保持缩进。
+   - GitHub Actions 使用 `runs-on: macos-latest` 或 `macos-15-intel`。当前 `ios-build.yml` 使用 `macos-15-intel`。YAML 中 `run: |` 多行内容必须保持缩进。
    - API Key 严禁硬编码到代码或提交到 Git，必须通过 `KeychainStore` 在真机运行期读写。
 5. **分支开发强制规范（必遵守）**：
    - **禁止直接在 `main` 分支开发功能代码**。
