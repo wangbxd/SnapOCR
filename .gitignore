@@ -15,3 +15,8 @@ build/
 
 # macOS
 .DS_Store
+
+# Local secrets (NEVER commit to Public GitHub)
+.env
+.env.local
+.env.*.local

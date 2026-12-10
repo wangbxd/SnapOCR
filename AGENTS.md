@@ -125,7 +125,11 @@ d:\app\
   - **密钥格式注意**：本项目使用 Supabase 新版 `sb_publishable_...` 公开密钥；调用 Auth/REST 接口时只传 `apikey` 请求头，**不要**把 `sb_publishable_` 放进 `Authorization: Bearer`（已在 `AuthService.swift` 与 `supabase-keepalive.yml` 兼容）。
   - **GitHub Secrets（已全部配置并验证通过）**：`SUPABASE_URL`、`SUPABASE_ANON_KEY`、`SUPABASE_DB_URL`、`BACKUP_ENCRYPTION_PASSPHRASE`（所有真实密码与密钥严禁写入 Git 文件）。
   - **自动化运维（已验证绿勾）**：`Supabase Keep-Alive`（每 3 天 ping `/auth/v1/health` 与 `/auth/v1/settings` 防休眠）与 `Supabase Weekly DB Backup`（每周日 `pg_dump` + AES-256 加密，留存 90 天）。
-  - **待完成（下一版 `v0.2.1` 前）**：配置 Supabase 邮箱 SMTP、部署阿里云短信 Edge Function（`supabase/functions/send-aliyun-sms`）并开启 Send SMS Hook、在 App 中默认预置公开的 Supabase URL/Publishable Key 后发版。
+  - **本地敏感配置存放**：本机所有密码/授权码等敏感信息统一保存在 gitignored 的 `.env.local`（严禁提交到公开仓库），新会话在本机可直接读取 `.env.local`。
+  - **邮箱与短信状态**：
+    - 邮箱 SMTP 已在 Supabase 配通（`wangbxd@foxmail.com` / `smtp.qq.com:465`），6 位中文验证码模板已生效。
+    - 阿里云短信已有免费通过的验证码模板 `SMS_340560546`（待阿里云短信签名审核通过后填入 `ALIYUN_SMS_SIGN_NAME` 即可下发真实短信）。
+  - **已发布 `v0.2.1`（详见 `docs/V0.2.1-plan.md`）**：App 默认启用 Supabase 云端认证并预置公开 URL/Publishable Key，开箱即用 6 位真实邮箱验证码登录。
 - **后续可迭代方向（V0.2+）**：
   - 识别与修图历史记录本地持久化（查看/重新编辑/删除）
   - 拍照/选图前的图片裁剪与旋转预处理

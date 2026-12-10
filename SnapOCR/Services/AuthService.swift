@@ -30,6 +30,9 @@ enum AuthError: LocalizedError {
 final class AuthManager: ObservableObject {
     static let shared = AuthManager()
 
+    static let defaultSupabaseURL = "https://jpwkjvbznzcavqttpfot.supabase.co"
+    static let defaultSupabasePublishableKey = "sb_publishable_73WV748nYjK3oQ7ty1N6aw_04H-DKPu"
+
     private let profileKeychainAccount = "snapocr_user_profile_v1"
     private let tokenKeychainAccount = "snapocr_user_access_token_v1"
     private let supabaseKeychainAccount = "snapocr_supabase_anon_key_v1"
@@ -55,8 +58,9 @@ final class AuthManager: ObservableObject {
 
     private init() {
         let savedMode = UserDefaults.standard.string(forKey: backendModeDefaultsKey)
-        self.backendMode = savedMode.flatMap(AuthBackendMode.init(rawValue:)) ?? .demoLocal
-        self.supabaseURL = UserDefaults.standard.string(forKey: supabaseURLDefaultsKey) ?? ""
+        self.backendMode = savedMode.flatMap(AuthBackendMode.init(rawValue:)) ?? .supabaseCloud
+        let savedURL = UserDefaults.standard.string(forKey: supabaseURLDefaultsKey) ?? ""
+        self.supabaseURL = savedURL.isEmpty ? Self.defaultSupabaseURL : savedURL
 
         if let json = KeychainStore.read(account: profileKeychainAccount),
            let data = json.data(using: .utf8),
@@ -70,7 +74,10 @@ final class AuthManager: ObservableObject {
     }
 
     var supabaseAnonKey: String {
-        get { KeychainStore.read(account: supabaseKeychainAccount) ?? "" }
+        get {
+            let stored = KeychainStore.read(account: supabaseKeychainAccount) ?? ""
+            return stored.isEmpty ? Self.defaultSupabasePublishableKey : stored
+        }
         set {
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
