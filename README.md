@@ -15,6 +15,10 @@
 
 ## v0.5.0
 
+本次先发布 Android。iOS 安装包待构建通过后补至同一发布页。 [下载与更新说明](https://github.com/wangbxd/SnapOCR/releases/tag/v0.5.0)
+
+改字结果支持 OCR 回读、失败重绘和人工确认，可对比原图、按样式要求再试。改字反馈可在工作台查看。登录后可在「我的」选择同步模型和样式偏好，同一账号换设备时可恢复。
+
 双端版本 `1.4.0`（构建号 `11`）。配置通义万相时，使用北京地域的百炼 API Key。使用工作空间域名时，将接口地址填为 `https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`。
 
 ## 环境要求
@@ -25,6 +29,7 @@
 ## 文档
 
 - [AI 交接与开发指南 (AGENTS.md)](AGENTS.md)
+- [V0.5.1 共享 Agent 改进与跨设备个人偏好](docs/V0.5.1-plan.md)
 - [V0.5.0 高保真原位改字方案](docs/V0.5.0-plan.md)
 - [V0.4.1 Google 一键登录与免短信认证方案](docs/V0.4.1-plan.md)
 - [V0.4.0 旗舰视觉升级方案（暗房画布/对比滑块/黑金卡/作品画廊）](docs/V0.4.0-plan.md)
