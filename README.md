@@ -20,6 +20,8 @@
 ## 文档
 
 - [AI 交接与开发指南 (AGENTS.md)](AGENTS.md)
+- [V0.4.0 旗舰视觉升级方案（暗房画布/对比滑块/黑金卡/作品画廊）](docs/V0.4.0-plan.md)
+- [V0.3.1 登录注册拆分与 3D 图标方案](docs/V0.3.1-plan.md)
 - [V0.3.0 安卓端同步方案](docs/V0.3.0-android-plan.md)
 - [V0.2.1 云端认证开箱即用方案](docs/V0.2.1-plan.md)
 - [Supabase 保活、备份与阿里云短信对接指南](docs/supabase-aliyun-setup.md)
