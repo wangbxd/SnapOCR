@@ -22,6 +22,11 @@ import java.net.URL
 import java.text.Normalizer
 import java.util.UUID
 
+internal class EditNeedsTextReview(val candidate: Bitmap) : Exception("设备 OCR 读不清目标文字")
+
+internal class EditTextMismatch(recognized: String) :
+    Exception("重绘后识别为「${recognized.take(80)}」，与输入不符，未应用此次修改。")
+
 data class FetchedModelCatalog(
     val chatModels: List<String>,
     val imageModels: List<String>,
@@ -137,6 +142,8 @@ object AIServiceClient {
         apiKey: String,
         analyzeStyle: Boolean,
         backup: Pair<AIProviderConfig, String>?,
+        styleInstruction: String = "",
+        onModelUsed: (AIProviderConfig) -> Unit = {},
         onProgress: (String) -> Unit
     ): Bitmap = withContext(Dispatchers.IO) {
         require(config.provider.supportsImageEditing) {
@@ -159,20 +166,29 @@ object AIServiceClient {
                 progress("风格分析不可用，使用图中原字作为参考…")
             }
         }
+        if (styleInstruction.isNotBlank()) {
+            prompt = "风格微调要求：${styleInstruction.take(120)}。\n$prompt"
+        }
         fun normalize(text: String) = Normalizer.normalize(text, Normalizer.Form.NFC).filterNot(Char::isWhitespace)
         val expected = normalize(newText)
         var recognized = ""
+        var unreadable: Pair<Bitmap, AIProviderConfig>? = null
         for (attempt in 0..1) {
             val (attemptConfig, attemptKey) = if (attempt == 1 && backup != null) backup else config to apiKey
             val instruction = if (attempt == 0) prompt else {
                 "请逐字核对最终文字必须为「${newText.take(160)}」，保持字体、位置和周围图像。\n$prompt"
             }
+            withContext(Dispatchers.Main) { onModelUsed(attemptConfig) }
             progress(if (attempt == 0) "局部重绘文字…" else "使用 ${attemptConfig.provider.displayName} 重新绘制…")
             val result = try {
                 renderImage(reference, editor, instruction, attemptConfig, attemptKey)
             } catch (error: Exception) {
                 currentCoroutineContext().ensureActive()
                 if (attempt == 0 && backup != null) continue
+                unreadable?.let { (image, used) ->
+                    withContext(Dispatchers.Main) { onModelUsed(used) }
+                    throw EditNeedsTextReview(image)
+                }
                 throw error
             }
             if (kotlin.math.abs(result.width - result.height) > 2) {
@@ -194,11 +210,13 @@ object AIServiceClient {
                 composed.recycle()
                 throw error
             }
+            unreadable?.first?.recycle()
+            unreadable = null
             if (normalize(recognized) == expected) return@withContext composed
-            composed.recycle()
+            if (recognized.isBlank()) unreadable = composed to attemptConfig else composed.recycle()
         }
-        if (recognized.isBlank()) error("重绘后仍无法识别目标文字，未应用此次修改。")
-        error("重绘后识别为「${recognized.take(80)}」，与输入不符，未应用此次修改。")
+        unreadable?.let { throw EditNeedsTextReview(it.first) }
+        throw EditTextMismatch(recognized)
     }
 
     private suspend fun renderImage(

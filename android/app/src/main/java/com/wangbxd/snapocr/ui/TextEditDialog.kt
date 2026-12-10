@@ -96,9 +96,10 @@ fun TextEditDialog(
     onDismiss: () -> Unit,
     onOpenAISettings: () -> Unit,
     onOpenGuide: () -> Unit,
+    initialText: String? = null,
     onApply: (String, TextReplacementStyle, ImageEditEngineMode, Boolean, AIProviderKind?) -> Unit
 ) {
-    var newText by remember { mutableStateOf(block.currentText) }
+    var newText by remember(block.id, initialText) { mutableStateOf(initialText ?: block.currentText) }
     var engineMode by remember { mutableStateOf(ImageEditEngineMode.LOCAL) }
     var analyzeStyle by remember { mutableStateOf(false) }
     var fallbackProvider by remember { mutableStateOf<AIProviderKind?>(null) }
@@ -139,7 +140,7 @@ fun TextEditDialog(
                             onClick = { onApply(newText, style, engineMode, analyzeStyle, fallbackProvider) },
                             enabled = newText.trim().isNotEmpty(),
                             modifier = Modifier.padding(end = 8.dp)
-                        ) { Text("应用保存") }
+                        ) { Text("预览结果") }
                     }
                 )
             }
@@ -281,7 +282,7 @@ fun TextEditDialog(
                                 text = when {
                                     !provider.supportsImageEditing -> "请选择支持图像编辑的服务商。"
                                     !hasKey -> "尚未填写 API Key，请先配置。"
-                                    else -> "已就绪，点击右上角「应用保存」调用云端无痕重绘。"
+                                    else -> "点击「预览结果」会调用当前服务商重绘局部图。"
                                 },
                                 fontSize = 12.sp,
                                 color = if (provider.supportsImageEditing && hasKey) Color.Gray else Color(0xFFD97706)
@@ -449,7 +450,7 @@ private fun ToggleRow(title: String, checked: Boolean, onCheckedChange: (Boolean
     }
 }
 
-private fun cropTargetPreview(bitmap: Bitmap, block: RecognizedTextBlock): Bitmap {
+internal fun cropTargetPreview(bitmap: Bitmap, block: RecognizedTextBlock): Bitmap {
     val rect = block.boundingBox
     val marginX = max(rect.width() * 0.9f, bitmap.width * 0.14f)
     val marginY = max(rect.height() * 2.4f, bitmap.height * 0.12f)

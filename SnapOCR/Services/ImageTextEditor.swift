@@ -9,6 +9,7 @@ enum ImageTextEditError: LocalizedError {
     case renderingFailed
     case misalignedResult
     case textVerificationFailed(String)
+    case needsTextReview(UIImage)
 
     var errorDescription: String? {
         switch self {
@@ -25,6 +26,8 @@ enum ImageTextEditError: LocalizedError {
         case .textVerificationFailed(let recognized):
             return recognized.isEmpty ? "重绘后仍无法识别目标文字，未应用此次修改。" :
                 "重绘后识别为「\(recognized.prefix(80))」，与输入不符，未应用此次修改。"
+        case .needsTextReview:
+            return "设备 OCR 读不清目标文字，请放大核对后决定是否应用。"
         }
     }
 }
@@ -781,6 +784,8 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
     let store: AIProviderStore
     var analyzeStyle = false
     var fallbackProvider: AIProviderKind? = nil
+    var styleInstruction = ""
+    var onModelUsed: @MainActor (AIProviderConfig) -> Void = { _ in }
     var onProgress: @MainActor (String) -> Void = { _ in }
 
     func replaceText(
@@ -817,6 +822,9 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
                 await onProgress("风格分析不可用，使用图中原字作为参考…")
             }
         }
+        if !styleInstruction.isEmpty {
+            prompt = "风格微调要求：\(styleInstruction.prefix(120))。\n" + prompt
+        }
         let backup = fallbackProvider.flatMap { provider -> AIProviderConfig? in
             guard provider != config.provider, provider.supportsImageEditing,
                   !store.apiKey(for: provider).isEmpty else { return nil }
@@ -824,10 +832,12 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
         }
         let expected = newText.precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
         var recognized = ""
+        var unreadable: (image: UIImage, config: AIProviderConfig)?
         for attempt in 0..<2 {
             try Task.checkCancellation()
             let attemptConfig = attempt == 1 ? backup ?? config : config
             let attemptKey = attemptConfig.provider == config.provider ? apiKey : store.apiKey(for: attemptConfig.provider)
+            await onModelUsed(attemptConfig)
             var instruction = prompt
             if attempt == 1 {
                 instruction = "请逐字核对最终文字必须为「\(newText.prefix(160))」，保持字体、位置和周围图像。\n\(prompt)"
@@ -845,6 +855,10 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
             } catch {
                 try Task.checkCancellation()
                 if attempt == 0, backup != nil { continue }
+                if let unreadable {
+                    await onModelUsed(unreadable.config)
+                    throw ImageTextEditError.needsTextReview(unreadable.image)
+                }
                 throw error
             }
             await onProgress("对齐色彩并羽化融合…")
@@ -865,7 +879,9 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
             if recognized.precomposedStringWithCanonicalMapping.filter({ !$0.isWhitespace }) == expected {
                 return composed
             }
+            unreadable = recognized.allSatisfy(\.isWhitespace) ? (composed, attemptConfig) : nil
         }
+        if let unreadable { throw ImageTextEditError.needsTextReview(unreadable.image) }
         throw ImageTextEditError.textVerificationFailed(recognized)
     }
 }

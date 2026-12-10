@@ -50,13 +50,14 @@ struct TextEditSheet: View {
         sourceImage: UIImage,
         block: RecognizedTextBlock,
         aiStore: AIProviderStore,
+        initialText: String? = nil,
         onApply: @escaping (String, TextReplacementStyle, ImageEditEngineMode, Bool, AIProviderKind?) -> Void
     ) {
         self.sourceImage = sourceImage
         self.block = block
         self.aiStore = aiStore
         self.onApply = onApply
-        _newText = State(initialValue: block.currentText)
+        _newText = State(initialValue: initialText ?? block.currentText)
     }
 
     private var activeProvider: AIProviderKind {
@@ -275,7 +276,7 @@ struct TextEditSheet: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("应用保存") {
+                    Button("预览结果") {
                         previewTask?.cancel()
                         let backup = fallbackProvider.flatMap { fallbackOptions.contains($0) ? $0 : nil }
                         onApply(newText, currentStyle, engineMode, analyzeStyle, backup)
@@ -450,7 +451,7 @@ struct TextEditSheet: View {
                     .font(.caption)
                     .foregroundStyle(Color.orange)
             } else {
-                Text("已就绪，点击右上角「应用保存」将调用 \(activeProvider.displayName) 进行云端无痕局部重绘。")
+                Text("点击「预览结果」会调用 \(activeProvider.displayName) 重绘局部图。")
                     .font(.caption)
                     .foregroundStyle(Color.secondary)
             }
