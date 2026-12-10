@@ -57,16 +57,13 @@ jobs:
           cat <<EOF > release-notes.md
           ## SnapOCR ${TAG}
 
-          ### 更新内容
-          - **Supabase 云端认证开箱即用**：App 默认接入 Supabase 云端并预置公开项目配置（无需手动粘贴地址和 Key），已全面兼容新版 `sb_publishable_` 密钥格式
-          - **6 位真实邮箱验证码登录已打通**：已配置 Foxmail/QQ 邮箱 SMTP 发信与中文 6 位验证码邮件模板，安装即可实测真实邮箱注册/登录/注销
-          - **阿里云短信 6 位验证码云端预置**：Supabase 手机 SMS OTP 已设为 6 位，内置阿里云短信边缘函数（含已通过模板 `SMS_340560546`）
-          - **完整核心体验**：离线 Vision OCR、8 种艺术字体与局部差异改字、预览图全屏双指缩放、内嵌式动画+视频教程、3 秒品牌开屏页
+          ### 更新内容（iOS + Android 双端同步发布）
+          - **全新 Android 同步版（`SnapOCR-Android.apk`）**：基于 Kotlin + Jetpack Compose + ML Kit 离线中文 OCR，完整对齐 iOS 全部核心功能（3 秒品牌开屏页、离线识字、原位改字与实时分屏预览、全屏双指缩放、艺术字与渐变/描边/阴影、多模型 AI 与内嵌教程、Supabase 6 位云端账号互通）
+          - **iOS 同步包（`SnapOCR.ipa`）**：与 Android 端共用同一套 Supabase 云端 6 位邮箱/手机认证体系，开箱即用
 
-          ### 安装方式（Windows 免费装机）
-          1. 直接点击下方 **Assets** 中的 SnapOCR.ipa 下载
-          2. 使用 [Sideloadly](https://sideloadly.io) 将 SnapOCR.ipa 拖入并填入 Apple ID 覆盖安装到 iPhone
-          3. 手机进入 **设置 -> 通用 -> VPN 与设备管理** 信任开发者证书即可打开使用
+          ### 安装方式
+          - **Android 手机**：直接下载下方 **Assets** 中的 `SnapOCR-Android.apk` 点开安装即可
+          - **iPhone 手机（Windows 免费装机）**：下载 `SnapOCR.ipa` → 用 [Sideloadly](https://sideloadly.io) 覆盖安装 → 信任开发者证书即可使用
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" SnapOCR.ipa --clobber

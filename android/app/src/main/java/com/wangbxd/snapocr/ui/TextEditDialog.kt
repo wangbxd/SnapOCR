@@ -1,0 +1,501 @@
+package com.wangbxd.snapocr.ui
+
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.wangbxd.snapocr.model.ImageEditEngineMode
+import com.wangbxd.snapocr.model.RecognizedTextBlock
+import com.wangbxd.snapocr.model.ReplacementFontFamily
+import com.wangbxd.snapocr.model.ReplacementTextAlignment
+import com.wangbxd.snapocr.model.TextReplacementStyle
+import com.wangbxd.snapocr.service.AIProviderStore
+import com.wangbxd.snapocr.service.ImageTextEditor
+import kotlinx.coroutines.delay
+import kotlin.math.max
+import kotlin.math.min
+
+private val swatchColors = listOf(
+    AndroidColor.WHITE,
+    AndroidColor.BLACK,
+    AndroidColor.rgb(220, 38, 38),
+    AndroidColor.rgb(245, 158, 11),
+    AndroidColor.rgb(37, 99, 235),
+    AndroidColor.rgb(16, 185, 129)
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TextEditDialog(
+    sourceBitmap: Bitmap,
+    block: RecognizedTextBlock,
+    aiStore: AIProviderStore,
+    onDismiss: () -> Unit,
+    onOpenAISettings: () -> Unit,
+    onOpenGuide: () -> Unit,
+    onApply: (String, TextReplacementStyle, ImageEditEngineMode) -> Unit
+) {
+    var newText by remember { mutableStateOf(block.currentText) }
+    var engineMode by remember { mutableStateOf(ImageEditEngineMode.LOCAL) }
+    var style by remember { mutableStateOf(TextReplacementStyle()) }
+    var hasUserEdited by remember { mutableStateOf(false) }
+
+    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var isRendering by remember { mutableStateOf(false) }
+    var showOriginal by remember { mutableStateOf(false) }
+    var zoomToTarget by remember { mutableStateOf(true) }
+    var showFullScreen by remember { mutableStateOf(false) }
+
+    // Debounced live rendering ONLY after user actually edits
+    LaunchedEffect(newText, style, engineMode, hasUserEdited) {
+        if (!hasUserEdited || engineMode != ImageEditEngineMode.LOCAL) return@LaunchedEffect
+        delay(100L)
+        isRendering = true
+        previewBitmap = runCatching {
+            ImageTextEditor.replaceTextLocal(sourceBitmap, block, newText, style)
+        }.getOrNull()
+        isRendering = false
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("原位改字（实时预览）", fontSize = 17.sp) },
+                    navigationIcon = {
+                        TextButton(onClick = onDismiss) { Text("取消") }
+                    },
+                    actions = {
+                        Button(
+                            onClick = { onApply(newText, style, engineMode) },
+                            enabled = newText.trim().isNotEmpty(),
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) { Text("应用保存") }
+                    }
+                )
+            }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                // Top Split Live Preview Canvas
+                val activeFull = if (showOriginal) sourceBitmap else (previewBitmap ?: sourceBitmap)
+                val displayBmp = remember(activeFull, zoomToTarget) {
+                    if (zoomToTarget) cropTargetPreview(activeFull, block) else activeFull
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(230.dp)
+                        .background(Color(0xFF141820))
+                        .clickable { showFullScreen = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = displayBmp.asImageBitmap(),
+                        contentDescription = "Preview",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(10.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (showOriginal) "原图对比" else if (hasUserEdited) "实时预览（点图全屏）" else "原图（点图全屏）",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = if (zoomToTarget) "看全图" else "局部放大",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f))
+                                    .clickable { zoomToTarget = !zoomToTarget }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                            if (hasUserEdited && engineMode == ImageEditEngineMode.LOCAL) {
+                                Text(
+                                    text = if (showOriginal) "看改后" else "对比原图",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.55f))
+                                        .clickable { showOriginal = !showOriginal }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.Fullscreen,
+                                contentDescription = "Full screen",
+                                tint = Color.White,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f))
+                                    .padding(3.dp)
+                            )
+                        }
+                    }
+
+                    if (isRendering) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(8.dp)
+                                .size(22.dp),
+                            strokeWidth = 2.dp
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
+                // Bottom Controls
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("原文字：${block.originalText}", fontSize = 12.sp, color = Color.Gray)
+                    OutlinedTextField(
+                        value = newText,
+                        onValueChange = { newText = it; hasUserEdited = true },
+                        label = { Text("输入要替换的新文字") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ImageEditEngineMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = engineMode == mode,
+                                onClick = { engineMode = mode },
+                                label = { Text(mode.label) }
+                            )
+                        }
+                    }
+
+                    if (engineMode == ImageEditEngineMode.AI) {
+                        val provider = aiStore.selectedProvider
+                        val hasKey = aiStore.activeApiKey.isNotBlank()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("当前 AI 服务商：${provider.displayName}", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = when {
+                                    !provider.supportsImageEditing -> "${provider.displayName} 暂不支持直接修图，请切换至豆包或 ChatGPT。"
+                                    !hasKey -> "尚未填写 API Key，请先配置。"
+                                    else -> "已就绪，点击右上角「应用保存」调用云端无痕重绘。"
+                                },
+                                fontSize = 12.sp,
+                                color = if (provider.supportsImageEditing && hasKey) Color.Gray else Color(0xFFD97706)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = onOpenAISettings, modifier = Modifier.weight(1f)) {
+                                    Text("配置 / 切换 AI", fontSize = 12.sp)
+                                }
+                                OutlinedButton(onClick = onOpenGuide, modifier = Modifier.weight(1f)) {
+                                    Text("获取教程", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    } else {
+                        Text("艺术字风格", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ReplacementFontFamily.entries.forEach { fam ->
+                                FilterChip(
+                                    selected = style.fontFamily == fam,
+                                    onClick = { style = style.copy(fontFamily = fam); hasUserEdited = true },
+                                    label = { Text(fam.label) }
+                                )
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ReplacementTextAlignment.entries.forEach { align ->
+                                FilterChip(
+                                    selected = style.alignment == align,
+                                    onClick = { style = style.copy(alignment = align); hasUserEdited = true },
+                                    label = { Text(align.label) }
+                                )
+                            }
+                        }
+
+                        LabeledSlider("字号缩放", "${(style.fontSizeScale * 100).toInt()}%", style.fontSizeScale, 0.6f..1.6f) {
+                            style = style.copy(fontSizeScale = it); hasUserEdited = true
+                        }
+                        LabeledSlider("字间距", "%.1f".format(style.letterSpacing), style.letterSpacing, -2f..10f) {
+                            style = style.copy(letterSpacing = it); hasUserEdited = true
+                        }
+                        LabeledSlider("旋转角度", "%+.0f°".format(style.rotationOffsetDegrees), style.rotationOffsetDegrees, -45f..45f) {
+                            style = style.copy(rotationOffsetDegrees = it); hasUserEdited = true
+                        }
+                        LabeledSlider("艺术斜体", "%+.0f%%".format(style.italicSkew * 100), style.italicSkew, -0.35f..0.35f) {
+                            style = style.copy(italicSkew = it); hasUserEdited = true
+                        }
+                        LabeledSlider("自然柔和度", "${(style.blendSoftness * 100).toInt()}%", style.blendSoftness, 0f..1f) {
+                            style = style.copy(blendSoftness = it); hasUserEdited = true
+                        }
+                        LabeledSlider("水平微调", "%.0f%%".format(style.offsetX * 100), style.offsetX, -0.4f..0.4f) {
+                            style = style.copy(offsetX = it); hasUserEdited = true
+                        }
+                        LabeledSlider("垂直微调", "%.0f%%".format(style.offsetY * 100), style.offsetY, -0.4f..0.4f) {
+                            style = style.copy(offsetY = it); hasUserEdited = true
+                        }
+
+                        ToggleRow("粗体加厚", style.isBold) { style = style.copy(isBold = it); hasUserEdited = true }
+                        ToggleRow("双色渐变艺术字", style.gradientEnabled) { style = style.copy(gradientEnabled = it); hasUserEdited = true }
+                        ToggleRow("文字外描边", style.strokeEnabled) { style = style.copy(strokeEnabled = it); hasUserEdited = true }
+                        ToggleRow("立体阴影", style.shadowEnabled) { style = style.copy(shadowEnabled = it); hasUserEdited = true }
+                        ToggleRow("霓虹外发光", style.neonGlowEnabled) { style = style.copy(neonGlowEnabled = it); hasUserEdited = true }
+
+                        Text("自定义文字颜色（默认自动取原字色）", fontSize = 13.sp, color = Color.Gray)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            FilterChip(
+                                selected = style.customColor == null,
+                                onClick = { style = style.copy(customColor = null); hasUserEdited = true },
+                                label = { Text("自动") }
+                            )
+                            swatchColors.forEach { c ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(c))
+                                        .border(
+                                            width = if (style.customColor == c) 3.dp else 1.dp,
+                                            color = if (style.customColor == c) MaterialTheme.colorScheme.primary else Color.Gray,
+                                            shape = CircleShape
+                                        )
+                                        .clickable { style = style.copy(customColor = c); hasUserEdited = true }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showFullScreen) {
+        FullScreenZoomDialog(
+            originalBitmap = sourceBitmap,
+            editedBitmap = previewBitmap ?: sourceBitmap,
+            onDismiss = { showFullScreen = false }
+        )
+    }
+}
+
+@Composable
+private fun LabeledSlider(
+    title: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit
+) {
+    Column {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(title, fontSize = 13.sp)
+            Text(valueText, fontSize = 12.sp, color = Color.Gray)
+        }
+        Slider(value = value, onValueChange = onChange, valueRange = range)
+    }
+}
+
+@Composable
+private fun ToggleRow(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, fontSize = 14.sp)
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+private fun cropTargetPreview(bitmap: Bitmap, block: RecognizedTextBlock): Bitmap {
+    val rect = block.boundingBox
+    val marginX = max(rect.width() * 0.9f, bitmap.width * 0.14f)
+    val marginY = max(rect.height() * 2.4f, bitmap.height * 0.12f)
+    val left = max(0, (rect.left - marginX).toInt())
+    val top = max(0, (rect.top - marginY).toInt())
+    val right = min(bitmap.width, (rect.right + marginX).toInt())
+    val bottom = min(bitmap.height, (rect.bottom + marginY).toInt())
+    val w = right - left
+    val h = bottom - top
+    return if (w > 10 && h > 10) Bitmap.createBitmap(bitmap, left, top, w, h) else bitmap
+}
+
+@Composable
+fun FullScreenZoomDialog(
+    originalBitmap: Bitmap,
+    editedBitmap: Bitmap,
+    onDismiss: () -> Unit
+) {
+    var showOriginal by remember { mutableStateOf(false) }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        scale = (scale * zoom).coerceIn(1f, 5f)
+                        if (scale > 1f) {
+                            offsetX += pan.x
+                            offsetY += pan.y
+                        } else {
+                            offsetX = 0f
+                            offsetY = 0f
+                        }
+                    }
+                }
+        ) {
+            Image(
+                bitmap = (if (showOriginal) originalBitmap else editedBitmap).asImageBitmap(),
+                contentDescription = "Full screen zoom",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offsetX,
+                        translationY = offsetY
+                    )
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.2f))
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                }
+                OutlinedButton(onClick = { showOriginal = !showOriginal }) {
+                    Icon(Icons.Default.Visibility, contentDescription = null, tint = Color.White)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (showOriginal) "看改后" else "对比原图", color = Color.White)
+                }
+            }
+
+            Text(
+                text = "双指缩放（最高 5×）· 拖动查看细节",
+                color = Color.White.copy(alpha = 0.75f),
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 24.dp)
+            )
+        }
+    }
+}

@@ -20,6 +20,7 @@
 ## 文档
 
 - [AI 交接与开发指南 (AGENTS.md)](AGENTS.md)
+- [V0.3.0 安卓端同步方案](docs/V0.3.0-android-plan.md)
 - [V0.2.1 云端认证开箱即用方案](docs/V0.2.1-plan.md)
 - [Supabase 保活、备份与阿里云短信对接指南](docs/supabase-aliyun-setup.md)
 - [V0.2.0 艺术字、内嵌教程与用户中心方案](docs/V0.2.0-plan.md)

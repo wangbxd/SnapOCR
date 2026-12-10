@@ -7,7 +7,9 @@
 ## 1. 项目概览
 
 - **项目名称**：SnapOCR（应用显示名：`拍照识字`）
-- **平台与技术栈**：iOS 16.0+，Swift 5，SwiftUI，Apple 原生 `Vision` / `CoreGraphics` / `Security (Keychain)`，**零第三方依赖**。
+- **平台与技术栈**：
+  - **iOS 端**：iOS 16.0+，Swift 5，SwiftUI，Apple 原生 `Vision` / `CoreGraphics` / `Security (Keychain)`，**零第三方依赖**。
+  - **Android 端（`android/`）**：Android 7.0+ (API 24+)，Kotlin，Jetpack Compose (Material 3)，Google ML Kit 离线中文 OCR（`text-recognition-chinese`），与 iOS 端共用同一套 Supabase 云端账号体系与 GitHub Releases 自动打包流程（`SnapOCR-Android.apk`）。
 - **GitHub 仓库**：`https://github.com/wangbxd/SnapOCR`（SSH：`git@github.com:wangbxd/SnapOCR.git`）
 - **核心功能**：
   1. **拍照识字 & 相册选图**：基于 `VNRecognizeTextRequest`（`.accurate` + `zh-Hans`/`zh-Hant`/`en-US` + 语言纠错）离线识别文字及精确坐标（`boundingBox`）。
@@ -53,8 +55,10 @@ d:\app\
 ├── .env.local                             # 仅本机存放（已 gitignore，含 DB 密码/SMTP 授权码/阿里云 Key，严禁提交 Git）
 ├── .github/workflows/
 │   ├── ios-build.yml                      # macOS 自动编译、打 SnapOCR.ipa、tag 自动发 GitHub Release
+│   ├── android-build.yml                  # Ubuntu 自动编译、打 SnapOCR-Android.apk、tag 自动附到 GitHub Release
 │   ├── supabase-keepalive.yml             # 每 3 天自动 ping Supabase 防止 Free 版 7 天休眠
 │   └── supabase-backup.yml                # 每周日自动 pg_dump 导出备份（支持 AES-256 加密，留存 90 天）
+├── android/                               # Android 端工程（Kotlin + Jetpack Compose + ML Kit 离线中文 OCR）
 ├── supabase/functions/send-aliyun-sms/
 │   └── index.ts                           # Supabase Send SMS Hook 边缘函数，直连阿里云短信（Dysmsapi）
 ├── SnapOCR.xcodeproj/
@@ -147,6 +151,7 @@ d:\app\
       - Supabase Edge Function Secrets 已写入 **3 / 4**：`ALIYUN_SMS_TEMPLATE_CODE`（`SMS_340560546`，阿里云免费赠送已通过）、`ALIYUN_ACCESS_KEY_ID`、`ALIYUN_ACCESS_KEY_SECRET`。
       - **唯一剩余外部条件**：阿里云国内短信强制要求企业营业执照资质报备签名（个人账号自用资质被拒）；未来拿到审核通过的企业短信签名后，在 Supabase `Edge Functions → Secrets` 补填 `ALIYUN_SMS_SIGN_NAME`（不带 `【】`）即刻生效，App 无需重打（若个人免执照发国内短信可改接 Twilio）。
   - **已发布 `v0.2.1`（详见 `docs/V0.2.1-plan.md`）**：App 默认启用 Supabase 云端认证并预置公开 URL/Publishable Key，开箱即用 6 位真实邮箱验证码登录。
+  - **进行中 `v0.3.0`（详见 `docs/V0.3.0-android-plan.md`）**：同步推出 Android 版（`android/`），对齐 iOS 全部核心功能并新增 `.github/workflows/android-build.yml` 自动打包发布 `SnapOCR-Android.apk`。
 - **后续可迭代方向（V0.2+）**：
   - 识别与修图历史记录本地持久化（查看/重新编辑/删除）
   - 拍照/选图前的图片裁剪与旋转预处理
