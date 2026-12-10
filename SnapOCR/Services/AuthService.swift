@@ -139,7 +139,9 @@ final class AuthManager: ObservableObject {
             request.timeoutInterval = 25
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue(anonKey, forHTTPHeaderField: "apikey")
-            request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+            if !anonKey.hasPrefix("sb_publishable_") {
+                request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+            }
             request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -212,7 +214,9 @@ final class AuthManager: ObservableObject {
             request.timeoutInterval = 25
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue(anonKey, forHTTPHeaderField: "apikey")
-            request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+            if !anonKey.hasPrefix("sb_publishable_") {
+                request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+            }
             request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
             let (data, response) = try await URLSession.shared.data(for: request)

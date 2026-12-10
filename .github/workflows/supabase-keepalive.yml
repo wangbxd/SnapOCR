@@ -30,6 +30,5 @@ jobs:
           echo "Pinging Supabase REST endpoint..."
           curl -fsSL \
             -H "apikey: $SUPABASE_ANON_KEY" \
-            -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
             "$BASE_URL/rest/v1/" >/dev/null
           echo "Supabase keep-alive succeeded!"
