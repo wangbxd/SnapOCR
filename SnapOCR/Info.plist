@@ -41,6 +41,14 @@
 	<string>需要访问相册以选择图片进行文字识别</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>需要将修图后的图片保存到系统相册</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>googlechrome</string>
+		<string>googlechromes</string>
+		<string>microsoft-edge-https</string>
+		<string>firefox</string>
+		<string>quark</string>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

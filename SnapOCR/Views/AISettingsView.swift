@@ -28,7 +28,7 @@ struct AISettingsView: View {
     @State private var showAPIKeyGuide: Bool = false
 
     private var isCustomProvider: Bool {
-        store.selectedProvider == .custom || store.selectedProvider == .wanx
+        store.selectedProvider == .custom
     }
 
     private var availableChatOptions: [String] {
@@ -310,7 +310,7 @@ struct AISettingsView: View {
 
     private func loadFields(for provider: AIProviderKind) {
         let cfg = store.config(for: provider)
-        baseURL = (provider == .custom || provider == .wanx) ? cfg.baseURL : provider.defaultBaseURL
+        baseURL = (provider == .custom) ? cfg.baseURL : provider.defaultBaseURL
         chatModel = cfg.chatModel
         imageEditModel = cfg.imageEditModel
         apiKeyInput = store.apiKey(for: provider)

@@ -1,24 +1,36 @@
+import AVKit
 import SwiftUI
+import UIKit
 
 struct APIKeyGuideView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selectedTab: GuideProvider
-    @State private var webDestination: InAppWebDestination?
 
-    // Built-in animated walkthrough player state
+    // Native MP4 Video Player state (downloads & caches from Supabase public `tutorials/{id}.mp4` or local bundle)
+    @State private var avPlayer: AVPlayer?
+    @State private var isLoadingVideo: Bool = false
+    @State private var videoDownloadStatus: String?
+    @State private var videoLoadTask: Task<Void, Never>?
+
+    // Fallback animated walkthrough state when MP4 is not yet uploaded
     @State private var currentStepIndex: Int = 0
     @State private var isPlayingDemo: Bool = true
     @State private var stepProgress: Double = 0.0
     @State private var pulseHighlight: Bool = false
     @State private var playerTask: Task<Void, Never>?
-    private let isWanx: Bool
+
+    // External Browser Picker state
+    @State private var pendingExternalURL: URL?
+    @State private var showBrowserPicker: Bool = false
+    @State private var copyToast: String?
 
     init(initialProvider: AIProviderKind = .doubao) {
-        isWanx = initialProvider == .wanx
         switch initialProvider {
         case .deepSeek:
             _selectedTab = State(initialValue: .deepSeek)
-        case .doubao, .wanx:
+        case .wanx:
+            _selectedTab = State(initialValue: .wanx)
+        case .doubao:
             _selectedTab = State(initialValue: .doubao)
         case .openAI, .custom:
             _selectedTab = State(initialValue: .openAI)
@@ -26,23 +38,6 @@ struct APIKeyGuideView: View {
     }
 
     var body: some View {
-        if isWanx {
-            NavigationStack {
-                Form {
-                    Text("在阿里云百炼北京地域创建 API Key，然后在 AI 设置中选择通义万相并粘贴密钥。")
-                    Link("打开百炼 API Key 文档", destination: URL(string: "https://help.aliyun.com/zh/model-studio/get-api-key")!)
-                }
-                .navigationTitle("阿里云百炼 API Key")
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
-                }
-            }
-        } else {
-            existingGuide
-        }
-    }
-
-    private var existingGuide: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -52,13 +47,14 @@ struct APIKeyGuideView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .onChange(of: selectedTab) { _ in
+                    .onChange(of: selectedTab) { _, newTab in
                         currentStepIndex = 0
                         stepProgress = 0
+                        loadTutorialVideo(for: newTab)
                     }
 
-                    // Built-in In-App Animated Step-by-Step Video Player
-                    animatedWalkthroughPlayer(for: selectedTab)
+                    // Top Video Area: Real cached MP4 VideoPlayer (fallback to interactive walkthrough if MP4 not uploaded yet)
+                    tutorialVideoSection(for: selectedTab)
 
                     overviewCard(for: selectedTab)
                     quickLinksCard(for: selectedTab)
@@ -75,20 +71,129 @@ struct APIKeyGuideView: View {
                     Button("完成") { dismiss() }
                 }
             }
-            .sheet(item: $webDestination) { destination in
-                InAppWebView(url: destination.url)
-                    .ignoresSafeArea()
+            .confirmationDialog("选择浏览器打开", isPresented: $showBrowserPicker, titleVisibility: .visible) {
+                if let targetURL = pendingExternalURL {
+                    ForEach(ExternalBrowserOption.availableOptions(), id: \.id) { browser in
+                        Button(browser.title) {
+                            browser.open(targetURL)
+                        }
+                    }
+                    Button("复制链接") {
+                        UIPasteboard.general.string = targetURL.absoluteString
+                        copyToast = "链接已复制到剪贴板"
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                            copyToast = nil
+                        }
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                if let targetURL = pendingExternalURL {
+                    Text(targetURL.host ?? targetURL.absoluteString)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let toast = copyToast {
+                    Text(toast)
+                        .font(.caption)
+                        .fontWeight(.medium)
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.black.opacity(0.8), in: Capsule())
+                        .padding(.bottom, 20)
+                }
             }
             .onAppear {
                 startDemoLoop()
+                loadTutorialVideo(for: selectedTab)
             }
             .onDisappear {
                 playerTask?.cancel()
+                videoLoadTask?.cancel()
+                avPlayer?.pause()
+                avPlayer = nil
             }
         }
     }
 
-    // MARK: - Built-in Animated Walkthrough Player
+    // MARK: - Top Native MP4 Video Player (with Offline Cache & Walkthrough Fallback)
+
+    @ViewBuilder
+    private func tutorialVideoSection(for provider: GuideProvider) -> some View {
+        if let player = avPlayer {
+            VStack(spacing: 0) {
+                VideoPlayer(player: player)
+                    .frame(height: 220)
+                    .background(Color.black)
+
+                HStack {
+                    Label("本地已缓存实录视频 · \(provider.shortTitle)", systemImage: "checkmark.circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(Color.green)
+                    Spacer()
+                    Button {
+                        requestOpenInBrowser(provider.bilibiliVideoURL)
+                    } label: {
+                        Text("浏览器看更多")
+                            .font(.caption2)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color(.secondarySystemGroupedBackground))
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 4)
+        } else {
+            VStack(spacing: 6) {
+                animatedWalkthroughPlayer(for: provider)
+                if isLoadingVideo {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("正在检查并下载离线实录视频…")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let note = videoDownloadStatus {
+                    Text(note)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func loadTutorialVideo(for provider: GuideProvider) {
+        videoLoadTask?.cancel()
+        avPlayer?.pause()
+        avPlayer = nil
+        videoDownloadStatus = nil
+
+        // 1. Check bundled MP4 or locally cached MP4 first (instant offline playback)
+        if let localURL = TutorialVideoStore.existingLocalVideoURL(for: provider.videoSlug) {
+            avPlayer = AVPlayer(url: localURL)
+            return
+        }
+
+        // 2. Try downloading from Supabase public `tutorials/{slug}.mp4`
+        isLoadingVideo = true
+        videoLoadTask = Task {
+            let downloaded = await TutorialVideoStore.downloadAndCacheIfAvailable(slug: provider.videoSlug)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                isLoadingVideo = false
+                if let fileURL = downloaded, selectedTab == provider {
+                    avPlayer = AVPlayer(url: fileURL)
+                } else if selectedTab == provider {
+                    videoDownloadStatus = "云端暂未上传 \(provider.shortTitle) 实录视频（上传至 Supabase tutorials/\(provider.videoSlug).mp4 后自动缓存播放），下方可直接在浏览器看实录。"
+                }
+            }
+        }
+    }
+
+    // MARK: - Built-in Animated Walkthrough Fallback
 
     private func animatedWalkthroughPlayer(for provider: GuideProvider) -> some View {
         let steps = provider.steps
@@ -96,7 +201,6 @@ struct APIKeyGuideView: View {
         let activeStep = steps[safeIdx]
 
         return VStack(spacing: 0) {
-            // Mock Video Screen
             ZStack {
                 LinearGradient(
                     colors: [Color(red: 0.08, green: 0.11, blue: 0.18), provider.accentColor.opacity(0.65)],
@@ -106,7 +210,7 @@ struct APIKeyGuideView: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Label("内置动画演示 · \(provider.shortTitle)", systemImage: "film")
+                        Label("步骤演示 · \(provider.shortTitle)", systemImage: "film")
                             .font(.caption2)
                             .fontWeight(.semibold)
                             .foregroundStyle(Color.white.opacity(0.9))
@@ -125,7 +229,6 @@ struct APIKeyGuideView: View {
 
                     Spacer()
 
-                    // Visual Step Stage
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
                             Image(systemName: activeStep.visualIcon)
@@ -169,7 +272,6 @@ struct APIKeyGuideView: View {
             }
             .frame(height: 210)
 
-            // Player Controls & Timeline
             VStack(spacing: 8) {
                 HStack(spacing: 4) {
                     ForEach(0..<steps.count, id: \.self) { idx in
@@ -218,9 +320,9 @@ struct APIKeyGuideView: View {
                     Spacer()
 
                     Button {
-                        openInApp(provider.bilibiliVideoURL)
+                        requestOpenInBrowser(provider.bilibiliVideoURL)
                     } label: {
-                        Label("App内播实录视频", systemImage: "play.tv")
+                        Label("浏览器看实录视频", systemImage: "safari")
                             .font(.caption2)
                             .fontWeight(.semibold)
                             .foregroundStyle(Color.white)
@@ -248,11 +350,11 @@ struct APIKeyGuideView: View {
         playerTask?.cancel()
         playerTask = Task {
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 100_000_000) // 0.1s tick
+                try? await Task.sleep(nanoseconds: 100_000_000)
                 guard !Task.isCancelled else { break }
                 await MainActor.run {
-                    guard isPlayingDemo else { return }
-                    stepProgress += 0.028 // ~3.5s per step
+                    guard isPlayingDemo && avPlayer == nil else { return }
+                    stepProgress += 0.028
                     if Int(stepProgress * 10) % 4 == 0 {
                         withAnimation(.easeInOut(duration: 0.35)) {
                             pulseHighlight.toggle()
@@ -268,13 +370,13 @@ struct APIKeyGuideView: View {
         }
     }
 
-    private func openInApp(_ urlString: String) {
-        if let url = URL(string: urlString) {
-            webDestination = InAppWebDestination(url: url)
-        }
+    private func requestOpenInBrowser(_ urlString: String) {
+        guard let url = URL(string: urlString) else { return }
+        pendingExternalURL = url
+        showBrowserPicker = true
     }
 
-    // MARK: - Overview & Embedded Web Buttons
+    // MARK: - Overview & External Browser Links
 
     private func overviewCard(for provider: GuideProvider) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -304,19 +406,19 @@ struct APIKeyGuideView: View {
 
     private func quickLinksCard(for provider: GuideProvider) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("App 内直接打开（不跳出应用）")
+            Text("在浏览器中打开（可自选浏览器）")
                 .font(.subheadline)
                 .fontWeight(.semibold)
 
             Button {
-                openInApp(provider.consoleURL)
+                requestOpenInBrowser(provider.consoleURL)
             } label: {
                 HStack {
                     Image(systemName: "key.fill")
-                    Text("在 App 内打开 \(provider.shortTitle) 官方控制台")
+                    Text("跳转浏览器打开 \(provider.shortTitle) 官方控制台")
                         .fontWeight(.medium)
                     Spacer()
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "arrow.up.right.square")
                 }
                 .padding(.vertical, 10)
                 .padding(.horizontal, 12)
@@ -326,11 +428,11 @@ struct APIKeyGuideView: View {
 
             HStack(spacing: 10) {
                 Button {
-                    openInApp(provider.bilibiliVideoURL)
+                    requestOpenInBrowser(provider.bilibiliVideoURL)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "play.tv.fill")
-                        Text("内嵌播 B站教程")
+                        Text("浏览器看 B站教程")
                             .font(.subheadline)
                             .fontWeight(.medium)
                     }
@@ -341,11 +443,11 @@ struct APIKeyGuideView: View {
                 }
 
                 Button {
-                    openInApp(provider.youtubeVideoURL)
+                    requestOpenInBrowser(provider.youtubeVideoURL)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "play.rectangle.fill")
-                        Text("内嵌播 YouTube")
+                        Text("浏览器看 YouTube")
                             .font(.subheadline)
                             .fontWeight(.medium)
                     }
@@ -448,6 +550,106 @@ struct APIKeyGuideView: View {
     }
 }
 
+// MARK: - Local & Cloud Tutorial MP4 Cache
+
+private enum TutorialVideoStore {
+    private static var cacheDirectory: URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let dir = caches.appendingPathComponent("SnapOCRTutorials", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    static func existingLocalVideoURL(for slug: String) -> URL? {
+        if let bundled = Bundle.main.url(forResource: "tutorial_\(slug)", withExtension: "mp4") {
+            return bundled
+        }
+        let cached = cacheDirectory.appendingPathComponent("\(slug).mp4")
+        if FileManager.default.fileExists(atPath: cached.path) {
+            return cached
+        }
+        return nil
+    }
+
+    static func downloadAndCacheIfAvailable(slug: String) async -> URL? {
+        let root = AuthManager.shared.supabaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let remoteURL = URL(string: "\(root)/storage/v1/object/public/tutorials/\(slug).mp4") else {
+            return nil
+        }
+        var request = URLRequest(url: remoteURL, timeoutInterval: 20)
+        request.httpMethod = "GET"
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  data.count > 10_000 else {
+                return nil
+            }
+            let target = cacheDirectory.appendingPathComponent("\(slug).mp4")
+            try data.write(to: target, options: .atomic)
+            return target
+        } catch {
+            return nil
+        }
+    }
+}
+
+// MARK: - External Browser Picker
+
+private enum ExternalBrowserOption: String, CaseIterable, Identifiable {
+    case safari
+    case chrome
+    case edge
+    case firefox
+    case quark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .safari: return "Safari 浏览器（默认）"
+        case .chrome: return "Google Chrome"
+        case .edge: return "Microsoft Edge"
+        case .firefox: return "Firefox"
+        case .quark: return "夸克浏览器"
+        }
+    }
+
+    static func availableOptions() -> [ExternalBrowserOption] {
+        var result: [ExternalBrowserOption] = [.safari]
+        let app = UIApplication.shared
+        if let u = URL(string: "googlechromes://"), app.canOpenURL(u) { result.append(.chrome) }
+        if let u = URL(string: "microsoft-edge-https://"), app.canOpenURL(u) { result.append(.edge) }
+        if let u = URL(string: "firefox://"), app.canOpenURL(u) { result.append(.firefox) }
+        if let u = URL(string: "quark://"), app.canOpenURL(u) { result.append(.quark) }
+        return result
+    }
+
+    func open(_ url: URL) {
+        let app = UIApplication.shared
+        switch self {
+        case .safari:
+            app.open(url)
+        case .chrome:
+            let replaced = url.absoluteString
+                .replacingOccurrences(of: "https://", with: "googlechromes://")
+                .replacingOccurrences(of: "http://", with: "googlechrome://")
+            app.open(URL(string: replaced) ?? url)
+        case .edge:
+            let replaced = url.absoluteString.replacingOccurrences(of: "https://", with: "microsoft-edge-https://")
+            app.open(URL(string: replaced) ?? url)
+        case .firefox:
+            let encoded = url.absoluteString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? url.absoluteString
+            app.open(URL(string: "firefox://open-url?url=\(encoded)") ?? url)
+        case .quark:
+            let encoded = url.absoluteString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? url.absoluteString
+            app.open(URL(string: "quark://\(encoded)") ?? url)
+        }
+    }
+}
+
 // MARK: - Guide Data Model
 
 private struct GuideStep {
@@ -459,14 +661,17 @@ private struct GuideStep {
 
 private enum GuideProvider: String, CaseIterable, Identifiable {
     case doubao
+    case wanx
     case deepSeek
     case openAI
 
     var id: String { rawValue }
+    var videoSlug: String { rawValue.lowercased() }
 
     var shortTitle: String {
         switch self {
-        case .doubao: return "豆包（推荐）"
+        case .doubao: return "豆包"
+        case .wanx: return "通义万相"
         case .deepSeek: return "DeepSeek"
         case .openAI: return "ChatGPT"
         }
@@ -475,6 +680,7 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
     var fullTitle: String {
         switch self {
         case .doubao: return "豆包 · 火山引擎方舟（Ark）"
+        case .wanx: return "通义万相 · 阿里云百炼（DashScope）"
         case .deepSeek: return "DeepSeek 开放平台"
         case .openAI: return "OpenAI Platform（ChatGPT API）"
         }
@@ -483,6 +689,7 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .doubao: return "国内直连最快，一站式支持文字增强 + AI 无痕改字"
+        case .wanx: return "阿里云官方平台，支持千问视觉诊断与通义万相蒙版局部重绘"
         case .deepSeek: return "中文理解极强、价格极低，适合文字纠错/翻译/总结"
         case .openAI: return "综合图文编辑效果顶尖（gpt-image-1 + gpt-4o）"
         }
@@ -491,6 +698,7 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
     var iconName: String {
         switch self {
         case .doubao: return "flame.fill"
+        case .wanx: return "cloud.fill"
         case .deepSeek: return "brain.head.profile"
         case .openAI: return "sparkles"
         }
@@ -499,6 +707,7 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
     var accentColor: Color {
         switch self {
         case .doubao: return .blue
+        case .wanx: return .orange
         case .deepSeek: return .indigo
         case .openAI: return .teal
         }
@@ -513,6 +722,7 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
     var costTag: String {
         switch self {
         case .doubao: return "新号有免费额度"
+        case .wanx: return "新号送免费额度"
         case .deepSeek: return "几元可用很久"
         case .openAI: return "最低充值 $5"
         }
@@ -521,6 +731,7 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
     var consoleURL: String {
         switch self {
         case .doubao: return "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey"
+        case .wanx: return "https://bailian.console.aliyun.com/?apiKey=1#/api-key"
         case .deepSeek: return "https://platform.deepseek.com/api_keys"
         case .openAI: return "https://platform.openai.com/api-keys"
         }
@@ -530,6 +741,8 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
         switch self {
         case .doubao:
             return "https://search.bilibili.com/all?keyword=%E7%81%AB%E5%B1%B1%E5%BC%95%E6%93%8E%E8%B1%86%E5%8C%85API%20Key%E8%8E%B7%E5%8F%96%E6%95%99%E7%A8%8B"
+        case .wanx:
+            return "https://search.bilibili.com/all?keyword=%E9%98%BF%E9%87%8C%E4%BA%91%E7%99%BE%E7%82%BC%20%E9%80%9A%E4%B9%89%E4%B8%87%E7%9B%B8%20API%20Key%E8%8E%B7%E5%8F%96%E6%95%99%E7%A8%8B"
         case .deepSeek:
             return "https://search.bilibili.com/all?keyword=DeepSeek%20API%20Key%E8%8E%B7%E5%8F%96%E6%95%99%E7%A8%8B"
         case .openAI:
@@ -541,6 +754,8 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
         switch self {
         case .doubao:
             return "https://www.youtube.com/results?search_query=%E7%81%AB%E5%B1%B1%E5%BC%95%E6%93%8E+%E8%B1%86%E5%8C%85+API+Key+%E6%95%99%E7%A8%8B"
+        case .wanx:
+            return "https://www.youtube.com/results?search_query=%E9%98%BF%E9%87%8C%E4%BA%91%E7%99%BE%E7%82%BC+DashScope+API+Key+%E6%95%99%E7%A8%8B"
         case .deepSeek:
             return "https://www.youtube.com/results?search_query=DeepSeek+API+Key+tutorial"
         case .openAI:
@@ -554,7 +769,7 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
             return [
                 GuideStep(
                     title: "登录火山引擎方舟控制台",
-                    detail: "点击下方按钮在 App 内直接打开火山引擎方舟（支持手机号或抖音扫码），实名认证即享免费额度。",
+                    detail: "点击下方按钮在浏览器打开火山引擎方舟（支持手机号或抖音扫码），实名认证即享免费额度。",
                     uiPathHint: "控制台首页 → 火山方舟（Ark）",
                     visualIcon: "person.badge.key.fill"
                 ),
@@ -571,9 +786,36 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
                     visualIcon: "key.fill"
                 ),
                 GuideStep(
-                    title: "回到 App 粘贴并实时拉取模型",
-                    detail: "在「AI 模型配置」选择豆包，粘贴 Key 后点击「实时拉取可用模型列表」即可使用。",
-                    uiPathHint: "App → AI 配置 → 粘贴 Key → 实时拉取模型",
+                    title: "回到 App 粘贴并检测已开通模型",
+                    detail: "在「AI 模型配置」选择豆包，粘贴 Key 后点击「检测并拉取已开通模型」即可使用。",
+                    uiPathHint: "App → AI 配置 → 粘贴 Key → 检测已开通模型",
+                    visualIcon: "sparkles"
+                )
+            ]
+        case .wanx:
+            return [
+                GuideStep(
+                    title: "登录阿里云百炼控制台",
+                    detail: "点击下方按钮在浏览器打开阿里云百炼（支持支付宝或淘宝扫码登录），首次进入确认开通百炼服务。",
+                    uiPathHint: "bailian.console.aliyun.com → 登录并开通服务",
+                    visualIcon: "person.crop.circle.badge.checkmark"
+                ),
+                GuideStep(
+                    title: "确认地域为「华北2（北京）」",
+                    detail: "顶部切换地域至「华北2（北京）」，与 App 自动匹配的 DashScope 国内接口地址保持一致。",
+                    uiPathHint: "控制台顶部 → 华北2（北京）",
+                    visualIcon: "globe.asia.australia.fill"
+                ),
+                GuideStep(
+                    title: "创建并复制 API Key",
+                    detail: "进入右上角头像或左侧菜单「API-KEY」，点击「创建我的 API-KEY」，复制以 sk- 开头的密钥。",
+                    uiPathHint: "API-KEY → 创建我的 API-KEY → 复制 sk-...",
+                    visualIcon: "key.fill"
+                ),
+                GuideStep(
+                    title: "回到 App 粘贴密钥并保存",
+                    detail: "在「AI 模型配置」选择通义万相（接口地址已自动匹配），粘贴密钥后点保存即可使用千问与万相修图。",
+                    uiPathHint: "App → AI 配置 → 通义万相 → 粘贴 Key → 保存",
                     visualIcon: "sparkles"
                 )
             ]
@@ -581,7 +823,7 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
             return [
                 GuideStep(
                     title: "登录 DeepSeek 开放平台",
-                    detail: "在 App 内打开 platform.deepseek.com，支持手机号或微信快捷登录。",
+                    detail: "在浏览器打开 platform.deepseek.com，支持手机号或微信快捷登录。",
                     uiPathHint: "platform.deepseek.com → 登录",
                     visualIcon: "person.crop.circle.badge.checkmark"
                 ),
@@ -598,8 +840,8 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
                     visualIcon: "key.fill"
                 ),
                 GuideStep(
-                    title: "粘贴并实时拉取模型",
-                    detail: "返回「AI 模型配置」选 DeepSeek，粘贴密钥并点「实时拉取可用模型列表」。",
+                    title: "粘贴并检测已开通模型",
+                    detail: "返回「AI 模型配置」选 DeepSeek，粘贴密钥并点「检测并拉取已开通模型」。",
                     uiPathHint: "App → AI 配置 → 粘贴 sk-... → 保存",
                     visualIcon: "sparkles"
                 )
@@ -608,7 +850,7 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
             return [
                 GuideStep(
                     title: "打开 OpenAI 开发者平台",
-                    detail: "进入 platform.openai.com（注意不是 chatgpt.com），用 OpenAI / Google 账号登录。",
+                    detail: "在浏览器打开 platform.openai.com（注意不是 chatgpt.com），用 OpenAI / Google 账号登录。",
                     uiPathHint: "platform.openai.com → Sign in",
                     visualIcon: "globe"
                 ),
@@ -625,8 +867,8 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
                     visualIcon: "key.fill"
                 ),
                 GuideStep(
-                    title: "粘贴并实时拉取模型",
-                    detail: "在「AI 模型配置」选 ChatGPT，粘贴后点击「实时拉取可用模型列表」即可用 gpt-4o 与 gpt-image-1。",
+                    title: "粘贴并检测已开通模型",
+                    detail: "在「AI 模型配置」选 ChatGPT，粘贴后点击「检测并拉取已开通模型」即可用 gpt-4o 与 gpt-image-1。",
                     uiPathHint: "App → AI 配置 → 粘贴 sk-proj-... → 保存",
                     visualIcon: "sparkles"
                 )
@@ -638,8 +880,10 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
         switch self {
         case .doubao:
             return "API Key 保存在 iOS Keychain。请在火山方舟的「开通管理」确认已启用配置的图像模型。"
+        case .wanx:
+            return "请确保 API Key 是在阿里云百炼「北京」地域创建的；新账号一般自带通义千问与通义万相免费体验额度。"
         case .deepSeek:
-            return "DeepSeek 目前为纯文本模型，适合纠错/翻译/总结；若要使用「AI 无痕改字」，请同时配置豆包或 ChatGPT。"
+            return "DeepSeek 目前为纯文本模型，适合纠错/翻译/总结；若要使用「AI 无痕改字」，请同时配置豆包、通义万相或 ChatGPT。"
         case .openAI:
             return "说明：OpenAI 官方将 ChatGPT Plus/Pro 网页订阅与 API 计费完全分开，第三方 App 需使用 platform.openai.com 单独充值的 API Key。"
         }
