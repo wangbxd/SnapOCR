@@ -2,10 +2,7 @@ name: iOS Build & Release IPA
 
 on:
   push:
-    branches: [ main, 'V*' ]
-    tags: [ 'v*' ]
-  pull_request:
-    branches: [ main ]
+    branches: [ 'codex/v0.5.0-ios-rebuild' ]
   workflow_dispatch:
 
 permissions:
@@ -13,10 +10,15 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v0.5.0
+
+      - name: Verify release source
+        run: test "$(git rev-parse HEAD)" = 06af887fc5d5534f36076f83beae4aaa4483e656
 
       - name: Build SnapOCR for iOS Device (Unsigned)
         run: |
@@ -48,19 +50,8 @@ jobs:
           path: SnapOCR.ipa
           retention-days: 30
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Attach IPA to existing v0.5.0 release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          NOTES="docs/releases/$TAG.md"
-          notes_args=(--generate-notes)
-          if [[ -f "$NOTES" ]]; then
-            notes_args=(--notes-file "$NOTES")
-          fi
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --verify-tag --title "SnapOCR $TAG" "${notes_args[@]}" ||
-              gh release view "$TAG" >/dev/null
-          fi
-          gh release upload "$TAG" SnapOCR.ipa --clobber
+          gh release upload v0.5.0 SnapOCR.ipa
