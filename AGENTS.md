@@ -12,7 +12,7 @@
 
 - **项目名称**：SnapOCR（应用显示名：`拍照识字`）
 - **平台与技术栈**：
-  - **iOS 端**：iOS 16.0+，Swift 5，SwiftUI，Apple 原生 `Vision` / `CoreGraphics` / `Security (Keychain)`，**零第三方依赖**。
+  - **iOS 端**：iOS 16.0+，Swift 5，SwiftUI，Apple 原生 `Vision` / `CoreGraphics` / `Security (Keychain)`，V0.5.2 为兼容 iOS 16 通过 CocoaPods 引入 ML Kit 端侧翻译，OCR 继续使用 Vision。
   - **Android 端（`android/`）**：Android 7.0+ (API 24+)，Kotlin，Jetpack Compose (Material 3)，Google ML Kit 离线中文 OCR（`text-recognition-chinese`），与 iOS 端共用同一套 Supabase 云端账号体系与 GitHub Releases 自动打包流程（`SnapOCR-Android.apk`）。
 - **GitHub 仓库**：`https://github.com/wangbxd/SnapOCR`（SSH：`git@github.com:wangbxd/SnapOCR.git`）
 - **核心功能**：
@@ -197,7 +197,7 @@ d:\app\
 
 ## 7. 待处理事项与下一阶段交接（Pending / Next）
 
-**当前版本 V0.5.2**。从 `V0.5.2` 分支开工，见[方案](docs/V0.5.2-plan.md)与[开发交接](docs/V0.5.2-handoff.md)。先验收 iPhone 相机入口，再实现拍照全图翻译。
+**当前版本 V0.5.2**。从 `V0.5.2` 分支开工，见[方案](docs/V0.5.2-plan.md)与[开发交接](docs/V0.5.2-handoff.md)。先验收 iPhone 相机入口，再在双端验证语言包下载、断网翻译与译图保存。
 
 **后台风格核验维护**。V0.5.1 的初始 OpenCV 版本与升级验收见[方案的依赖维护要求](docs/V0.5.1-plan.md#依赖维护与升级)。后续维护先核对实际后台依赖文件和最近通过的评测报告。更新依赖时同步记录版本、固定样本验证结果和回退版本，让后续开发会话能复现评分基线。
 

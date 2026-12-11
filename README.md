@@ -49,6 +49,6 @@ iOS 与 Android 安装包均已发布。 [下载与更新说明](https://github.
 
 ## 运行方式
 
-1. 使用 Xcode 打开 `SnapOCR.xcodeproj`
+1. 在仓库根目录运行 `pod install`，然后用 Xcode 打开 `SnapOCR.xcworkspace`
 2. 在 Signing & Capabilities 中选择你的 Apple Developer Team
 3. 连接 iPhone 真机或选择模拟器，点击 Run 运行

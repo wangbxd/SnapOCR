@@ -28,6 +28,7 @@
 		A10000130000000000000001 /* UserCenterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000150000000000000001 /* UserCenterView.swift */; };
 		A10000140000000000000001 /* HistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000160000000000000001 /* HistoryStore.swift */; };
 		A10000150000000000000001 /* CompareSliderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000170000000000000001 /* CompareSliderView.swift */; };
+		A10000160000000000000001 /* PhotoTranslationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000180000000000000001 /* PhotoTranslationView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -54,6 +55,7 @@
 		A20000150000000000000001 /* UserCenterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserCenterView.swift; sourceTree = "<group>"; };
 		A20000160000000000000001 /* HistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryStore.swift; sourceTree = "<group>"; };
 		A20000170000000000000001 /* CompareSliderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompareSliderView.swift; sourceTree = "<group>"; };
+		A20000180000000000000001 /* PhotoTranslationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoTranslationView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -114,6 +116,7 @@
 				A20000140000000000000001 /* InAppWebView.swift */,
 				A20000150000000000000001 /* UserCenterView.swift */,
 				A20000170000000000000001 /* CompareSliderView.swift */,
+				A20000180000000000000001 /* PhotoTranslationView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -226,6 +229,7 @@
 				A10000130000000000000001 /* UserCenterView.swift in Sources */,
 				A10000140000000000000001 /* HistoryStore.swift in Sources */,
 				A10000150000000000000001 /* CompareSliderView.swift in Sources */,
+				A10000160000000000000001 /* PhotoTranslationView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

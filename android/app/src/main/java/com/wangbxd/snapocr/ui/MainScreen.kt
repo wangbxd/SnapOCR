@@ -313,7 +313,11 @@ fun MainScreen(
         topBar = {
             if (activeStudioMode != null) {
                 TopAppBar(
-                    title = { Text(if (activeStudioMode == 0) "图片工作台" else "拍照提取文字", fontSize = 17.sp) },
+                    title = { Text(when (activeStudioMode) {
+                        0 -> "图片工作台"
+                        2 -> "拍照全图翻译"
+                        else -> "拍照提取文字"
+                    }, fontSize = 17.sp) },
                     navigationIcon = {
                         IconButton(onClick = { activeStudioMode = null }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -469,11 +473,11 @@ fun MainScreen(
                     HubToolCard(
                         title = "拍照全图翻译",
                         subtitle = "外文菜单、路牌\n原位中英互译",
-                        badge = "规划中",
+                        badge = "离线",
                         icon = Icons.Default.Translate,
                         colors = listOf(Color(0xFFE04073), Color(0xFFF56B8C)),
                         modifier = Modifier.weight(1f),
-                        onClick = { toast("该功能已纳入后续版本规划，敬请期待！") }
+                        onClick = { activeStudioMode = 2 }
                     )
                 }
             }
@@ -489,9 +493,13 @@ fun MainScreen(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = mode == 0, onClick = { activeStudioMode = 0 }, label = { Text("图片改字") }, modifier = Modifier.weight(1f))
                     FilterChip(selected = mode == 1, onClick = { activeStudioMode = 1 }, label = { Text("文字提取") }, modifier = Modifier.weight(1f))
+                    FilterChip(selected = mode == 2, onClick = { activeStudioMode = 2 }, label = { Text("全图翻译") }, modifier = Modifier.weight(1f))
                 }
 
-                if (mode == 0) {
+                if (mode == 2) {
+                    PhotoTranslationPanel(originalBitmap, textBlocks, isProcessing, aiStore,
+                        onCamera = { triggerCamera() }, onGallery = { galleryLauncher.launch("image/*") })
+                } else if (mode == 0) {
                     // Immersive Darkroom Canvas
                     Box(
                         modifier = Modifier

@@ -20,3 +20,7 @@ build/
 .env
 .env.local
 .env.*.local
+
+# CocoaPods generated dependencies and workspace
+/Pods/
+/SnapOCR.xcworkspace/

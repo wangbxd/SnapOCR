@@ -6,6 +6,7 @@ import AVFoundation
 enum WorkspaceMode: String, CaseIterable, Identifiable {
     case imageEdit = "图片改字"
     case textExtract = "文字提取"
+    case imageTranslation = "全图翻译"
 
     var id: String { rawValue }
 }
@@ -167,16 +168,15 @@ private struct HomeDashboardView: View {
                         }
                         .buttonStyle(.plain)
 
-                        Button {
-                            comingSoonTitle = "图片智能翻译（原位覆盖）"
-                            showComingSoonAlert = true
+                        NavigationLink {
+                            OCRWorkspaceView(initialMode: .imageTranslation, aiStore: aiStore, historyStore: historyStore)
                         } label: {
                             toolCard(
                                 title: "拍照全图翻译",
                                 subtitle: "外文菜单、路牌\n原位中英互译",
                                 icon: "character.bubble.fill",
                                 gradient: [Color(red: 0.88, green: 0.25, blue: 0.45), Color(red: 0.96, green: 0.42, blue: 0.55)],
-                                badge: "规划中"
+                                badge: "离线"
                             )
                         }
                         .buttonStyle(.plain)
@@ -459,12 +459,19 @@ struct OCRWorkspaceView: View {
 
             if workspaceMode == .imageEdit {
                 darkroomImageEditSection
+            } else if workspaceMode == .imageTranslation {
+                PhotoTranslationView(
+                    image: originalImage, blocks: textBlocks, recognizing: isProcessing,
+                    aiStore: aiStore, openCamera: openCamera, openGallery: openGallery
+                )
+                .id(originalImage.map { ObjectIdentifier($0) })
             } else {
                 textExtractSection
                     .padding(.horizontal)
             }
         }
-        .navigationTitle(workspaceMode == .imageEdit ? "图片工作台" : "拍照提取文字")
+        .navigationTitle(workspaceMode == .imageEdit ? "图片工作台" :
+            workspaceMode == .imageTranslation ? "拍照全图翻译" : "拍照提取文字")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -1170,7 +1177,7 @@ private struct EditReviewSheet: View {
 
 // MARK: - Photo Library Saver Helper
 
-private enum PhotoLibrarySaver {
+enum PhotoLibrarySaver {
     static func save(_ image: UIImage, completion: @escaping (Result<Void, Error>) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             guard let png = image.pngData() else {
