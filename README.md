@@ -15,7 +15,7 @@
 
 ## v0.5.0
 
-本次先发布 Android。iOS 安装包待构建通过后补至同一发布页。 [下载与更新说明](https://github.com/wangbxd/SnapOCR/releases/tag/v0.5.0)
+iOS 与 Android 安装包均已发布。 [下载与更新说明](https://github.com/wangbxd/SnapOCR/releases/tag/v0.5.0)
 
 改字结果支持 OCR 回读、失败重绘和人工确认，可对比原图、按样式要求再试。改字反馈可在工作台查看。登录后可在「我的」选择同步模型和样式偏好，同一账号换设备时可恢复。
 

@@ -179,7 +179,7 @@ d:\app\
     - **Supabase 配置**：`Auth → URL Configuration → Redirect URLs` 已添加 `snapocr://auth/callback`；`Auth → Providers → Google` 已开启并填入 Client ID / Client Secret（凭据已存档于本机 gitignored 的 `.env.local`）。
     - **测试用户**：`wangboxin288@gmail.com` 已加入 Google 测试用户白名单（`1/100`），可直接在 iOS / Android 真机一键登录。
   - **已发布 `v0.4.1`（详见 `docs/V0.4.1-plan.md`）**：独立分支 `V0.4.1` 双端 CI 绿勾后合并 `main` 发版——双端新增 Google 一键登录（Supabase OAuth + `snapocr://auth/callback` 零依赖原生实现，兼容免费 Sideloadly 装机），隐藏未开通的国内手机号接码入口，保留邮箱 6 位验证码注册与密码登录。
-  - **`v0.5.0`（`1.4.0` / `11`）**：双端实现局部重绘、OCR 回读与重试、人工预览核对、离线样式匹配、设备反馈统计及账号偏好同步。按本次发布安排先发布 Android，iOS 安装包待构建通过后补至同一发布页。
+  - **`v0.5.0`（`1.4.0` / `11`）**：双端实现局部重绘、OCR 回读与重试、人工预览核对、离线样式匹配、设备反馈统计及账号偏好同步。Android 先行发布，iOS 通过 `macos-latest` 构建原标签后已补至同一 Release。
 
 ---
 
