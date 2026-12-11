@@ -41,6 +41,28 @@ jobs:
           zip -r -y SnapOCR.ipa Payload
           ls -lh SnapOCR.ipa
 
+      - name: Verify version in packaged IPA
+        run: |
+          python3 - <<'PY'
+          import plistlib
+          import re
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          project = Path("SnapOCR.xcodeproj/project.pbxproj").read_text()
+          with ZipFile("SnapOCR.ipa") as ipa:
+              info = plistlib.loads(ipa.read("Payload/SnapOCR.app/Info.plist"))
+          for setting, key in (
+              ("MARKETING_VERSION", "CFBundleShortVersionString"),
+              ("CURRENT_PROJECT_VERSION", "CFBundleVersion"),
+          ):
+              expected = set(re.findall(rf"^\s*{setting} = ([^;]+);$", project, re.M))
+              actual = info[key]
+              if expected != {actual}:
+                  raise SystemExit(f"{key}: expected {expected}, got {actual}")
+              print(f"{key}={actual}")
+          PY
+
       - name: Upload SnapOCR.ipa Artifact
         uses: actions/upload-artifact@v4
         with:

@@ -1,21 +1,39 @@
 import Foundation
 
 struct PersonalEditPreferences: Codable, Equatable {
-    static let metadataKey = "snapocr_edit_preferences_v1"
     static let providers: [AIProviderKind] = [.doubao, .openAI, .wanx]
     static let fonts = ["黑体", "宋体", "海报粗体", "综艺粗体", "特粗圆体", "特粗黑体"]
 
-    var provider: AIProviderKind = .doubao
-    var model = ""
-    var font = "黑体"
-    var preferAI = false
-    var analyzeStyle = false
-    var autoMatchStyle = true
+    var provider: AIProviderKind?
+    var model: String?
+    var font: String?
+    var preferAI: Bool?
+    var analyzeStyle: Bool?
+    var autoMatchStyle: Bool?
 
     var isValid: Bool {
-        Self.providers.contains(provider) && Self.fonts.contains(font) &&
-            (model.isEmpty || (!model.lowercased().hasPrefix("sk-") &&
-                model.range(of: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$", options: .regularExpression) != nil))
+        let providerValid = provider.map(Self.providers.contains) ?? true
+        let fontValid = font.map(Self.fonts.contains) ?? true
+        let modelValid = model.map {
+            !$0.lowercased().hasPrefix("sk-") &&
+                $0.range(of: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$", options: .regularExpression) != nil
+        } ?? true
+        return providerValid && fontValid && modelValid
+    }
+}
+
+struct AccountEditPreferences: Codable, Equatable {
+    let enabled: Bool
+    let revision: Int
+    let snapshot: PersonalEditPreferences
+    let conflict: Bool
+}
+
+enum PreferenceSyncError: LocalizedError {
+    case conflict
+
+    var errorDescription: String? {
+        "账号偏好已在其他设备更新。已载入最新偏好，请确认后重新编辑。"
     }
 }
 

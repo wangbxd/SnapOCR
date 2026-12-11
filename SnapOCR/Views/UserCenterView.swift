@@ -700,6 +700,7 @@ struct UserCenterView: View {
 
 private struct PersonalPreferenceSection: View {
     @ObservedObject var auth: AuthManager
+    @State private var baseline: AccountEditPreferences?
     @State private var draft = PersonalEditPreferences()
     @State private var confirmEnable = false
     @State private var status: String?
@@ -707,45 +708,53 @@ private struct PersonalPreferenceSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             Text("个人偏好同步").font(.headline)
-            if auth.preferenceSyncEnabled {
-                Picker("默认修图引擎", selection: $draft.preferAI) {
-                    Text("本地极速修图").tag(false)
-                    Text("AI 无痕精修").tag(true)
-                }
+            if let baseline, baseline.enabled {
+                preferenceToggle("默认修图引擎", selection: $draft.preferAI, on: "AI 无痕精修", off: "本地极速修图")
                 Picker("首选服务商", selection: Binding(
                     get: { draft.provider },
-                    set: { if draft.provider != $0 { draft.provider = $0; draft.model = "" } }
+                    set: {
+                        if draft.provider != $0 {
+                            draft.provider = $0
+                            draft.model = nil
+                        }
+                    }
                 )) {
+                    Text("跟随推荐").tag(nil as AIProviderKind?)
                     ForEach(PersonalEditPreferences.providers) { provider in
-                        Text(provider.displayName).tag(provider)
+                        Text(provider.displayName).tag(Optional(provider))
                     }
                 }
-                TextField("图像模型 ID（选填）", text: $draft.model)
-                    .textFieldStyle(.roundedBorder)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                TextField("图像模型 ID（留空跟随推荐）", text: Binding(
+                    get: { draft.model ?? "" },
+                    set: { draft.model = $0.isEmpty ? nil : $0 }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
                 Picker("默认本地字体", selection: $draft.font) {
-                    ForEach(PersonalEditPreferences.fonts, id: \.self) { Text($0).tag($0) }
+                    Text("跟随推荐").tag(nil as String?)
+                    ForEach(PersonalEditPreferences.fonts, id: \.self) { Text($0).tag(Optional($0)) }
                 }
-                Toggle("自动匹配原字样式", isOn: $draft.autoMatchStyle)
-                Toggle("开启视觉风格诊断", isOn: $draft.analyzeStyle)
+                preferenceToggle("自动匹配原字样式", selection: $draft.autoMatchStyle)
+                preferenceToggle("视觉风格诊断", selection: $draft.analyzeStyle)
                 HStack {
                     Button("保存到账号") {
                         var snapshot = draft
-                        snapshot.model = snapshot.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let model = snapshot.model?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        snapshot.model = model?.isEmpty == true ? nil : model
                         synchronize(save: snapshot)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(draft == baseline.snapshot)
                     Button("拉取偏好") { synchronize() }
                 }
-                Button("在本机停止同步") {
-                    auth.stopPreferenceSync()
-                    status = "本机已停止同步。账号保留上次保存的偏好。"
-                }
-            } else {
-                Text("开启后可用同一账号恢复常用模型和样式。偏好同步只处理设置，照片、改字记录和 API Key 不参与同步。")
+                Button("在账号上关闭同步") { synchronize(enabled: false) }
+            } else if baseline != nil {
+                Text("开启后可用同一账号恢复常用模型和样式。同步范围包含设置，照片、改字记录和 API Key 留在本机。")
                     .font(.subheadline)
                 Button("开启并恢复偏好") { confirmEnable = true }.buttonStyle(.borderedProminent)
+            } else {
+                Button("检查账号同步状态") { synchronize() }
             }
             if auth.preferenceSyncBusy { ProgressView() }
             if let status { Text(status).font(.caption).foregroundStyle(.secondary) }
@@ -754,26 +763,52 @@ private struct PersonalPreferenceSection: View {
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
         .confirmationDialog("开启个人偏好同步？", isPresented: $confirmEnable, titleVisibility: .visible) {
-            Button("同意并拉取") { synchronize(enable: true) }
+            Button("同意并拉取") { synchronize(enabled: true) }
             Button("暂不开启", role: .cancel) {}
         } message: {
-            Text("将从当前账号读取已保存的模型和样式。修改并点「保存到账号」后，其他设备可恢复。")
+            Text("同意后，登录当前账号的兼容设备可自动恢复偏好。")
         }
         .disabled(auth.preferenceSyncBusy)
         .onAppear {
-            draft = auth.availableEditPreferences ?? PersonalEditPreferences()
+            restoreDraft()
+            if auth.shouldOfferPreferenceSync() { confirmEnable = true }
+        }
+        .onChange(of: auth.accountEditPreferences) { account in
+            if account?.enabled != true || baseline == nil || draft == baseline?.snapshot {
+                restoreDraft()
+            }
             if auth.shouldOfferPreferenceSync() { confirmEnable = true }
         }
     }
 
-    private func synchronize(enable: Bool = false, save: PersonalEditPreferences? = nil) {
+    private func preferenceToggle(
+        _ label: String, selection: Binding<Bool?>, on: String = "开启", off: String = "关闭"
+    ) -> some View {
+        Picker(label, selection: selection) {
+            Text("跟随推荐").tag(nil as Bool?)
+            Text(on).tag(Optional(true))
+            Text(off).tag(Optional(false))
+        }
+    }
+
+    private func restoreDraft() {
+        baseline = auth.accountEditPreferences
+        draft = baseline?.snapshot ?? PersonalEditPreferences()
+    }
+
+    private func synchronize(enabled: Bool? = nil, save: PersonalEditPreferences? = nil) {
+        let revision = baseline?.revision
         Task {
             do {
-                try await auth.syncEditPreferences(enable: enable, save: save)
-                draft = auth.availableEditPreferences ?? PersonalEditPreferences()
-                status = save != nil ? "已保存到账号。" :
-                    (auth.availableEditPreferences == nil ? "账号暂无已保存偏好。" : "已恢复账号偏好。")
+                try await auth.syncEditPreferences(enabled: enabled, save: save, revision: revision)
+                restoreDraft()
+                if save != nil {
+                    status = "已保存到账号。"
+                } else {
+                    status = baseline?.enabled == true ? "已恢复账号偏好。" : "账号偏好同步已关闭。"
+                }
             } catch {
+                if error is PreferenceSyncError { restoreDraft() }
                 status = error.localizedDescription
             }
         }

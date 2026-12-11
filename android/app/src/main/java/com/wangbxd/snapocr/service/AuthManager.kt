@@ -7,9 +7,12 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.wangbxd.snapocr.model.AuthLoginMethod
 import com.wangbxd.snapocr.model.MembershipTier
+import com.wangbxd.snapocr.model.AccountEditPreferences
 import com.wangbxd.snapocr.model.PersonalEditPreferences
 import com.wangbxd.snapocr.model.UserProfile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -32,6 +35,8 @@ class AuthManager(context: Context) {
 
     private val prefs = context.getSharedPreferences("snapocr_auth_prefs", Context.MODE_PRIVATE)
     private val preferenceSyncLock = Mutex()
+    private val preferenceChanges = MutableStateFlow(0L)
+    val preferenceUpdates = preferenceChanges.asStateFlow()
     private val refreshKeyAlias = "snapocr_session_refresh_v1"
 
     fun loadCurrentUser(): UserProfile? {
@@ -297,44 +302,36 @@ class AuthManager(context: Context) {
         signOut()
     }
 
-    private fun preferenceKey(userID: String) = "preference_sync.$userID"
+    private fun preferenceKey(userID: String) = "account_preference_sync.$userID"
 
-    fun preferenceSyncEnabled(userID: String): Boolean =
-        loadCurrentUser()?.let { it.id == userID && it.isCloudVerified } == true &&
-            prefs.getBoolean(preferenceKey(userID), false)
+    fun accountEditPreferences(userID: String): AccountEditPreferences? =
+        if (loadCurrentUser()?.let { it.id == userID && it.isCloudVerified } == true) {
+            AccountEditPreferences.decode(prefs.getString(preferenceKey(userID), null))
+        } else null
 
     fun availableEditPreferences(userID: String): PersonalEditPreferences? =
-        if (preferenceSyncEnabled(userID)) PersonalEditPreferences.decode(
-            prefs.getString("${preferenceKey(userID)}.snapshot", null)) else null
+        accountEditPreferences(userID)?.takeIf { it.enabled }?.snapshot
 
     fun shouldOfferPreferenceSync(userID: String): Boolean = synchronized(prefs) {
         val key = "${preferenceKey(userID)}.offered"
-        if (loadCurrentUser()?.let { it.id == userID && it.isCloudVerified } != true ||
-            preferenceSyncEnabled(userID) || prefs.getBoolean(key, false)) return@synchronized false
+        if (accountEditPreferences(userID)?.enabled != false || prefs.getBoolean(key, false)) return@synchronized false
         prefs.edit().putBoolean(key, true).apply()
         true
     }
 
-    fun stopPreferenceSync(userID: String) {
-        synchronized(prefs) {
-            if (loadCurrentUser()?.id != userID) return
-            val key = preferenceKey(userID)
-            prefs.edit().remove(key).remove("$key.snapshot").apply()
-        }
-    }
-
     suspend fun syncEditPreferences(
-        userID: String, enable: Boolean = false, save: PersonalEditPreferences? = null
-    ) = preferenceSyncLock.withLock {
+        userID: String, enabled: Boolean? = null, save: PersonalEditPreferences? = null, revision: Long? = null
+    ): AccountEditPreferences = preferenceSyncLock.withLock {
         withContext(Dispatchers.IO) {
-            require(loadCurrentUser()?.let { it.id == userID && it.isCloudVerified } == true &&
-                (enable || preferenceSyncEnabled(userID))) { "请登录并开启个人偏好同步。" }
+            require(loadCurrentUser()?.let { it.id == userID && it.isCloudVerified } == true) { "请先登录账号。" }
             require(save?.isValid != false) { "请填写有效的图像模型 ID。" }
             val originalToken = prefs.getString("access_token", null)
             require(originalToken != null && tokenSubject(originalToken) == userID) { "请重新登录后同步偏好。" }
             var token: String = originalToken
-            val body = save?.let { JSONObject().put("data", JSONObject().put(PersonalEditPreferences.METADATA_KEY, it.encode())) }
-            var (status, result) = preferenceRequest("/auth/v1/user", token, body)
+            val body = JSONObject().put("desired_enabled", enabled)
+                .put("new_snapshot", save?.toJson()).put("expected_revision", revision)
+            val path = "/rest/v1/rpc/snapocr_sync_edit_preferences"
+            var (status, result) = preferenceRequest(path, token, body)
             if (status == 401 || status == 403) {
                 val refresh = synchronized(prefs) {
                     check(loadCurrentUser()?.id == userID && prefs.getString("access_token", null) == token) { "登录状态已改变。" }
@@ -353,22 +350,20 @@ class AuthManager(context: Context) {
                     prefs.edit().putString("access_token", access).putString("refresh_token", encrypted).apply()
                     token = access
                 }
-                val retried = preferenceRequest("/auth/v1/user", token, body)
+                val retried = preferenceRequest(path, token, body)
                 status = retried.first
                 result = retried.second
             }
-            check(status in 200..299 && result.optString("id") == userID) { "偏好同步失败，请检查登录状态后重试。" }
-            val raw = result.optJSONObject("user_metadata")?.optString(PersonalEditPreferences.METADATA_KEY)
-            val preference = PersonalEditPreferences.decode(raw)
+            check(status in 200..299) { "偏好同步失败，请稍后重试。" }
+            val account = AccountEditPreferences.decode(result.toString()) ?: error("无法读取账号偏好。")
             synchronized(prefs) {
-                check(loadCurrentUser()?.id == userID && prefs.getString("access_token", null) == token &&
-                    (enable || preferenceSyncEnabled(userID))) { "登录或同步状态已改变。" }
-                val key = preferenceKey(userID)
-                prefs.edit().apply {
-                    if (enable) putBoolean(key, true)
-                    if (preference == null) remove("$key.snapshot") else putString("$key.snapshot", preference.encode())
-                }.apply()
+                check(loadCurrentUser()?.id == userID && prefs.getString("access_token", null) == token) {
+                    "登录状态已改变。"
+                }
+                prefs.edit().putString(preferenceKey(userID), result.toString()).apply()
+                preferenceChanges.value += 1
             }
+            account
         }
     }
 
@@ -415,7 +410,7 @@ class AuthManager(context: Context) {
             setRequestProperty("apikey", DEFAULT_SUPABASE_PUBLISHABLE_KEY)
             if (token != null) setRequestProperty("Authorization", "Bearer $token")
             if (body != null) {
-                requestMethod = if (token == null) "POST" else "PUT"
+                requestMethod = "POST"
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
             }

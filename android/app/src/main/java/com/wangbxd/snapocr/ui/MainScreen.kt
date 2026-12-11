@@ -71,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -155,17 +156,19 @@ fun MainScreen(
     val authManager = remember { AuthManager(context) }
 
     var currentUser by remember { mutableStateOf(authManager.loadCurrentUser()) }
+    val preferenceUpdates by authManager.preferenceUpdates.collectAsState()
+    val editPreferences = remember(currentUser?.id, preferenceUpdates) {
+        currentUser?.id?.let(authManager::availableEditPreferences)
+    }
 
     LaunchedEffect(currentUser?.id) {
-        val id = currentUser?.id ?: return@LaunchedEffect
-        if (authManager.preferenceSyncEnabled(id)) {
-            try {
-                authManager.syncEditPreferences(id)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Keep the local snapshot available while offline.
-            }
+        val user = currentUser?.takeIf { it.isCloudVerified } ?: return@LaunchedEffect
+        try {
+            authManager.syncEditPreferences(user.id)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Keep the local snapshot available while offline.
         }
     }
 
@@ -660,7 +663,7 @@ fun MainScreen(
                 onOpenAISettings = { showAISettings = true },
                 onOpenGuide = { guideProvider = aiStore.selectedProvider },
                 initialText = initialEditText,
-                preferences = currentUser?.id?.let(authManager::availableEditPreferences),
+                preferences = editPreferences,
                 onApply = { newText, style, editMode, analyzeStyle, fallbackProvider, config ->
                     editingBlock = null
                     initialEditText = null

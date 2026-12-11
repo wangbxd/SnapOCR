@@ -554,41 +554,35 @@ final class AuthManager: ObservableObject {
 @MainActor
 extension AuthManager {
     private func preferenceKey(for userID: String) -> String {
-        "snapocr.preferenceSync.\(supabaseURL).\(userID)"
+        "snapocr.accountPreferenceSync.\(supabaseURL).\(userID)"
     }
 
-    var preferenceSyncEnabled: Bool {
-        guard let user = currentUser, user.isCloudVerified, backendMode == .supabaseCloud else { return false }
-        return UserDefaults.standard.bool(forKey: preferenceKey(for: user.id))
+    var accountEditPreferences: AccountEditPreferences? {
+        guard let user = currentUser, user.isCloudVerified, backendMode == .supabaseCloud,
+              let data = UserDefaults.standard.data(forKey: preferenceKey(for: user.id)) else { return nil }
+        return try? JSONDecoder().decode(AccountEditPreferences.self, from: data)
     }
 
     var availableEditPreferences: PersonalEditPreferences? {
-        guard preferenceSyncEnabled, let id = currentUser?.id,
-              let data = UserDefaults.standard.data(forKey: preferenceKey(for: id) + ".snapshot"),
-              let prefs = try? JSONDecoder().decode(PersonalEditPreferences.self, from: data), prefs.isValid else { return nil }
-        return prefs
+        guard let account = accountEditPreferences, account.enabled else { return nil }
+        return account.snapshot
     }
 
     func shouldOfferPreferenceSync() -> Bool {
-        guard let user = currentUser, user.isCloudVerified, backendMode == .supabaseCloud, !preferenceSyncEnabled else { return false }
+        guard let user = currentUser, accountEditPreferences?.enabled == false else { return false }
         let promptKey = preferenceKey(for: user.id) + ".offered"
         guard !UserDefaults.standard.bool(forKey: promptKey) else { return false }
         UserDefaults.standard.set(true, forKey: promptKey)
         return true
     }
 
-    func stopPreferenceSync() {
-        guard !preferenceSyncBusy, let id = currentUser?.id else { return }
-        objectWillChange.send()
-        let owner = preferenceKey(for: id)
-        UserDefaults.standard.removeObject(forKey: owner)
-        UserDefaults.standard.removeObject(forKey: owner + ".snapshot")
-    }
-
-    func syncEditPreferences(enable: Bool = false, save: PersonalEditPreferences? = nil) async throws {
-        guard !preferenceSyncBusy,
-              let user = currentUser, user.isCloudVerified, backendMode == .supabaseCloud,
-              enable || preferenceSyncEnabled else { return }
+    func syncEditPreferences(
+        enabled: Bool? = nil, save: PersonalEditPreferences? = nil, revision: Int? = nil
+    ) async throws {
+        guard !preferenceSyncBusy else { throw AuthError.serverError("正在同步，请稍后重试。") }
+        guard let user = currentUser, user.isCloudVerified, backendMode == .supabaseCloud else {
+            throw AuthError.serverError("请先登录账号。")
+        }
         guard let token = KeychainStore.read(account: tokenKeychainAccount), Self.subject(of: token) == user.id else {
             throw AuthError.serverError("请重新登录后同步偏好。")
         }
@@ -606,7 +600,7 @@ extension AuthManager {
             request.setValue(key, forHTTPHeaderField: "apikey")
             if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
             if let body {
-                request.httpMethod = token == nil ? "POST" : "PUT"
+                request.httpMethod = "POST"
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.httpBody = try JSONSerialization.data(withJSONObject: body)
             }
@@ -614,14 +608,14 @@ extension AuthManager {
             return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
         }
 
-        let body: [String: Any]?
+        var body: [String: Any] = [:]
+        if let enabled { body["desired_enabled"] = enabled }
+        if let revision { body["expected_revision"] = revision }
         if let save {
-            let raw = String(decoding: try JSONEncoder().encode(save), as: UTF8.self)
-            body = ["data": [PersonalEditPreferences.metadataKey: raw]]
-        } else {
-            body = nil
+            body["new_snapshot"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(save))
         }
-        var (data, status) = try await request("/auth/v1/user", token: token, body: body)
+        let path = "/rest/v1/rpc/snapocr_sync_edit_preferences"
+        var (data, status) = try await request(path, token: token, body: body)
         var sessionToken = token
         if status == 401 || status == 403 {
             guard currentUser?.id == user.id, preferenceKey(for: user.id) == owner,
@@ -640,24 +634,19 @@ extension AuthManager {
             KeychainStore.save(access, account: tokenKeychainAccount)
             KeychainStore.save(next, account: refreshKeychainAccount)
             sessionToken = access
-            (data, status) = try await request("/auth/v1/user", token: access, body: body)
+            (data, status) = try await request(path, token: access, body: body)
         }
         guard (200..<300).contains(status),
-              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              object["id"] as? String == user.id else {
-            throw AuthError.serverError("偏好同步失败，请检查登录状态后重试。")
+              let account = try? JSONDecoder().decode(AccountEditPreferences.self, from: data),
+              account.snapshot.isValid else {
+            throw AuthError.serverError("偏好同步失败，请稍后重试。")
         }
         guard currentUser?.id == user.id, preferenceKey(for: user.id) == owner,
-              KeychainStore.read(account: tokenKeychainAccount) == sessionToken else { return }
-        let metadata = object["user_metadata"] as? [String: Any]
-        let raw = metadata?[PersonalEditPreferences.metadataKey] as? String
-        if let raw, raw.utf8.count < 1024,
-           let prefs = try? JSONDecoder().decode(PersonalEditPreferences.self, from: Data(raw.utf8)), prefs.isValid {
-            UserDefaults.standard.set(Data(raw.utf8), forKey: owner + ".snapshot")
-        } else {
-            UserDefaults.standard.removeObject(forKey: owner + ".snapshot")
+              KeychainStore.read(account: tokenKeychainAccount) == sessionToken else {
+            throw AuthError.serverError("登录状态已改变。")
         }
-        if enable { UserDefaults.standard.set(true, forKey: owner) }
+        UserDefaults.standard.set(data, forKey: owner)
+        if account.conflict { throw PreferenceSyncError.conflict }
     }
 
     private static func subject(of token: String) -> String? {

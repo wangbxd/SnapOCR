@@ -198,7 +198,7 @@ d:\app\
 
 **后台风格核验维护**。V0.5.1 的初始 OpenCV 版本与升级验收见[方案的依赖维护要求](docs/V0.5.1-plan.md#依赖维护与升级)。后续维护先核对实际后台依赖文件和最近通过的评测报告。更新依赖时同步记录版本、固定样本验证结果和回退版本，让后续开发会话能复现评分基线。
 
-1. **【V0.5.1 计划】共享 Agent 改进与跨设备个人偏好**：受邀用户贡献样本，后台批量评测与发布策略，双端拉取全局策略，同一账号换设备自动恢复已授权的偏好。参见 [V0.5.1 计划](docs/V0.5.1-plan.md) 与 [开发交接](docs/V0.5.1-handoff.md)。按字子集化字体下发与 VIP 次数包留作后续迭代。
+1. **【V0.5.1 开发中】共享 Agent 改进与跨设备个人偏好**：受邀用户贡献样本，后台批量评测与发布策略，双端拉取全局策略，同一账号换设备自动恢复已授权的偏好。参见 [V0.5.1 计划](docs/V0.5.1-plan.md) 与 [开发交接](docs/V0.5.1-handoff.md)。按字子集化字体下发与 VIP 次数包留作后续迭代。
 2. **【待处理】iPhone 原生「通过 Apple 登录（Sign in with Apple / 刷 Face ID 直登）」**：
    - **现状与卡点**：`Sign in with Apple` 强制要求付费 **\$99/年 Apple Developer 正式开发者账号**签名权限（`com.apple.developer.applesignin`），当前 Windows + Sideloadly 免费个人 Apple ID 无法签入（强加会在真机报 `Error 1000`）。
    - **后续动作**：待购买正式 Apple Developer 账号并准备上架 App Store 时，在 Xcode 开启 `Sign in with Apple` Capability，并在 Supabase `Auth → Providers → Apple` 填入配置即可对接。

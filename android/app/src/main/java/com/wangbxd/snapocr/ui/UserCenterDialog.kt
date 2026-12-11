@@ -27,11 +27,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -353,28 +353,35 @@ fun UserCenterDialog(
 @Composable
 private fun PersonalPreferencePanel(auth: AuthManager, userID: String) {
     val scope = rememberCoroutineScope()
-    var enabled by remember(userID) { mutableStateOf(auth.preferenceSyncEnabled(userID)) }
-    var draft by remember(userID) { mutableStateOf(auth.availableEditPreferences(userID) ?: PersonalEditPreferences()) }
+    val updates by auth.preferenceUpdates.collectAsState()
+    var baseline by remember(userID) { mutableStateOf(auth.accountEditPreferences(userID)) }
+    var draft by remember(userID) { mutableStateOf(baseline?.snapshot ?: PersonalEditPreferences()) }
     var askToEnable by remember(userID) { mutableStateOf(false) }
     var busy by remember(userID) { mutableStateOf(false) }
     var status by remember(userID) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(userID) {
+    LaunchedEffect(userID, updates) {
+        val latest = auth.accountEditPreferences(userID)
+        if (latest?.enabled != true || baseline == null || draft == baseline?.snapshot) {
+            baseline = latest
+            draft = latest?.snapshot ?: PersonalEditPreferences()
+        }
         if (auth.shouldOfferPreferenceSync(userID)) askToEnable = true
     }
 
-    fun synchronize(enable: Boolean = false, save: PersonalEditPreferences? = null) {
+    fun synchronize(enabled: Boolean? = null, save: PersonalEditPreferences? = null) {
+        val revision = baseline?.revision
         busy = true
         scope.launch {
             try {
-                auth.syncEditPreferences(userID, enable, save)
-                enabled = auth.preferenceSyncEnabled(userID)
-                val restored = auth.availableEditPreferences(userID)
-                draft = restored ?: PersonalEditPreferences()
-                status = if (save != null) "已保存到账号。" else if (restored != null) {
-                    "已恢复账号偏好。"
-                } else {
-                    "账号暂无已保存偏好。"
+                val restored = auth.syncEditPreferences(userID, enabled, save, revision)
+                baseline = restored
+                draft = restored.snapshot
+                status = when {
+                    restored.conflict -> "账号偏好已在其他设备更新。已载入最新偏好，请确认后重新编辑。"
+                    save != null -> "已保存到账号。"
+                    restored.enabled -> "已恢复账号偏好。"
+                    else -> "账号偏好同步已关闭。"
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -388,52 +395,46 @@ private fun PersonalPreferencePanel(auth: AuthManager, userID: String) {
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("个人偏好同步", fontWeight = FontWeight.SemiBold)
-        if (enabled) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("默认使用 AI 修图", Modifier.weight(1f))
-                Switch(draft.preferAI, { draft = draft.copy(preferAI = it) }, enabled = !busy)
-            }
+        if (baseline?.enabled == true) {
+            PreferenceChoice("默认修图引擎", draft.preferAI, !busy, { draft = draft.copy(preferAI = it) },
+                on = "AI 无痕精修", off = "本地极速修图")
             Text("首选服务商")
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(draft.provider == null, {
+                    if (draft.provider != null) draft = draft.copy(provider = null, model = null)
+                }, label = { Text("跟随推荐") }, enabled = !busy)
                 PersonalEditPreferences.providers.forEach { provider ->
                     FilterChip(draft.provider == provider, {
-                        if (draft.provider != provider) draft = draft.copy(provider = provider, model = "")
+                        if (draft.provider != provider) draft = draft.copy(provider = provider, model = null)
                     }, label = { Text(provider.displayName) }, enabled = !busy)
                 }
             }
-            OutlinedTextField(draft.model, { draft = draft.copy(model = it) },
-                label = { Text("图像模型 ID（选填）") }, singleLine = true, enabled = !busy,
+            OutlinedTextField(draft.model.orEmpty(), { draft = draft.copy(model = it.takeIf(String::isNotEmpty)) },
+                label = { Text("图像模型 ID（留空跟随推荐）") }, singleLine = true, enabled = !busy,
                 modifier = Modifier.fillMaxWidth())
             Text("默认本地字体")
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(draft.font == null, { draft = draft.copy(font = null) },
+                    label = { Text("跟随推荐") }, enabled = !busy)
                 PersonalEditPreferences.fonts.forEach { font ->
                     FilterChip(draft.font == font, { draft = draft.copy(font = font) },
                         label = { Text(font) }, enabled = !busy)
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("自动匹配原字样式", Modifier.weight(1f))
-                Switch(draft.autoMatchStyle, { draft = draft.copy(autoMatchStyle = it) }, enabled = !busy)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("开启视觉风格诊断", Modifier.weight(1f))
-                Switch(draft.analyzeStyle, { draft = draft.copy(analyzeStyle = it) }, enabled = !busy)
-            }
+            PreferenceChoice("自动匹配原字样式", draft.autoMatchStyle, !busy, { draft = draft.copy(autoMatchStyle = it) })
+            PreferenceChoice("视觉风格诊断", draft.analyzeStyle, !busy, { draft = draft.copy(analyzeStyle = it) })
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { synchronize(save = draft.copy(model = draft.model.trim())) }, enabled = !busy) {
-                    Text("保存到账号")
-                }
+                Button(onClick = {
+                    synchronize(save = draft.copy(model = draft.model?.trim()?.takeIf { it.isNotEmpty() }))
+                }, enabled = !busy && draft != baseline?.snapshot) { Text("保存到账号") }
                 OutlinedButton(onClick = { synchronize() }, enabled = !busy) { Text("拉取偏好") }
             }
-            TextButton(enabled = !busy, onClick = {
-                auth.stopPreferenceSync(userID)
-                enabled = false
-                draft = PersonalEditPreferences()
-                status = "本机已停止同步。账号保留上次保存的偏好。"
-            }) { Text("在本机停止同步") }
-        } else {
-            Text("开启后可用同一账号恢复常用模型和样式。偏好同步只处理设置，照片、改字记录和 API Key 不参与同步。")
+            TextButton(onClick = { synchronize(enabled = false) }, enabled = !busy) { Text("在账号上关闭同步") }
+        } else if (baseline != null) {
+            Text("开启后可用同一账号恢复常用模型和样式。同步范围包含设置，照片、改字记录和 API Key 留在本机。")
             Button(onClick = { askToEnable = true }, enabled = !busy) { Text("开启并恢复偏好") }
+        } else {
+            OutlinedButton(onClick = { synchronize() }, enabled = !busy) { Text("检查账号同步状态") }
         }
         if (busy) CircularProgressIndicator(modifier = Modifier.size(18.dp))
         status?.let { Text(it, fontSize = 12.sp) }
@@ -443,11 +444,24 @@ private fun PersonalPreferencePanel(auth: AuthManager, userID: String) {
         AlertDialog(
             onDismissRequest = { askToEnable = false },
             title = { Text("开启个人偏好同步？") },
-            text = { Text("将从当前账号读取已保存的模型和样式。修改并点「保存到账号」后，其他设备可恢复。") },
+            text = { Text("同意后，登录当前账号的兼容设备可自动恢复偏好。") },
             confirmButton = {
-                TextButton(onClick = { askToEnable = false; synchronize(enable = true) }) { Text("同意并拉取") }
+                TextButton(onClick = { askToEnable = false; synchronize(enabled = true) }) { Text("同意并拉取") }
             },
             dismissButton = { TextButton(onClick = { askToEnable = false }) { Text("暂不开启") } }
         )
+    }
+}
+
+@Composable
+private fun PreferenceChoice(
+    label: String, value: Boolean?, enabled: Boolean, onSelect: (Boolean?) -> Unit,
+    on: String = "开启", off: String = "关闭"
+) {
+    Text(label)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(value == null, { onSelect(null) }, label = { Text("跟随推荐") }, enabled = enabled)
+        FilterChip(value == true, { onSelect(true) }, label = { Text(on) }, enabled = enabled)
+        FilterChip(value == false, { onSelect(false) }, label = { Text(off) }, enabled = enabled)
     }
 }

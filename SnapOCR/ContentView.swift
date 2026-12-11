@@ -48,9 +48,8 @@ struct ContentView: View {
                 .tag(HomeTab.profile)
         }
         .task(id: authManager.currentUser?.id) {
-            if authManager.preferenceSyncEnabled {
-                try? await authManager.syncEditPreferences()
-            }
+            guard authManager.currentUser?.isCloudVerified == true else { return }
+            try? await authManager.syncEditPreferences()
         }
     }
 }

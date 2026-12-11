@@ -30,6 +30,8 @@ iOS 与 Android 安装包均已发布。 [下载与更新说明](https://github.
 
 - [AI 交接与开发指南 (AGENTS.md)](AGENTS.md)
 - [V0.5.1 共享 Agent 改进与跨设备个人偏好](docs/V0.5.1-plan.md)
+
+V0.5.1 开发分支的账号偏好同步使用 `1.4.1` 和构建号 `12`。见[开发中的发布说明](docs/releases/v0.5.1.md)。
 - [V0.5.0 高保真原位改字方案](docs/V0.5.0-plan.md)
 - [V0.4.1 Google 一键登录与免短信认证方案](docs/V0.4.1-plan.md)
 - [V0.4.0 旗舰视觉升级方案（暗房画布/对比滑块/黑金卡/作品画廊）](docs/V0.4.0-plan.md)

@@ -62,10 +62,10 @@ struct TextEditSheet: View {
         self.onApply = onApply
         _newText = State(initialValue: initialText ?? block.currentText)
         if let preferences {
-            _fontFamily = State(initialValue: ReplacementFontFamily(rawValue: preferences.font) ?? .system)
-            _analyzeStyle = State(initialValue: preferences.analyzeStyle)
-            _autoMatchStyle = State(initialValue: preferences.autoMatchStyle)
-            if initialText == nil && preferences.preferAI && !aiStore.apiKey(for: preferences.provider).isEmpty {
+            _fontFamily = State(initialValue: preferences.font.flatMap(ReplacementFontFamily.init(rawValue:)) ?? .system)
+            _analyzeStyle = State(initialValue: preferences.analyzeStyle ?? false)
+            _autoMatchStyle = State(initialValue: preferences.autoMatchStyle ?? true)
+            if initialText == nil && preferences.preferAI == true && !aiStore.apiKey(for: preferences.provider ?? aiStore.selectedProvider).isEmpty {
                 _engineMode = State(initialValue: .ai)
             }
         }
