@@ -10,6 +10,10 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -33,6 +37,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import com.wangbxd.snapocr.R
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -67,6 +74,8 @@ internal fun PhotoTranslationPanel(
     var message by remember { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<Bitmap?>(null) }
     var translations by remember { mutableStateOf(emptyList<String>()) }
+    var usedOfflineModel by remember { mutableStateOf(false) }
+    var showTranslationNotice by remember { mutableStateOf(false) }
     val working = busy || recognizing
 
     fun direction(chinese: Boolean) {
@@ -94,6 +103,7 @@ internal fun PhotoTranslationPanel(
                 val rendered = render(original, blocks, output)
                 result = rendered
                 translations = output
+                usedOfflineModel = !cloud
                 showOriginal = false
                 message = "标有编号的位置可在下方查看完整译文。"
             } catch (cancelled: CancellationException) {
@@ -117,6 +127,9 @@ internal fun PhotoTranslationPanel(
             Image(it.asImageBitmap(), if (showOriginal || result == null) "原图" else "译文覆盖图",
                 Modifier.fillMaxWidth().aspectRatio(it.width.toFloat() / it.height), contentScale = androidx.compose.ui.layout.ContentScale.FillWidth)
         }
+        if (result != null && !showOriginal && usedOfflineModel) {
+            GoogleTranslationAttribution { showTranslationNotice = true }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(toChinese, { direction(true) }, { Text("英语 → 中文") }, enabled = !working)
             FilterChip(!toChinese, { direction(false) }, { Text("中文 → 英语") }, enabled = !working)
@@ -125,7 +138,7 @@ internal fun PhotoTranslationPanel(
         if (recognizing) Text("正在识别全图文字…")
         else if (image != null && blocks.isEmpty()) Text("未识别到文字，可以重拍或换图。")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button({ translate(false) }, enabled = !working && blocks.isNotEmpty() && image != null) { Text("离线翻译") }
+            Button({ translate(false) }, enabled = !working && blocks.isNotEmpty() && image != null) { Text("使用 Google 离线翻译") }
             OutlinedButton({ confirmCloud = true }, enabled = !working && blocks.isNotEmpty() && image != null &&
                 aiStore.activeApiKey.isNotBlank()) { Text("云端 AI") }
         }
@@ -146,6 +159,7 @@ internal fun PhotoTranslationPanel(
         }
         message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         if (translations.isNotEmpty()) {
+            if (usedOfflineModel) GoogleTranslationAttribution { showTranslationNotice = true }
             TextButton(onClick = {
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("整页译文", translations.joinToString("\n")))
@@ -158,6 +172,12 @@ internal fun PhotoTranslationPanel(
             }
         }
     }
+    if (showTranslationNotice) AlertDialog(
+        onDismissRequest = { showTranslationNotice = false },
+        title = { Text("自动翻译说明") },
+        text = { Text("本功能的离线译文由 Google 提供。Google 不对译文的准确性、可靠性、适销性、特定用途适用性和不侵权作任何明示或默示保证。") },
+        confirmButton = { TextButton({ showTranslationNotice = false }) { Text("确定") } }
+    )
     if (confirmCloud) AlertDialog(
         onDismissRequest = { confirmCloud = false },
         title = { Text("将识别文字发送给${aiStore.selectedProvider.displayName}？") },
@@ -165,6 +185,17 @@ internal fun PhotoTranslationPanel(
         confirmButton = { TextButton({ confirmCloud = false; translate(true) }) { Text("发送并翻译") } },
         dismissButton = { TextButton({ confirmCloud = false }) { Text("取消") } }
     )
+}
+
+@Composable
+private fun GoogleTranslationAttribution(onNotice: () -> Unit) {
+    TextButton(onClick = onNotice) {
+        Image(
+            painterResource(R.drawable.google_translate_attribution),
+            contentDescription = "由 Google 翻译提供，查看自动翻译说明",
+            modifier = Modifier.background(Color.White).padding(4.dp).width(176.dp).height(16.dp)
+        )
+    }
 }
 
 private suspend fun translateLocally(texts: List<String>, toChinese: Boolean): List<String> {

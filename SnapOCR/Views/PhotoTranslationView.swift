@@ -19,6 +19,8 @@ struct PhotoTranslationView: View {
     @State private var message: String?
     @State private var task: Task<Void, Never>?
     @State private var saving = false
+    @State private var usedOfflineModel = false
+    @State private var showTranslationNotice = false
 
     private var target: String { toChinese ? "简体中文" : "英语" }
     private var working: Bool { task != nil || recognizing || saving }
@@ -38,6 +40,9 @@ struct PhotoTranslationView: View {
                         .resizable().scaledToFit().frame(maxWidth: .infinity)
                         .accessibilityLabel(showingOriginal || result == nil ? "原图" : "译文覆盖图")
                 }
+                if result != nil && !showingOriginal && usedOfflineModel {
+                    googleAttribution
+                }
                 Picker("翻译方向", selection: $toChinese) {
                     Text("英语 → 中文").tag(true)
                     Text("中文 → 英语").tag(false)
@@ -56,7 +61,7 @@ struct PhotoTranslationView: View {
                     Text("未识别到文字，可以重拍或换图。").foregroundStyle(.secondary)
                 }
                 HStack {
-                    Button("离线翻译") { translate(cloud: false) }.buttonStyle(.borderedProminent)
+                    Button("使用 Google 离线翻译") { translate(cloud: false) }.buttonStyle(.borderedProminent)
                     Button("云端 AI") { confirmCloud = true }.buttonStyle(.bordered)
                         .disabled(aiStore.apiKey(for: aiStore.selectedProvider).isEmpty)
                 }
@@ -80,6 +85,7 @@ struct PhotoTranslationView: View {
                 }
                 if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
                 if !translations.isEmpty {
+                    if usedOfflineModel { googleAttribution }
                     ShareLink(item: translations.joined(separator: "\n")) { Label("分享整页译文", systemImage: "square.and.arrow.up") }
                     ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
                         if translations.indices.contains(index) {
@@ -101,7 +107,24 @@ struct PhotoTranslationView: View {
         } message: {
             Text("只发送图中识别出的文字和段落编号，图片留在手机上。")
         }
+        .alert("自动翻译说明", isPresented: $showTranslationNotice) {
+            Button("确定", role: .cancel) {}
+        } message: {
+            Text("本功能的离线译文由 Google 提供。Google 不对译文的准确性、可靠性、适销性、特定用途适用性和不侵权作任何明示或默示保证。")
+        }
         .onDisappear { task?.cancel() }
+    }
+
+    private var googleAttribution: some View {
+        Button {
+            showTranslationNotice = true
+        } label: {
+            Image("GoogleTranslateAttribution")
+                .accessibilityLabel("由 Google 翻译提供，查看自动翻译说明")
+                .padding(4)
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 4))
+        }
+        .buttonStyle(.plain)
     }
 
     @MainActor
@@ -126,6 +149,7 @@ struct PhotoTranslationView: View {
                 try Task.checkCancellation()
                 result = Self.render(image, blocks: blocks, translations: translated)
                 translations = translated
+                usedOfflineModel = !cloud
                 showingOriginal = false
                 message = "标有编号的位置可在下方查看完整译文。"
             } catch is CancellationError {

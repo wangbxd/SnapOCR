@@ -50,5 +50,6 @@ iOS 与 Android 安装包均已发布。 [下载与更新说明](https://github.
 ## 运行方式
 
 1. 在仓库根目录运行 `pod install`，然后用 Xcode 打开 `SnapOCR.xcworkspace`
+   V0.5.2 全图翻译的离线路径由 Google Translate 提供语言模型，通过 ML Kit 在设备执行。参见[端侧翻译说明](https://developers.google.com/ml-kit/language/translation)。
 2. 在 Signing & Capabilities 中选择你的 Apple Developer Team
 3. 连接 iPhone 真机或选择模拟器，点击 Run 运行
