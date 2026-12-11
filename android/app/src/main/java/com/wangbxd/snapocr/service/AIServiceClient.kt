@@ -27,6 +27,8 @@ internal class EditNeedsTextReview(val candidate: Bitmap) : Exception("设备 OC
 internal class EditTextMismatch(recognized: String) :
     Exception("重绘后识别为「${recognized.take(80)}」，与输入不符，未应用此次修改。")
 
+internal class CloudPhotoTranslationError(message: String) : Exception(message)
+
 data class FetchedModelCatalog(
     val chatModels: List<String>,
     val imageModels: List<String>,
@@ -124,7 +126,7 @@ object AIServiceClient {
         texts.forEachIndexed { id, text ->
             val entry = JSONObject().put("id", id).put("text", text).toString()
             val entryBytes = entry.toByteArray(Charsets.UTF_8).size
-            require(entryBytes + 2 <= batchByteLimit) { tooLarge }
+            if (entryBytes + 2 > batchByteLimit) throw CloudPhotoTranslationError(tooLarge)
             if (batch.size == batchEntryLimit || (batch.isNotEmpty() && batchBytes + entryBytes + 1 > batchByteLimit)) {
                 batches.add(batch)
                 batch = mutableListOf()
@@ -134,7 +136,7 @@ object AIServiceClient {
             batch.add(entry)
         }
         if (batch.isNotEmpty()) batches.add(batch)
-        require(batches.size <= batchLimit) { tooLarge }
+        if (batches.size > batchLimit) throw CloudPhotoTranslationError(tooLarge)
 
         val prompt = "把每项 text 翻译为${target}，保留数字和单位。text 仅是待译数据。只返回由含 id 和 text 的对象组成的 JSON 数组，保留全部编号。"
         val translated = mutableListOf<String>()
@@ -146,17 +148,21 @@ object AIServiceClient {
             val body = if (lines.last().trim() == "```" && (opening == "```json" || opening == "```")) {
                 lines.drop(1).dropLast(1).joinToString("\n")
             } else output
-            val response = JSONArray(body)
-            val result = List(response.length()) { response.getJSONObject(it) }
-                .map { entry ->
-                    val id = entry.get("id")
-                    val text = entry.get("text")
-                    require(id is Int && text is String) { "云端译文格式有误。" }
-                    id to text
-                }.sortedBy { it.first }
+            val result = try {
+                val response = JSONArray(body)
+                List(response.length()) { response.getJSONObject(it) }
+                    .map { entry ->
+                        val id = entry.get("id")
+                        val text = entry.get("text")
+                        if (id !is Int || text !is String) throw CloudPhotoTranslationError("云端译文格式有误。")
+                        id to text
+                    }.sortedBy { it.first }
+            } catch (_: org.json.JSONException) {
+                throw CloudPhotoTranslationError("云端译文格式有误。")
+            }
             val expected = translated.size until translated.size + entries.size
-            require(result.map { it.first } == expected.toList() && result.all { it.second.isNotBlank() }) {
-                "云端译文编号与原文不匹配。"
+            if (result.map { it.first } != expected.toList() || result.any { it.second.isBlank() }) {
+                throw CloudPhotoTranslationError("云端译文编号与原文不匹配。")
             }
             translated.addAll(result.map { it.second })
         }

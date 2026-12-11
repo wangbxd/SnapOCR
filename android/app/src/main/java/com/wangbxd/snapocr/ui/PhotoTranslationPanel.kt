@@ -51,6 +51,7 @@ import com.wangbxd.snapocr.model.RecognizedTextBlock
 import com.wangbxd.snapocr.service.AIProviderStore
 import com.wangbxd.snapocr.service.AIServiceClient
 import com.wangbxd.snapocr.service.ImageTextEditor
+import com.wangbxd.snapocr.service.CloudPhotoTranslationError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -64,7 +65,7 @@ import kotlin.math.min
 internal fun PhotoTranslationPanel(
     image: Bitmap?, blocks: List<RecognizedTextBlock>, recognizing: Boolean,
     aiStore: AIProviderStore, onCamera: () -> Unit, onGallery: () -> Unit,
-    onAISettings: () -> Unit
+    onAISettings: () -> Unit, cloudConfigured: Boolean
 ) = key(image) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -79,7 +80,6 @@ internal fun PhotoTranslationPanel(
     var showTranslationNotice by remember { mutableStateOf(false) }
     val working = busy || recognizing
     val canTranslate = !working && image != null && blocks.isNotEmpty()
-    val cloudConfigured = aiStore.activeApiKey.isNotBlank()
 
     fun direction(chinese: Boolean) {
         if (toChinese == chinese) return
@@ -112,7 +112,9 @@ internal fun PhotoTranslationPanel(
                     else "标有编号的位置可在下方查看完整译文。"
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Exception) {
+            } catch (error: CloudPhotoTranslationError) {
+                message = error.message
+            } catch (_: Exception) {
                 message = if (cloud) "云端翻译失败，请检查 AI 配置后重试。" else
                     "离线翻译失败。若语言包尚未下载，请连接 Wi-Fi 后重试。"
             } finally {
