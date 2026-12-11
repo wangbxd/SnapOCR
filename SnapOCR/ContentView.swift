@@ -585,9 +585,14 @@ struct OCRWorkspaceView: View {
                     aiStore: aiStore,
                     initialText: initialEditText,
                     preferences: AuthManager.shared.availableEditPreferences
-                ) { newText, style, engineMode, analyzeStyle, fallbackProvider, aiConfig in
-                    applyTextReplacement(block: block, newText: newText, style: style, engineMode: engineMode,
-                                         analyzeStyle: analyzeStyle, fallbackProvider: fallbackProvider, aiConfig: aiConfig)
+                ) { newText, editedImage, feedback in
+                    if let index = textBlocks.firstIndex(where: { $0.id == block.id }) {
+                        editHistory.append((activeImg, textBlocks, feedback))
+                        currentImage = editedImage
+                        textBlocks[index].currentText = newText
+                        recognizedText = textBlocks.map(\.currentText).joined(separator: "\n")
+                        showToast("已应用修改")
+                    }
                 }
                 .onAppear { editorSheetVisible = true }
             }

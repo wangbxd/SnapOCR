@@ -5,7 +5,7 @@ struct TextEditSheet: View {
     let sourceImage: UIImage
     let block: RecognizedTextBlock
     @ObservedObject var aiStore: AIProviderStore
-    let onApply: (String, TextReplacementStyle, ImageEditEngineMode, Bool, AIProviderKind?, AIProviderConfig) -> Void
+    let onApplyResult: (String, UIImage, EditFeedbackRecord) -> Void
     let preferences: PersonalEditPreferences?
 
     @Environment(\.dismiss) private var dismiss
@@ -47,19 +47,29 @@ struct TextEditSheet: View {
     @State private var showAISettings: Bool = false
     @State private var showAPIKeyGuide: Bool = false
 
+    // Inline AI generation state (stays inside sheet, no jump-out!)
+    @State private var isRunningAI: Bool = false
+    @State private var aiProgressText: String = "正在调用 AI 无痕精修…"
+    @State private var aiResultImage: UIImage?
+    @State private var aiNoticeMessage: String?
+    @State private var aiErrorMessage: String?
+    @State private var aiStyleInstruction: String = ""
+    @State private var aiTask: Task<Void, Never>?
+    @State private var aiFeedback: EditFeedbackRecord?
+
     init(
         sourceImage: UIImage,
         block: RecognizedTextBlock,
         aiStore: AIProviderStore,
         initialText: String? = nil,
         preferences: PersonalEditPreferences? = nil,
-        onApply: @escaping (String, TextReplacementStyle, ImageEditEngineMode, Bool, AIProviderKind?, AIProviderConfig) -> Void
+        onApplyResult: @escaping (String, UIImage, EditFeedbackRecord) -> Void
     ) {
         self.sourceImage = sourceImage
         self.block = block
         self.aiStore = aiStore
         self.preferences = preferences
-        self.onApply = onApply
+        self.onApplyResult = onApplyResult
         _newText = State(initialValue: initialText ?? block.currentText)
         if let preferences {
             _fontFamily = State(initialValue: preferences.font.flatMap(ReplacementFontFamily.init(rawValue:)) ?? .system)
@@ -124,6 +134,34 @@ struct TextEditSheet: View {
                 livePreviewCanvas
                     .frame(height: 245)
                     .background(Color(.systemGroupedBackground))
+
+                if let aiError = aiErrorMessage {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Color.red)
+                        Text(aiError)
+                            .font(.caption)
+                            .foregroundStyle(Color.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.red.opacity(0.08))
+                } else if let aiNotice = aiNoticeMessage {
+                    HStack(spacing: 6) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(Color.orange)
+                        Text(aiNotice)
+                            .font(.caption)
+                            .foregroundStyle(Color.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.1))
+                }
 
                 Divider()
 
@@ -282,24 +320,18 @@ struct TextEditSheet: View {
                         }
                     }
                 }
+                // Fixed Bottom Action Bar (Always reachable!)
+                bottomActionBar
             }
-            .navigationTitle("原位改字（实时预览）")
+            .navigationTitle("原位改字")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {
                         previewTask?.cancel()
+                        aiTask?.cancel()
                         dismiss()
                     }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("预览结果") {
-                        previewTask?.cancel()
-                        let backup = fallbackProvider.flatMap { fallbackOptions.contains($0) ? $0 : nil }
-                        onApply(newText, currentStyle, engineMode, analyzeStyle, backup, activeEditConfig)
-                        dismiss()
-                    }
-                    .disabled(newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .sheet(isPresented: $showAISettings) {
@@ -311,35 +343,240 @@ struct TextEditSheet: View {
             .fullScreenCover(isPresented: $showFullScreenPreview) {
                 FullScreenImagePreview(
                     originalImage: sourceImage,
-                    editedImage: previewImage ?? sourceImage
+                    editedImage: activeDisplayedFullImage
                 )
             }
-            .onChange(of: newText) { _ in triggerUserEditPreview() }
-            .onChange(of: autoMatchStyle) { _ in triggerUserEditPreview() }
-            .onChange(of: engineMode) { _ in if hasUserEdited { scheduleLivePreview() } }
-            .onChange(of: onlyReplaceChangedPart) { _ in triggerUserEditPreview() }
-            .onChange(of: fontSizeScale) { _ in triggerUserEditPreview() }
-            .onChange(of: fontWeight) { _ in triggerUserEditPreview() }
-            .onChange(of: fontFamily) { _ in triggerUserEditPreview() }
-            .onChange(of: alignment) { _ in triggerUserEditPreview() }
-            .onChange(of: letterSpacing) { _ in triggerUserEditPreview() }
-            .onChange(of: rotationDegrees) { _ in triggerUserEditPreview() }
-            .onChange(of: italicSkew) { _ in triggerUserEditPreview() }
-            .onChange(of: blendSoftness) { _ in triggerUserEditPreview() }
-            .onChange(of: textOpacity) { _ in triggerUserEditPreview() }
-            .onChange(of: useCustomColor) { _ in triggerUserEditPreview() }
-            .onChange(of: pickedColor) { _ in triggerUserEditPreview() }
-            .onChange(of: gradientEnabled) { _ in triggerUserEditPreview() }
-            .onChange(of: gradientEndColor) { _ in triggerUserEditPreview() }
-            .onChange(of: strokeEnabled) { _ in triggerUserEditPreview() }
-            .onChange(of: strokeColor) { _ in triggerUserEditPreview() }
-            .onChange(of: strokeWidth) { _ in triggerUserEditPreview() }
-            .onChange(of: shadowEnabled) { _ in triggerUserEditPreview() }
-            .onChange(of: neonGlowEnabled) { _ in triggerUserEditPreview() }
-            .onChange(of: offsetX) { _ in triggerUserEditPreview() }
-            .onChange(of: offsetY) { _ in triggerUserEditPreview() }
+            .onChange(of: newText) { _, _ in
+                aiResultImage = nil
+                aiNoticeMessage = nil
+                aiErrorMessage = nil
+                triggerUserEditPreview()
+            }
+            .onChange(of: autoMatchStyle) { _, _ in triggerUserEditPreview() }
+            .onChange(of: engineMode) { _, _ in
+                aiErrorMessage = nil
+                if engineMode == .local, hasUserEdited { scheduleLivePreview() }
+            }
+            .onChange(of: onlyReplaceChangedPart) { _, _ in triggerUserEditPreview() }
+            .onChange(of: fontSizeScale) { _, _ in triggerUserEditPreview() }
+            .onChange(of: fontWeight) { _, _ in triggerUserEditPreview() }
+            .onChange(of: fontFamily) { _, _ in triggerUserEditPreview() }
+            .onChange(of: alignment) { _, _ in triggerUserEditPreview() }
+            .onChange(of: letterSpacing) { _, _ in triggerUserEditPreview() }
+            .onChange(of: rotationDegrees) { _, _ in triggerUserEditPreview() }
+            .onChange(of: italicSkew) { _, _ in triggerUserEditPreview() }
+            .onChange(of: blendSoftness) { _, _ in triggerUserEditPreview() }
+            .onChange(of: textOpacity) { _, _ in triggerUserEditPreview() }
+            .onChange(of: useCustomColor) { _, _ in triggerUserEditPreview() }
+            .onChange(of: pickedColor) { _, _ in triggerUserEditPreview() }
+            .onChange(of: gradientEnabled) { _, _ in triggerUserEditPreview() }
+            .onChange(of: gradientEndColor) { _, _ in triggerUserEditPreview() }
+            .onChange(of: strokeEnabled) { _, _ in triggerUserEditPreview() }
+            .onChange(of: strokeColor) { _, _ in triggerUserEditPreview() }
+            .onChange(of: strokeWidth) { _, _ in triggerUserEditPreview() }
+            .onChange(of: shadowEnabled) { _, _ in triggerUserEditPreview() }
+            .onChange(of: neonGlowEnabled) { _, _ in triggerUserEditPreview() }
+            .onChange(of: offsetX) { _, _ in triggerUserEditPreview() }
+            .onChange(of: offsetY) { _, _ in triggerUserEditPreview() }
             .onDisappear {
                 previewTask?.cancel()
+                aiTask?.cancel()
+            }
+        }
+    }
+
+    private var activeDisplayedFullImage: UIImage {
+        if engineMode == .ai {
+            return aiResultImage ?? sourceImage
+        }
+        return previewImage ?? sourceImage
+    }
+
+    private var bottomActionBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 10) {
+                if engineMode == .local {
+                    Button {
+                        applyLocalAndDismiss()
+                    } label: {
+                        HStack {
+                            Image(systemName: "checkmark.circle.fill")
+                            Text("应用本地修改")
+                                .fontWeight(.semibold)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } else {
+                    if let aiImg = aiResultImage {
+                        Button {
+                            runInlineAIEdit()
+                        } label: {
+                            Label("重新生成", systemImage: "arrow.clockwise")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isRunningAI)
+
+                        Button {
+                            let record = aiFeedback ?? EditFeedbackRecord(engine: "AI", provider: activeProvider.displayName, model: activeEditConfig.imageEditModel)
+                            EditFeedbackLog.record(record, as: .confirmed)
+                            onApplyResult(newText, aiImg, record)
+                            dismiss()
+                        } label: {
+                            Label("确认应用", systemImage: "checkmark.circle.fill")
+                                .fontWeight(.semibold)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isRunningAI)
+                    } else {
+                        Button {
+                            runInlineAIEdit()
+                        } label: {
+                            HStack(spacing: 8) {
+                                if isRunningAI {
+                                    ProgressView().tint(Color.white)
+                                } else {
+                                    Image(systemName: "wand.and.stars")
+                                }
+                                Text(isRunningAI ? aiProgressText : "开始 AI 无痕精修")
+                                    .fontWeight(.semibold)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.indigo)
+                        .disabled(
+                            isRunningAI ||
+                            newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                            !activeProvider.supportsImageEditing ||
+                            !hasActiveAPIKey
+                        )
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color(.systemBackground))
+        }
+    }
+
+    private func applyLocalAndDismiss() {
+        previewTask?.cancel()
+        let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let feedback = EditFeedbackRecord(engine: "本地")
+        if let existing = previewImage, hasUserEdited {
+            EditFeedbackLog.record(feedback, as: .confirmed)
+            onApplyResult(newText, existing, feedback)
+            dismiss()
+            return
+        }
+        let targetBlock = block
+        let targetText = newText
+        let style = currentStyle
+        let baseImg = sourceImage
+        Task {
+            let rendered = (try? await LocalImageTextEditor().replaceText(in: baseImg, target: targetBlock, newText: targetText, style: style)) ?? baseImg
+            await MainActor.run {
+                EditFeedbackLog.record(feedback, as: .confirmed)
+                onApplyResult(targetText, rendered, feedback)
+                dismiss()
+            }
+        }
+    }
+
+    private func runInlineAIEdit() {
+        let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isRunningAI else { return }
+        aiTask?.cancel()
+        isRunningAI = true
+        aiErrorMessage = nil
+        aiNoticeMessage = nil
+        aiProgressText = "正在调用 \(activeProvider.displayName) 重绘…"
+
+        let backup = fallbackProvider.flatMap { fallbackOptions.contains($0) ? $0 : nil }
+        let config = activeEditConfig
+        let style = currentStyle
+        let instruction = aiStyleInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clock = ContinuousClock()
+        let startedAt = clock.now
+        var feedback = EditFeedbackRecord(engine: "AI", provider: config.provider.displayName, model: config.imageEditModel)
+
+        let editor = AIImageTextEditor(
+            store: aiStore,
+            analyzeStyle: analyzeStyle,
+            fallbackProvider: backup,
+            configOverride: config,
+            styleInstruction: instruction,
+            onModelUsed: { used in
+                feedback.provider = used.provider.displayName
+                feedback.model = used.imageEditModel
+            },
+            onProgress: { hint in
+                await MainActor.run { aiProgressText = hint }
+            }
+        )
+
+        aiTask = Task {
+            defer {
+                Task { @MainActor in
+                    isRunningAI = false
+                    aiTask = nil
+                }
+            }
+            do {
+                let edited = try await editor.replaceText(in: sourceImage, target: block, newText: newText, style: style)
+                let duration = startedAt.duration(to: clock.now).components
+                feedback.milliseconds = Int(duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000)
+                feedback.ocr = "matched"
+                await MainActor.run {
+                    aiResultImage = edited
+                    aiFeedback = feedback
+                    aiNoticeMessage = nil
+                    aiErrorMessage = nil
+                    showOriginalCompare = false
+                    HapticFeedback.success()
+                }
+            } catch ImageTextEditError.needsUserConfirmation(let candidate, let notice) {
+                let duration = startedAt.duration(to: clock.now).components
+                feedback.milliseconds = Int(duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000)
+                feedback.ocr = "unreadable"
+                await MainActor.run {
+                    aiResultImage = candidate
+                    aiFeedback = feedback
+                    aiNoticeMessage = notice
+                    aiErrorMessage = nil
+                    showOriginalCompare = false
+                    HapticFeedback.light()
+                }
+            } catch ImageTextEditError.needsTextReview(let candidate) {
+                let duration = startedAt.duration(to: clock.now).components
+                feedback.milliseconds = Int(duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000)
+                feedback.ocr = "unreadable"
+                await MainActor.run {
+                    aiResultImage = candidate
+                    aiFeedback = feedback
+                    aiNoticeMessage = "设备 OCR 读不清目标文字，请放大核对后决定应用或重试。"
+                    aiErrorMessage = nil
+                    showOriginalCompare = false
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                EditFeedbackLog.record(feedback, as: .failed)
+                await MainActor.run {
+                    aiErrorMessage = error.localizedDescription
+                }
             }
         }
     }
@@ -348,7 +585,7 @@ struct TextEditSheet: View {
 
     private var livePreviewCanvas: some View {
         ZStack {
-            let fullImage = showOriginalCompare ? sourceImage : (previewImage ?? sourceImage)
+            let fullImage = showOriginalCompare ? sourceImage : activeDisplayedFullImage
             let displayImage = zoomToTarget ? croppedTargetPreview(from: fullImage) : fullImage
 
             Image(uiImage: displayImage)
@@ -361,9 +598,44 @@ struct TextEditSheet: View {
                     showFullScreenPreview = true
                 }
 
+            if isRunningAI {
+                ZStack {
+                    Color.black.opacity(0.48)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    VStack(spacing: 10) {
+                        ProgressView()
+                            .tint(Color.white)
+                        Text(aiProgressText)
+                            .font(.caption)
+                            .fontWeight(.medium)
+                            .foregroundStyle(Color.white)
+                        Button {
+                            aiTask?.cancel()
+                            aiTask = nil
+                            isRunningAI = false
+                        } label: {
+                            Text("取消")
+                                .font(.caption2)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 5)
+                                .background(Color.red.opacity(0.85), in: Capsule())
+                        }
+                    }
+                    .padding(14)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+
             VStack {
                 HStack(spacing: 8) {
-                    Text(showOriginalCompare ? "原图对比" : (hasUserEdited ? "实时预览" : "原图（点图全屏）"))
+                    Text(
+                        showOriginalCompare ? "原图对比" :
+                        (engineMode == .ai ? (aiResultImage != nil ? "AI 精修结果" : "原图（点下方开始 AI 精修）") :
+                        (hasUserEdited ? "实时预览" : "原图（点图全屏）"))
+                    )
                         .font(.caption2)
                         .fontWeight(.medium)
                         .padding(.horizontal, 8)
@@ -468,16 +740,18 @@ struct TextEditSheet: View {
                     .font(.caption)
                     .foregroundStyle(Color.orange)
             } else {
-                Text("点击「预览结果」会调用 \(activeProvider.displayName) 重绘局部图。")
+                Text("点击下方「开始 AI 无痕精修」，结果将直接显示在上方预览区。")
                     .font(.caption)
                     .foregroundStyle(Color.secondary)
             }
 
+            TextField("可选微调要求（如：更粗一点、保持浮雕质感）", text: $aiStyleInstruction)
+                .textFieldStyle(.roundedBorder)
+                .font(.caption)
+                .disabled(!activeProvider.supportsImageEditing || !hasActiveAPIKey || isRunningAI)
+
             Toggle("视觉风格诊断（额外调用模型）", isOn: $analyzeStyle)
                 .disabled(!activeProvider.supportsImageEditing || !hasActiveAPIKey)
-            Text("应用前核对重绘文字，最多调用两次图像模型。")
-                .font(.caption)
-                .foregroundStyle(Color.secondary)
 
             if !fallbackOptions.isEmpty && activeProvider.supportsImageEditing && hasActiveAPIKey {
                 Picker("重试时使用", selection: $fallbackProvider) {

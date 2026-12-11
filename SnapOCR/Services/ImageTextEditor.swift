@@ -10,6 +10,7 @@ enum ImageTextEditError: LocalizedError {
     case misalignedResult
     case textVerificationFailed(String)
     case needsTextReview(UIImage)
+    case needsUserConfirmation(UIImage, String)
 
     var errorDescription: String? {
         switch self {
@@ -28,6 +29,8 @@ enum ImageTextEditError: LocalizedError {
                 "重绘后识别为「\(recognized.prefix(80))」，与输入不符，未应用此次修改。"
         case .needsTextReview:
             return "设备 OCR 读不清目标文字，请放大核对后决定是否应用。"
+        case .needsUserConfirmation(_, let notice):
+            return notice
         }
     }
 }
@@ -833,17 +836,18 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
         }
         let expected = newText.precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
         var recognized = ""
-        var unreadable: (image: UIImage, config: AIProviderConfig)?
-        for attempt in 0..<2 {
+        var lastCandidate: (image: UIImage, config: AIProviderConfig, recognized: String)?
+        let totalAttempts = backup != nil ? 2 : 1
+        for attempt in 0..<totalAttempts {
             try Task.checkCancellation()
-            let attemptConfig = attempt == 1 ? backup ?? config : config
+            let attemptConfig = attempt == 1 ? (backup ?? config) : config
             let attemptKey = attemptConfig.provider == config.provider ? apiKey : store.apiKey(for: attemptConfig.provider)
             await onModelUsed(attemptConfig)
             var instruction = prompt
             if attempt == 1 {
                 instruction = "请逐字核对最终文字必须为「\(newText.prefix(160))」，保持字体、位置和周围图像。\n\(prompt)"
             }
-            await onProgress(attempt == 0 ? "局部重绘文字…" : "使用 \(attemptConfig.provider.displayName) 重新绘制…")
+            await onProgress(attempt == 0 ? "正在调用 \(attemptConfig.provider.displayName) 局部重绘…" : "使用 \(attemptConfig.provider.displayName) 重新绘制…")
             let output: UIImage
             do {
                 output = try await AIServiceClient.editImage(
@@ -856,9 +860,12 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
             } catch {
                 try Task.checkCancellation()
                 if attempt == 0, backup != nil { continue }
-                if let unreadable {
-                    await onModelUsed(unreadable.config)
-                    throw ImageTextEditError.needsTextReview(unreadable.image)
+                if let lastCandidate {
+                    await onModelUsed(lastCandidate.config)
+                    let note = lastCandidate.recognized.isEmpty
+                        ? "设备 OCR 读不清重绘文字，请放大核对后决定是否应用。"
+                        : "OCR 回读为「\(lastCandidate.recognized.prefix(60))」，与目标略有差异，请肉眼确认效果，可直接使用或点击重新生成。"
+                    throw ImageTextEditError.needsUserConfirmation(lastCandidate.image, note)
                 }
                 throw error
             }
@@ -866,10 +873,10 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
             let composed: UIImage
             do {
                 composed = try edit.composite(output, onto: upright)
-            } catch ImageTextEditError.misalignedResult where attempt == 0 {
+            } catch ImageTextEditError.misalignedResult where attempt == 0 && backup != nil {
                 continue
             }
-            await onProgress("识别并核对重绘文字…")
+            await onProgress("核对重绘文字…")
             do {
                 let preview = try edit.verificationImage(from: composed)
                 recognized = try await TextRecognizer.recognize(from: preview, forVerification: true).fullText
@@ -880,9 +887,14 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
             if recognized.precomposedStringWithCanonicalMapping.filter({ !$0.isWhitespace }) == expected {
                 return composed
             }
-            unreadable = recognized.allSatisfy(\.isWhitespace) ? (composed, attemptConfig) : nil
+            lastCandidate = (composed, attemptConfig, recognized)
         }
-        if let unreadable { throw ImageTextEditError.needsTextReview(unreadable.image) }
+        if let lastCandidate {
+            let note = lastCandidate.recognized.isEmpty
+                ? "设备 OCR 读不清重绘文字，请放大核对后决定是否应用或重新生成。"
+                : "OCR 回读为「\(lastCandidate.recognized.prefix(60))」，与目标略有差异，请肉眼确认效果，满意可直接应用，不满意可点击重新生成。"
+            throw ImageTextEditError.needsUserConfirmation(lastCandidate.image, note)
+        }
         throw ImageTextEditError.textVerificationFailed(recognized)
     }
 }
