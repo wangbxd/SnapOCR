@@ -462,7 +462,8 @@ struct OCRWorkspaceView: View {
             } else if workspaceMode == .imageTranslation {
                 PhotoTranslationView(
                     image: originalImage, blocks: textBlocks, recognizing: isProcessing,
-                    aiStore: aiStore, openCamera: openCamera, openGallery: openGallery
+                    aiStore: aiStore, openCamera: openCamera, openGallery: openGallery,
+                    openAISettings: { showAISettings = true }
                 )
                 .id(originalImage.map { ObjectIdentifier($0) })
             } else {

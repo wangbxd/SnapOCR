@@ -498,7 +498,8 @@ fun MainScreen(
 
                 if (mode == 2) {
                     PhotoTranslationPanel(originalBitmap, textBlocks, isProcessing, aiStore,
-                        onCamera = { triggerCamera() }, onGallery = { galleryLauncher.launch("image/*") })
+                        onCamera = { triggerCamera() }, onGallery = { galleryLauncher.launch("image/*") },
+                        onAISettings = { showAISettings = true })
                 } else if (mode == 0) {
                     // Immersive Darkroom Canvas
                     Box(

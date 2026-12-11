@@ -10,6 +10,7 @@ struct PhotoTranslationView: View {
     @ObservedObject var aiStore: AIProviderStore
     let openCamera: () -> Void
     let openGallery: () -> Void
+    let openAISettings: () -> Void
 
     @State private var toChinese = true
     @State private var result: UIImage?
@@ -24,6 +25,8 @@ struct PhotoTranslationView: View {
 
     private var target: String { toChinese ? "简体中文" : "英语" }
     private var working: Bool { task != nil || recognizing || saving }
+    private var canTranslate: Bool { !working && image != nil && !blocks.isEmpty }
+    private var cloudConfigured: Bool { !aiStore.apiKey(for: aiStore.selectedProvider).isEmpty }
 
     var body: some View {
         ScrollView {
@@ -61,11 +64,19 @@ struct PhotoTranslationView: View {
                     Text("未识别到文字，可以重拍或换图。").foregroundStyle(.secondary)
                 }
                 HStack {
-                    Button("使用 Google 离线翻译") { translate(cloud: false) }.buttonStyle(.borderedProminent)
-                    Button("云端 AI") { confirmCloud = true }.buttonStyle(.bordered)
-                        .disabled(aiStore.apiKey(for: aiStore.selectedProvider).isEmpty)
+                    Button("使用 Google 离线翻译") { translate(cloud: false) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!canTranslate)
+                    Button(cloudConfigured ? "AI 翻译" : "配置 AI 翻译") {
+                        if cloudConfigured { confirmCloud = true } else { openAISettings() }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(working || (cloudConfigured && !canTranslate))
                 }
-                .disabled(working || blocks.isEmpty || image == nil)
+                if cloudConfigured {
+                    Text("AI 翻译服务商：\(aiStore.selectedProvider.displayName)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if task != nil { ProgressView("正在翻译…") }
                 if let result {
                     Toggle("查看原图", isOn: $showingOriginal)
@@ -105,7 +116,7 @@ struct PhotoTranslationView: View {
             Button("发送并翻译") { translate(cloud: true) }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("只发送图中识别出的文字和段落编号，图片留在手机上。")
+            Text("只发送识别文字和段落编号，图片留在手机上。文字较多时会分批提交，费用由所选服务商计算。")
         }
         .alert("自动翻译说明", isPresented: $showTranslationNotice) {
             Button("确定", role: .cancel) {}
@@ -151,7 +162,8 @@ struct PhotoTranslationView: View {
                 translations = translated
                 usedOfflineModel = !cloud
                 showingOriginal = false
-                message = "标有编号的位置可在下方查看完整译文。"
+                message = cloud ? "AI 翻译完成。标有编号的位置可在下方查看。" :
+                    "标有编号的位置可在下方查看完整译文。"
             } catch is CancellationError {
                 return
             } catch {

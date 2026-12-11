@@ -63,7 +63,8 @@ import kotlin.math.min
 @Composable
 internal fun PhotoTranslationPanel(
     image: Bitmap?, blocks: List<RecognizedTextBlock>, recognizing: Boolean,
-    aiStore: AIProviderStore, onCamera: () -> Unit, onGallery: () -> Unit
+    aiStore: AIProviderStore, onCamera: () -> Unit, onGallery: () -> Unit,
+    onAISettings: () -> Unit
 ) = key(image) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -77,6 +78,8 @@ internal fun PhotoTranslationPanel(
     var usedOfflineModel by remember { mutableStateOf(false) }
     var showTranslationNotice by remember { mutableStateOf(false) }
     val working = busy || recognizing
+    val canTranslate = !working && image != null && blocks.isNotEmpty()
+    val cloudConfigured = aiStore.activeApiKey.isNotBlank()
 
     fun direction(chinese: Boolean) {
         if (toChinese == chinese) return
@@ -105,7 +108,8 @@ internal fun PhotoTranslationPanel(
                 translations = output
                 usedOfflineModel = !cloud
                 showOriginal = false
-                message = "标有编号的位置可在下方查看完整译文。"
+                message = if (cloud) "AI 翻译完成。标有编号的位置可在下方查看。"
+                    else "标有编号的位置可在下方查看完整译文。"
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -138,9 +142,14 @@ internal fun PhotoTranslationPanel(
         if (recognizing) Text("正在识别全图文字…")
         else if (image != null && blocks.isEmpty()) Text("未识别到文字，可以重拍或换图。")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button({ translate(false) }, enabled = !working && blocks.isNotEmpty() && image != null) { Text("使用 Google 离线翻译") }
-            OutlinedButton({ confirmCloud = true }, enabled = !working && blocks.isNotEmpty() && image != null &&
-                aiStore.activeApiKey.isNotBlank()) { Text("云端 AI") }
+            Button({ translate(false) }, enabled = canTranslate) { Text("使用 Google 离线翻译") }
+            OutlinedButton(
+                onClick = { if (cloudConfigured) confirmCloud = true else onAISettings() },
+                enabled = !working && (!cloudConfigured || canTranslate)
+            ) { Text(if (cloudConfigured) "AI 翻译" else "配置 AI 翻译") }
+        }
+        if (cloudConfigured) {
+            Text("AI 翻译服务商：${aiStore.selectedProvider.displayName}", style = MaterialTheme.typography.bodySmall)
         }
         result?.let { exported ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -181,7 +190,7 @@ internal fun PhotoTranslationPanel(
     if (confirmCloud) AlertDialog(
         onDismissRequest = { confirmCloud = false },
         title = { Text("将识别文字发送给${aiStore.selectedProvider.displayName}？") },
-        text = { Text("只发送图中识别出的文字和段落编号，图片留在手机上。") },
+        text = { Text("只发送识别文字和段落编号，图片留在手机上。文字较多时会分批提交，费用由所选服务商计算。") },
         confirmButton = { TextButton({ confirmCloud = false; translate(true) }) { Text("发送并翻译") } },
         dismissButton = { TextButton({ confirmCloud = false }) { Text("取消") } }
     )
