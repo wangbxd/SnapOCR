@@ -212,7 +212,7 @@ fun MainScreen(
         val local = edit.mode == ImageEditEngineMode.LOCAL
         if (isProcessing || currentBitmap !== source || (!local && edit.newText == edit.block.currentText)) return
         isProcessing = true
-        processingHint = if (local) "正在暗房像素融合..." else "正在调用 AI 无痕精修..."
+        processingHint = if (local) "正在融合文字与背景…" else "正在调用 AI 无痕精修..."
         val start = SystemClock.elapsedRealtime()
         scope.launch {
             var feedback = EditFeedback(engine = if (local) "本地" else "AI")
@@ -313,7 +313,7 @@ fun MainScreen(
         topBar = {
             if (activeStudioMode != null) {
                 TopAppBar(
-                    title = { Text(if (activeStudioMode == 0) "暗房修图台" else "拍照提取文字", fontSize = 17.sp) },
+                    title = { Text(if (activeStudioMode == 0) "图片工作台" else "拍照提取文字", fontSize = 17.sp) },
                     navigationIcon = {
                         IconButton(onClick = { activeStudioMode = null }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -420,7 +420,7 @@ fun MainScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        "暗房工作台 · V0.4",
+                        "图片工作台",
                         color = Color.White,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -430,14 +430,14 @@ fun MainScreen(
                             .padding(horizontal = 10.dp, vertical = 3.dp)
                     )
                     Text("一拍即识，原位无痕改字", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text("科技激光扫描 · 暗房沉浸画布 · 艺术字融合 · 云端 AI 精修", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
+                    Text("识别图中文字 · 艺术字融合 · 云端 AI 精修", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
                 }
 
                 Text("视觉与图像工具", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     HubToolCard(
                         title = "图片原位改字",
-                        subtitle = "暗房沉浸画布\n艺术字与自然融合",
+                        subtitle = "原位文字编辑\n艺术字与自然融合",
                         badge = "热门",
                         icon = Icons.Default.AutoAwesome,
                         colors = listOf(Color(0xFF6B4CF2), Color(0xFF9E61FA)),
@@ -516,7 +516,7 @@ fun MainScreen(
                                 modifier = Modifier.padding(24.dp)
                             ) {
                                 Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.Cyan, modifier = Modifier.size(46.dp))
-                                Text("导入照片，开启暗房原位改字", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                                Text("拍照或选图，直接修改图片文字", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     Button(onClick = { triggerCamera() }) {
                                         Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))

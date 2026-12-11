@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import Photos
+import AVFoundation
 
 enum WorkspaceMode: String, CaseIterable, Identifiable {
     case imageEdit = "图片改字"
@@ -84,7 +85,7 @@ private struct HomeDashboardView: View {
                         } label: {
                             toolCard(
                                 title: "图片原位改字",
-                                subtitle: "暗房沉浸画布\n艺术字与滑动对比",
+                                subtitle: "原位文字编辑\n艺术字与滑动对比",
                                 icon: "wand.and.stars",
                                 gradient: [Color(red: 0.42, green: 0.30, blue: 0.95), Color(red: 0.62, green: 0.38, blue: 0.98)],
                                 badge: "热门"
@@ -311,7 +312,7 @@ private struct HomeDashboardView: View {
 
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("暗房工作台 · V0.4")
+                        Text("图片工作台")
                             .font(.caption2)
                             .fontWeight(.semibold)
                             .foregroundStyle(Color.white)
@@ -329,7 +330,7 @@ private struct HomeDashboardView: View {
                         .fontWeight(.bold)
                         .foregroundStyle(Color.white)
 
-                    Text("科技激光扫描 · 暗房沉浸修图 · 滑动原图对比 · 8 种艺术字")
+                    Text("识别图中文字 · 滑动对比原图 · 8 种艺术字")
                         .font(.caption)
                         .foregroundStyle(Color.white.opacity(0.85))
                 }
@@ -424,8 +425,9 @@ struct OCRWorkspaceView: View {
     @State private var isProcessing: Bool = false
     @State private var processingHint: String = "正在激光扫描文字..."
 
-    @State private var showImagePicker: Bool = false
-    @State private var pickerSourceType: UIImagePickerController.SourceType = .photoLibrary
+    @State private var showCamera = false
+    @State private var showPhotoLibrary = false
+    @State private var requestingCameraPermission = false
     @State private var showSourceActionSheet: Bool = false
     @State private var showAISettings: Bool = false
     @State private var errorMessage: String?
@@ -462,7 +464,7 @@ struct OCRWorkspaceView: View {
                     .padding(.horizontal)
             }
         }
-        .navigationTitle(workspaceMode == .imageEdit ? "暗房修图台" : "拍照提取文字")
+        .navigationTitle(workspaceMode == .imageEdit ? "图片工作台" : "拍照提取文字")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -493,8 +495,12 @@ struct OCRWorkspaceView: View {
             Button("从相册选择") { openGallery() }
             Button("取消", role: .cancel) {}
         }
-        .sheet(isPresented: $showImagePicker) {
-            ImagePicker(sourceType: pickerSourceType, selectedImage: $pickedRawImage)
+        .fullScreenCover(isPresented: $showCamera) {
+            ImagePicker(sourceType: .camera, selectedImage: $pickedRawImage)
+                .ignoresSafeArea()
+        }
+        .sheet(isPresented: $showPhotoLibrary) {
+            ImagePicker(sourceType: .photoLibrary, selectedImage: $pickedRawImage)
                 .ignoresSafeArea()
         }
         .sheet(isPresented: $showAISettings) {
@@ -617,7 +623,7 @@ struct OCRWorkspaceView: View {
                         }
 
                         VStack(spacing: 6) {
-                            Text("导入照片，开启暗房原位改字")
+                            Text("拍照或选图，直接修改图片文字")
                                 .font(.headline)
                                 .foregroundStyle(Color.white)
                             Text("自动定位图中文字 · 艺术字与双线性融合 · 滑动对比")
@@ -837,17 +843,42 @@ struct OCRWorkspaceView: View {
     // MARK: - Actions
 
     private func openCamera() {
-        if UIImagePickerController.isSourceTypeAvailable(.camera) {
-            pickerSourceType = .camera
-            showImagePicker = true
-        } else {
-            errorMessage = "当前设备不支持相机（模拟器请使用“从相册选择”）。"
+        guard !requestingCameraPermission else { return }
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            errorMessage = "当前设备无法使用相机，可以点「相册选图」导入图片。"
+            return
+        }
+
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            showCamera = true
+        case .notDetermined:
+            requestingCameraPermission = true
+            Task { @MainActor in
+                let granted = await AVCaptureDevice.requestAccess(for: .video)
+                requestingCameraPermission = false
+                if granted {
+                    showCamera = true
+                } else {
+                    showCameraPermissionMessage()
+                }
+            }
+        case .denied:
+            showCameraPermissionMessage()
+        case .restricted:
+            errorMessage = "系统限制了相机访问，可以点「相册选图」导入图片。"
+        @unknown default:
+            errorMessage = "无法确认相机权限，请检查系统设置。"
         }
     }
 
+    private func showCameraPermissionMessage() {
+        errorMessage = "请在系统「设置 → 隐私与安全性 → 相机」中允许「拍照识字」使用相机。"
+    }
+
     private func openGallery() {
-        pickerSourceType = .photoLibrary
-        showImagePicker = true
+        guard !requestingCameraPermission else { return }
+        showPhotoLibrary = true
     }
 
     private func runOCR(on image: UIImage) {
@@ -898,7 +929,7 @@ struct OCRWorkspaceView: View {
         guard !isProcessing, let baseImage = currentImage else { return }
         if engineMode == .ai && newText == block.currentText { return }
         isProcessing = true
-        processingHint = engineMode == .local ? "正在暗房像素融合..." : "正在调用 AI 无痕精修..."
+        processingHint = engineMode == .local ? "正在融合文字与背景…" : "正在调用 AI 无痕精修..."
         let clock = ContinuousClock()
         let startedAt = clock.now
         var feedback = EditFeedbackRecord(engine: engineMode == .local ? "本地" : "AI")
