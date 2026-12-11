@@ -14,6 +14,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      SNAPOCR_PHONE_AUTH_ENABLED: ${{ vars.SNAPOCR_PHONE_AUTH_ENABLED != 'false' && 'true' || 'false' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -30,10 +32,11 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build SnapOCR Android APK
-        env:
-          SNAPOCR_PHONE_AUTH_ENABLED: ${{ vars.SNAPOCR_PHONE_AUTH_ENABLED == 'true' && 'true' || 'false' }}
         working-directory: android
-        run: gradle assembleDebug --no-daemon
+        run: |
+          gradle assembleDebug --no-daemon
+          config=app/build/generated/source/buildConfig/debug/com/wangbxd/snapocr/BuildConfig.java
+          grep -F "public static final boolean PHONE_AUTH_ENABLED = ${SNAPOCR_PHONE_AUTH_ENABLED};" "$config"
 
       - name: Prepare SnapOCR-Android.apk
         run: |

@@ -14,13 +14,13 @@ permissions:
 jobs:
   build:
     runs-on: macos-15-intel
+    env:
+      SNAPOCR_PHONE_AUTH_ENABLED: ${{ vars.SNAPOCR_PHONE_AUTH_ENABLED != 'false' && 'true' || 'false' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Build SnapOCR for iOS Device (Unsigned)
-        env:
-          SNAPOCR_PHONE_AUTH_ENABLED: ${{ vars.SNAPOCR_PHONE_AUTH_ENABLED == 'true' && 'true' || 'false' }}
         run: |
           xcodebuild \
             -project SnapOCR.xcodeproj \
@@ -44,9 +44,10 @@ jobs:
           zip -r -y SnapOCR.ipa Payload
           ls -lh SnapOCR.ipa
 
-      - name: Verify version in packaged IPA
+      - name: Verify version and phone login in packaged IPA
         run: |
           python3 - <<'PY'
+          import os
           import plistlib
           import re
           from pathlib import Path
@@ -64,6 +65,11 @@ jobs:
               if expected != {actual}:
                   raise SystemExit(f"{key}: expected {expected}, got {actual}")
               print(f"{key}={actual}")
+          key = "SnapOCRPhoneAuthEnabled"
+          expected = os.environ["SNAPOCR_PHONE_AUTH_ENABLED"]
+          if info.get(key) != expected:
+              raise SystemExit(f"{key}: expected {expected}, got {info.get(key)}")
+          print(f"{key}={expected}")
           PY
 
       - name: Upload SnapOCR.ipa Artifact

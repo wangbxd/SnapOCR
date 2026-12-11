@@ -39,7 +39,7 @@ V0.5.1 使用[阿里云号码认证服务 PNVS](https://help.aliyun.com/zh/pnvs/
 1. 在号码认证控制台获取赠送签名及配套的验证码模板，选择包含 `code` 和 `min` 变量的模板。在 RAM 中为运行凭据授予 `dypns:SendSmsVerifyCode`。
 2. 在 Supabase Edge Function secrets 配置 `ALIYUN_ACCESS_KEY_ID`、`ALIYUN_ACCESS_KEY_SECRET`、`ALIYUN_PNVS_SIGN_NAME`、`ALIYUN_PNVS_TEMPLATE_CODE`。模板显示的有效分钟数通过 `ALIYUN_PNVS_VALID_MINUTES` 配置，默认 5 分钟。同步设置 Supabase OTP 有效期和 6 位长度。
 3. 在 Supabase 配置 Phone Provider 与 HTTP Send SMS Hook。把 Hook 配置生成的签名密钥保存为 Edge Function secret `SEND_SMS_HOOK_SECRET`。从已授权的 CLI 运行 `supabase functions deploy send-aliyun-sms --project-ref <测试项目> --no-verify-jwt`，Hook 指向部署的函数。函数会验证 Supabase 的 Webhook 签名。保留原云端函数版本和配置作为回退点。
-4. 通过 Supabase 发起一次发码，确认手机收到同一个 6 位码，验证正确、错误、过期和重复请求。检查阿里云发送记录和运营商回执。完成后，给 GitHub Actions 设置仓库变量 `SNAPOCR_PHONE_AUTH_ENABLED=true`，在目标分支打测试包，于 iOS 和 Android 验证手机号注册、重置密码和密码登录，并复测邮箱和 Google 登录。
-5. 正式开放前核对 Supabase OTP 请求限流，检查阿里云短信发送限额和账单告警。需回退时，先关闭新版构建入口；如已发出含手机号入口的测试包，同时关闭对应测试项目的 Phone Provider。
+4. 从 Supabase 发码并确认手机收到了 6 位码。SnapOCR 正式项目已用「恒创联众」和模板 `100001` 完成这一步。GitHub Actions 默认生成开放手机号入口的安装包。用 iOS 和 Android 真机验证注册、重置密码、密码登录及错误或过期码，再复测邮箱和 Google 登录。
+5. 正式开放前核对 Supabase OTP 请求限流，检查阿里云短信发送限额和账单告警。需隐藏新安装包的入口时，将仓库变量 `SNAPOCR_PHONE_AUTH_ENABLED` 设为 `false` 并重新构建。需要阻止已安装客户端发送短信时，可另行关闭对应项目的 Phone Provider。
 
 接口细节见[阿里云发送文档](https://help.aliyun.com/zh/pnvs/developer-reference/api-dypnsapi-2017-05-25-sendsmsverifycode)和 [Supabase Hook 文档](https://supabase.com/docs/guides/auth/auth-hooks/send-sms-hook)。
