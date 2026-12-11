@@ -91,7 +91,11 @@ struct TextRecognizer {
             }
 
             request.recognitionLevel = .accurate
-            request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+            request.automaticallyDetectsLanguage = true
+            let supported = (try? request.supportedRecognitionLanguages()) ?? []
+            let desired = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR", "fr-FR", "de-DE", "es-ES", "ru-RU", "it-IT", "pt-BR", "th-TH", "vi-VN", "ar-SA"]
+            let filtered = desired.filter { supported.contains($0) }
+            request.recognitionLanguages = filtered.isEmpty ? ["zh-Hans", "zh-Hant", "en-US"] : filtered
             request.usesLanguageCorrection = !forVerification
 
             DispatchQueue.global(qos: .userInitiated).async {

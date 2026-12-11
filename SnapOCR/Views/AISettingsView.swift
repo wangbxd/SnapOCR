@@ -11,10 +11,16 @@ struct AISettingsView: View {
     @State private var apiKeyInput: String = ""
 
     @State private var fetchedChatModels: [String] = []
+    @State private var platformChatCatalog: [String] = []
     @State private var fetchedImageModels: [String] = []
+    @State private var hasVerifiedChatCatalog: Bool = false
     @State private var isFetchingModels: Bool = false
     @State private var fetchStatusMessage: String?
     @State private var fetchSucceeded: Bool = false
+
+    @State private var queryModelInput: String = ""
+    @State private var isCheckingSingleModel: Bool = false
+    @State private var singleModelCheckResult: ModelActivationStatus?
 
     @State private var isTesting: Bool = false
     @State private var testResultMessage: String?
@@ -26,6 +32,9 @@ struct AISettingsView: View {
     }
 
     private var availableChatOptions: [String] {
+        if hasVerifiedChatCatalog {
+            return fetchedChatModels
+        }
         var list = fetchedChatModels
         if !chatModel.isEmpty, !list.contains(chatModel) {
             list.insert(chatModel, at: 0)
@@ -111,8 +120,11 @@ struct AISettingsView: View {
                         Button("清除当前 API Key", role: .destructive) {
                             apiKeyInput = ""
                             fetchedChatModels = []
+                            platformChatCatalog = []
                             fetchedImageModels = []
+                            hasVerifiedChatCatalog = false
                             fetchStatusMessage = nil
+                            singleModelCheckResult = nil
                             store.setAPIKey("", for: store.selectedProvider)
                         }
                     }
@@ -132,7 +144,7 @@ struct AISettingsView: View {
                         fetchLiveModels()
                     } label: {
                         HStack {
-                            Label("实时拉取可用模型列表", systemImage: "arrow.triangle.2.circlepath")
+                            Label("检测并拉取已开通模型", systemImage: "arrow.triangle.2.circlepath")
                             Spacer()
                             if isFetchingModels {
                                 ProgressView()
@@ -148,16 +160,20 @@ struct AISettingsView: View {
                     }
 
                     if !availableChatOptions.isEmpty {
-                        Picker("文本模型", selection: $chatModel) {
+                        Picker("已开通文本模型", selection: $chatModel) {
                             ForEach(availableChatOptions, id: \.self) { model in
                                 Text(model).tag(model)
                             }
                         }
+                    } else if hasVerifiedChatCatalog {
+                        Text("当前账号暂未检测到已开通的文本模型，请前往服务商控制台开通后再点刷新，或在下方单独查询。")
+                            .font(.caption)
+                            .foregroundStyle(Color.orange)
                     }
 
                     if store.selectedProvider.supportsImageEditing {
                         if !availableImageOptions.isEmpty {
-                            Picker("修图模型", selection: $imageEditModel) {
+                            Picker("修图模型（按次计费不自动盲测）", selection: $imageEditModel) {
                                 ForEach(availableImageOptions, id: \.self) { model in
                                     Text(model).tag(model)
                                 }
@@ -171,7 +187,79 @@ struct AISettingsView: View {
                         }
                     }
                 } header: {
-                    Text("模型选择（实时从服务端获取）")
+                    Text("模型选择（仅展示已开通文本模型）")
+                }
+
+                Section {
+                    HStack(spacing: 8) {
+                        TextField("输入模型 ID 或接入点（如 ep-...）", text: $queryModelInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if !platformChatCatalog.isEmpty {
+                            Menu {
+                                ForEach(platformChatCatalog, id: \.self) { candidate in
+                                    Button(candidate) {
+                                        queryModelInput = candidate
+                                        singleModelCheckResult = nil
+                                    }
+                                }
+                            } label: {
+                                Label("选填", systemImage: "list.bullet")
+                                    .font(.caption)
+                            }
+                        }
+                    }
+
+                    Button {
+                        saveCurrentFields()
+                        checkSingleModel()
+                    } label: {
+                        HStack {
+                            Label("查询该模型是否已开通", systemImage: "magnifyingglass.circle")
+                            Spacer()
+                            if isCheckingSingleModel {
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(
+                        isCheckingSingleModel ||
+                        apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                        queryModelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    )
+
+                    if let result = singleModelCheckResult {
+                        switch result {
+                        case .activated:
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("已开通：当前账号可正常调用「\(queryModelInput.trimmingCharacters(in: .whitespacesAndNewlines))」")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.green)
+                                Button("设为当前文本模型") {
+                                    let target = queryModelInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !fetchedChatModels.contains(target) {
+                                        fetchedChatModels.insert(target, at: 0)
+                                    }
+                                    chatModel = target
+                                    saveCurrentFields()
+                                }
+                                .font(.caption)
+                                .buttonStyle(.borderedProminent)
+                            }
+                        case .notActivated(let msg):
+                            Text(msg)
+                                .font(.caption)
+                                .foregroundStyle(Color.orange)
+                        case .failed(let msg):
+                            Text(msg)
+                                .font(.caption)
+                                .foregroundStyle(Color.red)
+                        }
+                    }
+                } header: {
+                    Text("单独查询指定模型开通状态")
+                } footer: {
+                    Text("可手动输入任意模型 ID，或点击「选填」从平台目录中挑选后单独查询当前账号是否已开通。")
                 }
 
                 Section {
@@ -227,8 +315,11 @@ struct AISettingsView: View {
         imageEditModel = cfg.imageEditModel
         apiKeyInput = store.apiKey(for: provider)
         fetchedChatModels = []
+        platformChatCatalog = []
         fetchedImageModels = []
+        hasVerifiedChatCatalog = false
         fetchStatusMessage = nil
+        singleModelCheckResult = nil
         testResultMessage = nil
     }
 
@@ -248,18 +339,34 @@ struct AISettingsView: View {
 
     private func fetchLiveModels() {
         isFetchingModels = true
-        fetchStatusMessage = nil
+        fetchStatusMessage = "正在拉取平台目录并筛选当前账号已开通的文本模型…"
         let cfg = store.activeConfig
         let key = store.apiKey(for: cfg.provider)
 
         Task {
             do {
                 let catalog = try await AIServiceClient.fetchAvailableModels(config: cfg, apiKey: key)
+                let activatedChat: [String]
+                if cfg.provider == .wanx {
+                    activatedChat = catalog.chatModels
+                } else {
+                    activatedChat = await AIServiceClient.probeActivatedChatModels(
+                        candidates: catalog.chatModels,
+                        config: cfg,
+                        apiKey: key
+                    )
+                }
+
                 await MainActor.run {
-                    fetchedChatModels = catalog.chatModels
+                    platformChatCatalog = catalog.chatModels
+                    fetchedChatModels = activatedChat
                     fetchedImageModels = catalog.imageModels
-                    if !catalog.chatModels.contains(chatModel), let firstChat = catalog.chatModels.first {
-                        chatModel = firstChat
+                    hasVerifiedChatCatalog = true
+
+                    if !activatedChat.isEmpty {
+                        if !activatedChat.contains(chatModel), let firstChat = activatedChat.first {
+                            chatModel = firstChat
+                        }
                     }
                     if cfg.provider.supportsImageEditing,
                        !catalog.imageModels.isEmpty,
@@ -268,16 +375,37 @@ struct AISettingsView: View {
                         imageEditModel = firstImg
                     }
                     saveCurrentFields()
-                    fetchSucceeded = true
-                    fetchStatusMessage = "已实时拉取 \(catalog.allModels.count) 个可用模型（文本 \(catalog.chatModels.count) / 修图 \(catalog.imageModels.count)）"
+                    fetchSucceeded = !activatedChat.isEmpty
+                    if activatedChat.isEmpty {
+                        fetchStatusMessage = "平台共 \(catalog.chatModels.count) 个文本模型，当前账号尚未开通任何文本模型（修图目录 \(catalog.imageModels.count) 个）。"
+                    } else {
+                        fetchStatusMessage = "已筛选出 \(activatedChat.count) 个当前账号已开通的文本模型（共排查 \(catalog.chatModels.count) 个；修图目录 \(catalog.imageModels.count) 个）。"
+                    }
                     isFetchingModels = false
                 }
             } catch {
                 await MainActor.run {
                     fetchSucceeded = false
-                    fetchStatusMessage = "实时拉取失败（已保留推荐默认模型）：\(error.localizedDescription)"
+                    fetchStatusMessage = "拉取失败（已保留推荐默认模型）：\(error.localizedDescription)"
                     isFetchingModels = false
                 }
+            }
+        }
+    }
+
+    private func checkSingleModel() {
+        let target = queryModelInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return }
+        isCheckingSingleModel = true
+        singleModelCheckResult = nil
+        let cfg = store.activeConfig
+        let key = store.apiKey(for: cfg.provider)
+
+        Task {
+            let status = await AIServiceClient.checkTextModelActivation(model: target, config: cfg, apiKey: key)
+            await MainActor.run {
+                singleModelCheckResult = status
+                isCheckingSingleModel = false
             }
         }
     }

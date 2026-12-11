@@ -45,6 +45,12 @@ struct FetchedModelCatalog {
     let allModels: [String]
 }
 
+enum ModelActivationStatus: Equatable {
+    case activated
+    case notActivated(String)
+    case failed(String)
+}
+
 struct AIServiceClient {
     // MARK: - Live Fetch Available Models (GET /models)
 
@@ -67,7 +73,7 @@ struct AIServiceClient {
 
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        request.timeoutInterval = 20
+        request.timeoutInterval = 12
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -104,6 +110,100 @@ struct AIServiceClient {
             imageModels: imageModels,
             allModels: ids
         )
+    }
+
+    /// Check whether a specific text model is activated and callable for the current API Key.
+    static func checkTextModelActivation(
+        model: String,
+        config: AIProviderConfig,
+        apiKey: String
+    ) async -> ModelActivationStatus {
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty else {
+            return .failed("请输入要查询的模型 ID。")
+        }
+        guard !apiKey.isEmpty else {
+            return .failed("请先填写 API Key。")
+        }
+        let trimmedBase = config.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let url = URL(string: "\(trimmedBase)/chat/completions") else {
+            return .failed("接口地址格式不正确。")
+        }
+
+        let payload: [String: Any] = [
+            "model": trimmedModel,
+            "temperature": 0,
+            "max_tokens": 1,
+            "messages": [
+                ["role": "user", "content": "1"]
+            ]
+        ]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 8
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
+            return .failed("请求构造失败。")
+        }
+        request.httpBody = body
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                return .failed("服务端未返回有效响应。")
+            }
+            if (200..<300).contains(http.statusCode) {
+                return .activated
+            }
+            let raw = String(data: data, encoding: .utf8) ?? ""
+            let lower = raw.lowercased()
+            if lower.contains("modelnotopen") || lower.contains("not activated") || http.statusCode == 404 || http.statusCode == 403 {
+                return .notActivated("未开通：当前账号尚未开通「\(trimmedModel)」，请前往服务商控制台的「开通管理」中开启。")
+            }
+            if http.statusCode == 401 {
+                return .failed("API Key 无效或已过期（HTTP 401）。")
+            }
+            return .failed("检测失败（HTTP \(http.statusCode)）：\(String(raw.prefix(120)))")
+        } catch {
+            return .failed("连接超时或网络异常：\(error.localizedDescription)")
+        }
+    }
+
+    /// Concurrently probe candidate text models and return only those activated on the account.
+    static func probeActivatedChatModels(
+        candidates: [String],
+        config: AIProviderConfig,
+        apiKey: String
+    ) async -> [String] {
+        guard !candidates.isEmpty, !apiKey.isEmpty else { return [] }
+        let concurrencyLimit = 6
+        var activated: [String] = []
+
+        await withTaskGroup(of: (String, Bool).self) { group in
+            var nextIndex = 0
+            func enqueueNext() {
+                guard nextIndex < candidates.count else { return }
+                let model = candidates[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    let status = await checkTextModelActivation(model: model, config: config, apiKey: apiKey)
+                    return (model, status == .activated)
+                }
+            }
+
+            for _ in 0..<min(concurrencyLimit, candidates.count) {
+                enqueueNext()
+            }
+
+            for await (model, isOpen) in group {
+                if isOpen { activated.append(model) }
+                enqueueNext()
+            }
+        }
+
+        return activated.sorted()
     }
 
     // MARK: - OpenAI-Compatible Chat Completions (DeepSeek / Doubao / ChatGPT / Custom)
@@ -193,7 +293,7 @@ struct AIServiceClient {
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 45
+        request.timeoutInterval = 25
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
@@ -223,13 +323,15 @@ struct AIServiceClient {
         guard !apiKey.isEmpty else {
             throw AIServiceError.missingAPIKey(config.provider.displayName)
         }
-        let reply = try await runTextAction(
-            action: .proofread,
-            text: "测试连接",
-            config: config,
-            apiKey: apiKey
-        )
-        return "连接成功（模型：\(config.chatModel)，返回：\(reply.prefix(20))）"
+        let status = await checkTextModelActivation(model: config.chatModel, config: config, apiKey: apiKey)
+        switch status {
+        case .activated:
+            return "连接成功：当前账号已开通「\(config.chatModel)」，可正常使用。"
+        case .notActivated(let msg):
+            throw AIServiceError.httpError(404, msg)
+        case .failed(let msg):
+            throw AIServiceError.httpError(400, msg)
+        }
     }
 
     static func analyzeImageStyle(image: UIImage, config: AIProviderConfig, apiKey: String) async throws -> String {
@@ -243,7 +345,7 @@ struct AIServiceClient {
             "messages": [["role": "user", "content": content]],
             "max_tokens": 350
         ]
-        let data = try await jsonRequest("\(base)/chat/completions", apiKey: apiKey, payload: payload, timeout: 30)
+        let data = try await jsonRequest("\(base)/chat/completions", apiKey: apiKey, payload: payload, timeout: 20)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]],
               let message = choices.first?["message"] as? [String: Any],
@@ -336,7 +438,7 @@ struct AIServiceClient {
 
     private static func jsonRequest(
         _ endpoint: String, apiKey: String, payload: [String: Any]? = nil,
-        headers: [String: String] = [:], timeout: TimeInterval = 40
+        headers: [String: String] = [:], timeout: TimeInterval = 25
     ) async throws -> Data {
         guard let url = URL(string: endpoint) else { throw AIServiceError.invalidURL }
         var request = URLRequest(url: url, timeoutInterval: timeout)
@@ -376,7 +478,7 @@ struct AIServiceClient {
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 90
+        request.timeoutInterval = 45
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
@@ -433,7 +535,7 @@ struct AIServiceClient {
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 90
+        request.timeoutInterval = 45
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.httpBody = body
@@ -451,6 +553,10 @@ struct AIServiceClient {
         }
         guard (200..<300).contains(http.statusCode) else {
             let bodyText = String(data: data, encoding: .utf8) ?? "未知错误"
+            let lower = bodyText.lowercased()
+            if lower.contains("modelnotopen") || lower.contains("not activated") {
+                throw AIServiceError.httpError(http.statusCode, "当前账号尚未开通该模型，请前往服务商控制台 → 开通管理 开启后再试。")
+            }
             throw AIServiceError.httpError(http.statusCode, String(bodyText.prefix(200)))
         }
     }
@@ -482,7 +588,7 @@ struct AIServiceClient {
 
     private static func downloadImage(_ url: URL) async throws -> UIImage {
         guard url.scheme == "https" else { throw AIServiceError.invalidURL }
-        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 30))
+        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 20))
         try validateHTTPResponse(response, data: data)
         guard let image = UIImage(data: data) else { throw AIServiceError.invalidResponse }
         return image

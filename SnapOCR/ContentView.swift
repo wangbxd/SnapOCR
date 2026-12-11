@@ -467,6 +467,8 @@ struct OCRWorkspaceView: View {
 
     @State private var showCamera = false
     @State private var showPhotoLibrary = false
+    @State private var showCropSheet = false
+    @State private var activeEditTask: Task<Void, Never>?
     @State private var requestingCameraPermission = false
     @State private var showSourceActionSheet: Bool = false
     @State private var showAISettings: Bool = false
@@ -504,6 +506,7 @@ struct OCRWorkspaceView: View {
                 PhotoTranslationView(
                     image: originalImage, blocks: textBlocks, recognizing: isProcessing,
                     aiStore: aiStore, openCamera: openCamera, openGallery: openGallery,
+                    openCrop: { showCropSheet = true },
                     openAISettings: { showAISettings = true }
                 )
                 .id(originalImage.map { ObjectIdentifier($0) })
@@ -554,6 +557,13 @@ struct OCRWorkspaceView: View {
         }
         .sheet(isPresented: $showAISettings) {
             AISettingsView(store: aiStore)
+        }
+        .fullScreenCover(isPresented: $showCropSheet) {
+            if let imgToCrop = (workspaceMode == .imageTranslation ? originalImage : currentImage) ?? originalImage {
+                ImageCropView(sourceImage: imgToCrop) { cropped in
+                    runOCR(on: cropped)
+                }
+            }
         }
         .sheet(item: $editingBlock, onDismiss: {
             editorSheetVisible = false
@@ -723,9 +733,28 @@ struct OCRWorkspaceView: View {
                     .padding(24)
                 }
 
-                // Futuristic Laser Scanning Overlay
+                // Futuristic Laser Scanning Overlay + Cancel button
                 if isProcessing {
-                    ScanLaserOverlay(statusText: processingHint)
+                    ZStack(alignment: .bottom) {
+                        ScanLaserOverlay(statusText: processingHint)
+                        if activeEditTask != nil {
+                            Button {
+                                activeEditTask?.cancel()
+                                activeEditTask = nil
+                                isProcessing = false
+                                showToast("已取消当前处理")
+                            } label: {
+                                Label("取消处理", systemImage: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(Color.red.opacity(0.85), in: Capsule())
+                            }
+                            .padding(.bottom, 92)
+                        }
+                    }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -747,6 +776,10 @@ struct OCRWorkspaceView: View {
                     HStack(spacing: 0) {
                         studioBarButton(icon: "photo.badge.plus", title: "换图", enabled: true) {
                             showSourceActionSheet = true
+                        }
+                        studioBarButton(icon: "crop", title: "裁剪", enabled: !isProcessing) {
+                            HapticFeedback.light()
+                            showCropSheet = true
                         }
                         studioBarButton(icon: "arrow.uturn.backward", title: "撤销", enabled: !editHistory.isEmpty) {
                             undoLastEdit()
@@ -1011,8 +1044,12 @@ struct OCRWorkspaceView: View {
                 onProgress: { processingHint = $0 }
             )
 
-        Task {
-            defer { isProcessing = false }
+        activeEditTask?.cancel()
+        activeEditTask = Task {
+            defer {
+                isProcessing = false
+                activeEditTask = nil
+            }
             func finish(_ image: UIImage, ocr: String) {
                 guard currentImage === baseImage, isProcessing else { return }
                 let duration = startedAt.duration(to: clock.now).components

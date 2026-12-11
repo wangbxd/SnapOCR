@@ -2,6 +2,48 @@ import SwiftUI
 import Translation
 import UIKit
 
+enum TranslationLanguage: String, CaseIterable, Identifiable {
+    case zhHans = "zh-Hans"
+    case zhHant = "zh-Hant"
+    case en = "en"
+    case ja = "ja"
+    case ko = "ko"
+    case fr = "fr"
+    case de = "de"
+    case es = "es"
+    case ru = "ru"
+    case it = "it"
+    case pt = "pt"
+    case th = "th"
+    case vi = "vi"
+    case ar = "ar"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .zhHans: return "简体中文"
+        case .zhHant: return "繁体中文"
+        case .en: return "英语"
+        case .ja: return "日语"
+        case .ko: return "韩语"
+        case .fr: return "法语"
+        case .de: return "德语"
+        case .es: return "西班牙语"
+        case .ru: return "俄语"
+        case .it: return "意大利语"
+        case .pt: return "葡萄牙语"
+        case .th: return "泰语"
+        case .vi: return "越南语"
+        case .ar: return "阿拉伯语"
+        }
+    }
+
+    var localeLanguage: Locale.Language {
+        Locale.Language(identifier: rawValue)
+    }
+}
+
 struct PhotoTranslationView: View {
     let image: UIImage?
     let blocks: [RecognizedTextBlock]
@@ -9,9 +51,11 @@ struct PhotoTranslationView: View {
     @ObservedObject var aiStore: AIProviderStore
     let openCamera: () -> Void
     let openGallery: () -> Void
+    let openCrop: () -> Void
     let openAISettings: () -> Void
 
-    @State private var toChinese = true
+    @State private var sourceLanguage: TranslationLanguage? = nil // nil = 自动检测
+    @State private var targetLanguage: TranslationLanguage = .zhHans
     @State private var result: UIImage?
     @State private var translations: [String] = []
     @State private var showingOriginal = false
@@ -22,7 +66,7 @@ struct PhotoTranslationView: View {
     @State private var saving = false
     @State private var translationConfig: TranslationSession.Configuration?
 
-    private var target: String { toChinese ? "简体中文" : "英语" }
+    private var target: String { targetLanguage.displayName }
     private var working: Bool { task != nil || isOfflineTranslating || recognizing || saving }
     private var canTranslate: Bool { !working && image != nil && !blocks.isEmpty }
     private var cloudConfigured: Bool { !aiStore.apiKey(for: aiStore.selectedProvider).isEmpty }
@@ -30,11 +74,15 @@ struct PhotoTranslationView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
+                HStack(spacing: 8) {
                     Button(action: openCamera) { Label("拍照", systemImage: "camera") }
                         .buttonStyle(.borderedProminent)
-                    Button(action: openGallery) { Label("相册选图", systemImage: "photo.on.rectangle") }
+                    Button(action: openGallery) { Label("相册", systemImage: "photo.on.rectangle") }
                         .buttonStyle(.bordered)
+                    if image != nil {
+                        Button(action: openCrop) { Label("裁剪", systemImage: "crop") }
+                            .buttonStyle(.bordered)
+                    }
                 }
                 .disabled(working)
                 if let image {
@@ -42,22 +90,80 @@ struct PhotoTranslationView: View {
                         .resizable().scaledToFit().frame(maxWidth: .infinity)
                         .accessibilityLabel(showingOriginal || result == nil ? "原图" : "译文覆盖图")
                 }
-                Picker("翻译方向", selection: $toChinese) {
-                    Text("英语 → 中文").tag(true)
-                    Text("中文 → 英语").tag(false)
+
+                // Multi-language selector (Source -> Target)
+                HStack(spacing: 8) {
+                    Menu {
+                        Button("自动检测") { sourceLanguage = nil }
+                        Divider()
+                        ForEach(TranslationLanguage.allCases) { lang in
+                            Button(lang.displayName) { sourceLanguage = lang }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(sourceLanguage?.displayName ?? "自动检测")
+                                .font(.subheadline)
+                                .fontWeight(.medium)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption2)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .disabled(working)
+
+                    Button {
+                        if let src = sourceLanguage {
+                            let oldTarget = targetLanguage
+                            sourceLanguage = oldTarget
+                            targetLanguage = src
+                        } else {
+                            let nextTarget: TranslationLanguage = (targetLanguage == .zhHans) ? .en : .zhHans
+                            targetLanguage = nextTarget
+                        }
+                    } label: {
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.accentColor)
+                            .padding(8)
+                    }
+                    .disabled(working)
+
+                    Menu {
+                        ForEach(TranslationLanguage.allCases) { lang in
+                            Button(lang.displayName) { targetLanguage = lang }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(targetLanguage.displayName)
+                                .font(.subheadline)
+                                .fontWeight(.medium)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption2)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .disabled(working)
                 }
-                .pickerStyle(.segmented)
-                .disabled(working)
-                .onChange(of: toChinese) { _, _ in
+                .onChange(of: sourceLanguage) { _, _ in
                     result = nil
                     translations = []
                     message = nil
                 }
-                Text("基于 Apple 系统离线翻译，首次使用由系统引导下载语言包，之后可断网运行。")
+                .onChange(of: targetLanguage) { _, _ in
+                    result = nil
+                    translations = []
+                    message = nil
+                }
+
+                Text("支持中/英/日/韩/法/德/西/俄等 14 种语言，首次由系统下载离线语言包后可断网运行。")
                     .font(.caption).foregroundStyle(.secondary)
                 if recognizing { ProgressView("正在识别全图文字…") }
                 if !recognizing && image != nil && blocks.isEmpty {
-                    Text("未识别到文字，可以重拍或换图。").foregroundStyle(.secondary)
+                    Text("未识别到文字，可以裁剪、重拍或换图。").foregroundStyle(.secondary)
                 }
                 HStack {
                     Button("系统离线翻译") { startOfflineTranslation() }
@@ -73,7 +179,20 @@ struct PhotoTranslationView: View {
                     Text("AI 翻译服务商：\(aiStore.selectedProvider.displayName)")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if task != nil || isOfflineTranslating { ProgressView("正在翻译…") }
+                if task != nil || isOfflineTranslating {
+                    HStack(spacing: 12) {
+                        ProgressView("正在翻译…")
+                        Button("取消", role: .destructive) {
+                            task?.cancel()
+                            task = nil
+                            isOfflineTranslating = false
+                            translationConfig = nil
+                            message = "已取消翻译。"
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+                    }
+                }
                 if let result {
                     Toggle("查看原图", isOn: $showingOriginal)
                     Button("保存译图副本") {
@@ -125,10 +244,14 @@ struct PhotoTranslationView: View {
     @MainActor
     private func startOfflineTranslation() {
         guard image != nil, !blocks.isEmpty, !working else { return }
+        if let src = sourceLanguage, src == targetLanguage {
+            message = "源语言和目标语言相同，请切换目标语言。"
+            return
+        }
         isOfflineTranslating = true
         message = "正在准备系统离线语言包…"
-        let source = Locale.Language(identifier: toChinese ? "en" : "zh-Hans")
-        let target = Locale.Language(identifier: toChinese ? "zh-Hans" : "en")
+        let source = sourceLanguage?.localeLanguage
+        let target = targetLanguage.localeLanguage
         if var config = translationConfig, config.source == source, config.target == target {
             config.invalidate()
             translationConfig = config
@@ -144,19 +267,17 @@ struct PhotoTranslationView: View {
             return
         }
         let snapshotBlocks = blocks
-        let direction = toChinese
         defer { isOfflineTranslating = false }
 
         do {
             try await session.prepareTranslation()
-            let pattern = direction ? "[A-Za-z]" : "[㐀-鿿]"
             var requests: [TranslationSession.Request] = []
             var output = snapshotBlocks.map(\.originalText)
 
             for (index, block) in snapshotBlocks.enumerated() {
-                if block.originalText.range(of: pattern, options: .regularExpression) != nil {
-                    requests.append(TranslationSession.Request(sourceText: block.originalText, clientIdentifier: String(index)))
-                }
+                let trimmed = block.originalText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                requests.append(TranslationSession.Request(sourceText: trimmed, clientIdentifier: String(index)))
             }
 
             if !requests.isEmpty {
@@ -172,7 +293,7 @@ struct PhotoTranslationView: View {
             result = Self.render(currentImage, blocks: snapshotBlocks, translations: output)
             translations = output
             showingOriginal = false
-            message = "系统离线翻译完成。标有编号的位置可在下方查看完整译文。"
+            message = "系统离线翻译完成（目标：\(targetLanguage.displayName)）。标有编号的位置可在下方查看完整译文。"
         } catch is CancellationError {
             return
         } catch {
