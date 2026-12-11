@@ -598,6 +598,7 @@ private enum TutorialVideoStore {
 
 // MARK: - External Browser Picker
 
+@MainActor
 private enum ExternalBrowserOption: String, CaseIterable, Identifiable {
     case safari
     case chrome

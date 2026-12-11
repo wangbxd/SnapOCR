@@ -383,7 +383,6 @@ struct TextEditSheet: View {
                         }
                     }
                 }
-        }
     }
 
     private var activeDisplayedFullImage: UIImage {
@@ -424,7 +423,15 @@ struct TextEditSheet: View {
                         .disabled(isRunningAI)
 
                         Button {
-                            let record = aiFeedback ?? EditFeedbackRecord(engine: "AI", provider: activeProvider.displayName, model: activeEditConfig.imageEditModel)
+                            let record: EditFeedbackRecord
+                            if let existing = aiFeedback {
+                                record = existing
+                            } else {
+                                var fallback = EditFeedbackRecord(engine: "AI")
+                                fallback.provider = activeProvider.displayName
+                                fallback.model = activeEditConfig.imageEditModel
+                                record = fallback
+                            }
                             EditFeedbackLog.record(record, as: .confirmed)
                             onApplyResult(newText, aiImg, record)
                             dismiss()
@@ -470,6 +477,7 @@ struct TextEditSheet: View {
         }
     }
 
+    @MainActor
     private func applyLocalAndDismiss() {
         previewTask?.cancel()
         let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -487,14 +495,13 @@ struct TextEditSheet: View {
         let baseImg = sourceImage
         Task {
             let rendered = (try? await LocalImageTextEditor().replaceText(in: baseImg, target: targetBlock, newText: targetText, style: style)) ?? baseImg
-            await MainActor.run {
-                EditFeedbackLog.record(feedback, as: .confirmed)
-                onApplyResult(targetText, rendered, feedback)
-                dismiss()
-            }
+            EditFeedbackLog.record(feedback, as: .confirmed)
+            onApplyResult(targetText, rendered, feedback)
+            dismiss()
         }
     }
 
+    @MainActor
     private func runInlineAIEdit() {
         let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isRunningAI else { return }
@@ -510,7 +517,9 @@ struct TextEditSheet: View {
         let instruction = aiStyleInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
         let clock = ContinuousClock()
         let startedAt = clock.now
-        var feedback = EditFeedbackRecord(engine: "AI", provider: config.provider.displayName, model: config.imageEditModel)
+        var feedback = EditFeedbackRecord(engine: "AI")
+        feedback.provider = config.provider.displayName
+        feedback.model = config.imageEditModel
 
         let editor = AIImageTextEditor(
             store: aiStore,
@@ -529,55 +538,45 @@ struct TextEditSheet: View {
 
         aiTask = Task {
             defer {
-                Task { @MainActor in
-                    isRunningAI = false
-                    aiTask = nil
-                }
+                isRunningAI = false
+                aiTask = nil
             }
             do {
                 let edited = try await editor.replaceText(in: sourceImage, target: block, newText: newText, style: style)
                 let duration = startedAt.duration(to: clock.now).components
                 feedback.milliseconds = Int(duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000)
                 feedback.ocr = "matched"
-                await MainActor.run {
-                    aiResultImage = edited
-                    aiFeedback = feedback
-                    aiNoticeMessage = nil
-                    aiErrorMessage = nil
-                    showOriginalCompare = false
-                    HapticFeedback.success()
-                }
+                aiResultImage = edited
+                aiFeedback = feedback
+                aiNoticeMessage = nil
+                aiErrorMessage = nil
+                showOriginalCompare = false
+                HapticFeedback.success()
             } catch ImageTextEditError.needsUserConfirmation(let candidate, let notice) {
                 let duration = startedAt.duration(to: clock.now).components
                 feedback.milliseconds = Int(duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000)
                 feedback.ocr = "unreadable"
-                await MainActor.run {
-                    aiResultImage = candidate
-                    aiFeedback = feedback
-                    aiNoticeMessage = notice
-                    aiErrorMessage = nil
-                    showOriginalCompare = false
-                    HapticFeedback.light()
-                }
+                aiResultImage = candidate
+                aiFeedback = feedback
+                aiNoticeMessage = notice
+                aiErrorMessage = nil
+                showOriginalCompare = false
+                HapticFeedback.light()
             } catch ImageTextEditError.needsTextReview(let candidate) {
                 let duration = startedAt.duration(to: clock.now).components
                 feedback.milliseconds = Int(duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000)
                 feedback.ocr = "unreadable"
-                await MainActor.run {
-                    aiResultImage = candidate
-                    aiFeedback = feedback
-                    aiNoticeMessage = "设备 OCR 读不清目标文字，请放大核对后决定应用或重试。"
-                    aiErrorMessage = nil
-                    showOriginalCompare = false
-                }
+                aiResultImage = candidate
+                aiFeedback = feedback
+                aiNoticeMessage = "设备 OCR 读不清目标文字，请放大核对后决定应用或重试。"
+                aiErrorMessage = nil
+                showOriginalCompare = false
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
                 EditFeedbackLog.record(feedback, as: .failed)
-                await MainActor.run {
-                    aiErrorMessage = error.localizedDescription
-                }
+                aiErrorMessage = error.localizedDescription
             }
         }
     }
