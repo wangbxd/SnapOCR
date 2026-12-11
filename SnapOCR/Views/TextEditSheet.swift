@@ -127,46 +127,109 @@ struct TextEditSheet: View {
         )
     }
 
+    private var styleChangeToken: String {
+        [
+            "\(autoMatchStyle)", "\(onlyReplaceChangedPart)", "\(fontSizeScale)",
+            fontWeight.rawValue, fontFamily.rawValue, alignment.rawValue,
+            "\(letterSpacing)", "\(rotationDegrees)", "\(italicSkew)",
+            "\(blendSoftness)", "\(textOpacity)", "\(useCustomColor)",
+            "\(pickedColor)", "\(gradientEnabled)", "\(gradientEndColor)",
+            "\(strokeEnabled)", "\(strokeColor)", "\(strokeWidth)",
+            "\(shadowEnabled)", "\(neonGlowEnabled)", "\(offsetX)", "\(offsetY)"
+        ].joined(separator: "|")
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Top Live Real-Time Preview Canvas (Tap to Full-Screen Pinch Zoom!)
                 livePreviewCanvas
                     .frame(height: 245)
                     .background(Color(.systemGroupedBackground))
 
-                if let aiError = aiErrorMessage {
-                    HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(Color.red)
-                        Text(aiError)
-                            .font(.caption)
-                            .foregroundStyle(Color.red)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Color.red.opacity(0.08))
-                } else if let aiNotice = aiNoticeMessage {
-                    HStack(spacing: 6) {
-                        Image(systemName: "info.circle.fill")
-                            .foregroundStyle(Color.orange)
-                        Text(aiNotice)
-                            .font(.caption)
-                            .foregroundStyle(Color.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Color.orange.opacity(0.1))
-                }
+                aiStatusBanner
 
                 Divider()
 
-                // Bottom Interactive Controls
-                Form {
+                editControlsForm
+
+                bottomActionBar
+            }
+            .navigationTitle("原位改字")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        previewTask?.cancel()
+                        aiTask?.cancel()
+                        dismiss()
+                    }
+                }
+            }
+            .sheet(isPresented: $showAISettings) {
+                AISettingsView(store: aiStore)
+            }
+            .sheet(isPresented: $showAPIKeyGuide) {
+                APIKeyGuideView(initialProvider: activeProvider)
+            }
+            .fullScreenCover(isPresented: $showFullScreenPreview) {
+                FullScreenImagePreview(
+                    originalImage: sourceImage,
+                    editedImage: activeDisplayedFullImage
+                )
+            }
+            .onChange(of: newText) { _, _ in
+                aiResultImage = nil
+                aiNoticeMessage = nil
+                aiErrorMessage = nil
+                triggerUserEditPreview()
+            }
+            .onChange(of: engineMode) { _, _ in
+                aiErrorMessage = nil
+                if engineMode == .local, hasUserEdited { scheduleLivePreview() }
+            }
+            .onChange(of: styleChangeToken) { _, _ in
+                triggerUserEditPreview()
+            }
+            .onDisappear {
+                previewTask?.cancel()
+                aiTask?.cancel()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var aiStatusBanner: some View {
+        if let aiError = aiErrorMessage {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Color.red)
+                Text(aiError)
+                    .font(.caption)
+                    .foregroundStyle(Color.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.red.opacity(0.08))
+        } else if let aiNotice = aiNoticeMessage {
+            HStack(spacing: 6) {
+                Image(systemName: "info.circle.fill")
+                    .foregroundStyle(Color.orange)
+                Text(aiNotice)
+                    .font(.caption)
+                    .foregroundStyle(Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.orange.opacity(0.1))
+        }
+    }
+
+    private var editControlsForm: some View {
+        Form {
                     Section("文字替换") {
                         LabeledContent("原文字") {
                             Text(block.originalText)
@@ -320,68 +383,6 @@ struct TextEditSheet: View {
                         }
                     }
                 }
-                // Fixed Bottom Action Bar (Always reachable!)
-                bottomActionBar
-            }
-            .navigationTitle("原位改字")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") {
-                        previewTask?.cancel()
-                        aiTask?.cancel()
-                        dismiss()
-                    }
-                }
-            }
-            .sheet(isPresented: $showAISettings) {
-                AISettingsView(store: aiStore)
-            }
-            .sheet(isPresented: $showAPIKeyGuide) {
-                APIKeyGuideView(initialProvider: activeProvider)
-            }
-            .fullScreenCover(isPresented: $showFullScreenPreview) {
-                FullScreenImagePreview(
-                    originalImage: sourceImage,
-                    editedImage: activeDisplayedFullImage
-                )
-            }
-            .onChange(of: newText) { _, _ in
-                aiResultImage = nil
-                aiNoticeMessage = nil
-                aiErrorMessage = nil
-                triggerUserEditPreview()
-            }
-            .onChange(of: autoMatchStyle) { _, _ in triggerUserEditPreview() }
-            .onChange(of: engineMode) { _, _ in
-                aiErrorMessage = nil
-                if engineMode == .local, hasUserEdited { scheduleLivePreview() }
-            }
-            .onChange(of: onlyReplaceChangedPart) { _, _ in triggerUserEditPreview() }
-            .onChange(of: fontSizeScale) { _, _ in triggerUserEditPreview() }
-            .onChange(of: fontWeight) { _, _ in triggerUserEditPreview() }
-            .onChange(of: fontFamily) { _, _ in triggerUserEditPreview() }
-            .onChange(of: alignment) { _, _ in triggerUserEditPreview() }
-            .onChange(of: letterSpacing) { _, _ in triggerUserEditPreview() }
-            .onChange(of: rotationDegrees) { _, _ in triggerUserEditPreview() }
-            .onChange(of: italicSkew) { _, _ in triggerUserEditPreview() }
-            .onChange(of: blendSoftness) { _, _ in triggerUserEditPreview() }
-            .onChange(of: textOpacity) { _, _ in triggerUserEditPreview() }
-            .onChange(of: useCustomColor) { _, _ in triggerUserEditPreview() }
-            .onChange(of: pickedColor) { _, _ in triggerUserEditPreview() }
-            .onChange(of: gradientEnabled) { _, _ in triggerUserEditPreview() }
-            .onChange(of: gradientEndColor) { _, _ in triggerUserEditPreview() }
-            .onChange(of: strokeEnabled) { _, _ in triggerUserEditPreview() }
-            .onChange(of: strokeColor) { _, _ in triggerUserEditPreview() }
-            .onChange(of: strokeWidth) { _, _ in triggerUserEditPreview() }
-            .onChange(of: shadowEnabled) { _, _ in triggerUserEditPreview() }
-            .onChange(of: neonGlowEnabled) { _, _ in triggerUserEditPreview() }
-            .onChange(of: offsetX) { _, _ in triggerUserEditPreview() }
-            .onChange(of: offsetY) { _, _ in triggerUserEditPreview() }
-            .onDisappear {
-                previewTask?.cancel()
-                aiTask?.cancel()
-            }
         }
     }
 
@@ -522,7 +523,7 @@ struct TextEditSheet: View {
                 feedback.model = used.imageEditModel
             },
             onProgress: { hint in
-                await MainActor.run { aiProgressText = hint }
+                aiProgressText = hint
             }
         )
 
