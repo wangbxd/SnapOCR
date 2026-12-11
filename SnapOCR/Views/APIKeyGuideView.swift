@@ -472,6 +472,8 @@ struct APIKeyGuideView: View {
                 Button {
                     currentStepIndex = index
                     stepProgress = 0
+                    avPlayer?.seek(to: CMTime(seconds: Double(index * 4), preferredTimescale: 600))
+                    avPlayer?.play()
                 } label: {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .center, spacing: 10) {
