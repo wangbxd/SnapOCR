@@ -71,6 +71,7 @@ d:\app\
 │   ├── V0.5.0-plan.md                     # V0.5.0 高保真原位改字（双端局部重绘与离线样式匹配）
 │   ├── V0.5.1-plan.md                     # V0.5.1 样本贡献、批量评测、全局策略与个人偏好
 │   ├── V0.5.1-handoff.md                  # V0.5.1 开发入口、已知问题、验收和新对话指令
+│   ├── releases/v0.5.1.md                 # V0.5.1 双端共用 Release 说明
 │   ├── releases/v0.5.0.md                 # V0.5.0 双端共用 Release 说明
 │   └── supabase-aliyun-setup.md           # Supabase 保活、备份与阿里云短信完整对接手册
 ├── .env.local                             # 仅本机存放（已 gitignore，含 DB 密码/SMTP 授权码/阿里云 Key/Google OAuth Secret，严禁提交 Git）
@@ -190,11 +191,13 @@ d:\app\
 
 ---
 
+- **`v0.5.1`（`1.4.1` / `12`）**：发布范围为账号级修图偏好同步、国内手机号短信认证和 IPA 版本字段修复。已应用正式数据库迁移并确认真实短信收码。详见[双端发布说明](docs/releases/v0.5.1.md)。
+
 ## 7. 待处理事项与下一阶段交接（Pending / Next）
 
 **后台风格核验维护**。V0.5.1 的初始 OpenCV 版本与升级验收见[方案的依赖维护要求](docs/V0.5.1-plan.md#依赖维护与升级)。后续维护先核对实际后台依赖文件和最近通过的评测报告。更新依赖时同步记录版本、固定样本验证结果和回退版本，让后续开发会话能复现评分基线。
 
-1. **【V0.5.1 开发中】共享 Agent 改进与跨设备个人偏好**：受邀用户贡献样本，后台批量评测与发布策略，双端拉取全局策略，同一账号换设备自动恢复已授权的偏好。参见 [V0.5.1 计划](docs/V0.5.1-plan.md) 与 [开发交接](docs/V0.5.1-handoff.md)。按字子集化字体下发与 VIP 次数包留作后续迭代。
+1. **【待开发】共享 Agent 改进**：受邀用户贡献样本，后台批量评测与发布策略，双端拉取全局策略。账号级个人偏好已进入 V0.5.1 双端发布范围。参见 [V0.5.1 计划](docs/V0.5.1-plan.md) 与 [开发交接](docs/V0.5.1-handoff.md)。按字子集化字体下发与 VIP 次数包留作后续迭代。
 2. **【待处理】iPhone 原生「通过 Apple 登录（Sign in with Apple / 刷 Face ID 直登）」**：
    - **现状与卡点**：`Sign in with Apple` 强制要求付费 **\$99/年 Apple Developer 正式开发者账号**签名权限（`com.apple.developer.applesignin`），当前 Windows + Sideloadly 免费个人 Apple ID 无法签入（强加会在真机报 `Error 1000`）。
    - **后续动作**：待购买正式 Apple Developer 账号并准备上架 App Store 时，在 Xcode 开启 `Sign in with Apple` Capability，并在 Supabase `Auth → Providers → Apple` 填入配置即可对接。
@@ -202,7 +205,7 @@ d:\app\
    - **现状**：目前 `wangboxin288@gmail.com` 已在白名单内可直接登录测试；Google「发布应用」按钮需先在 `Google Auth Platform → 品牌塑造` 页面补填「应用首页链接」与「隐私权政策链接」（例如填写 GitHub 仓库主页或自建静态页）。
    - **后续动作**：对外开放任意陌生人 Google 账号登录前，补填上述链接后点击「发布应用」即可，App 无需重新打包。
 4. **【待真机验收】国内手机号 6 位短信验证**：
-   - V0.5.1 已在正式项目验证 PNVS 真实收码，双端开发构建开放手机号入口。注册、重置密码及密码登录待双端真机验收。
+   - V0.5.1 已在正式项目验证 PNVS 真实收码，双端安装包开放手机号入口。注册、重置密码及密码登录待双端真机验收。
 5. **【其他可选迭代】**：
    - 拍照/选图前的图片裁剪与旋转预处理
    - 精细到单个词/子串级别的 `boundingBox(for:)` 点选改字（无需整行替换）
