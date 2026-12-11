@@ -12,7 +12,7 @@
 
 - **项目名称**：SnapOCR（应用显示名：`拍照识字`）
 - **平台与技术栈**：
-  - **iOS 端**：iOS 16.0+，Swift 5，SwiftUI，Apple 原生 `Vision` / `CoreGraphics` / `Security (Keychain)`，V0.5.2 为兼容 iOS 16 通过 CocoaPods 引入 ML Kit 端侧翻译，OCR 继续使用 Vision。
+  - **iOS 端**：iOS 18.0+，Swift 5，SwiftUI，Apple 原生 `Vision` / `Translation` / `AVKit` / `CoreGraphics` / `Security (Keychain)`，零第三方 CocoaPods 依赖（IPA 约 6 MiB）。
   - **Android 端（`android/`）**：Android 7.0+ (API 24+)，Kotlin，Jetpack Compose (Material 3)，Google ML Kit 离线中文 OCR（`text-recognition-chinese`），与 iOS 端共用同一套 Supabase 云端账号体系与 GitHub Releases 自动打包流程（`SnapOCR-Android.apk`）。
 - **GitHub 仓库**：`https://github.com/wangbxd/SnapOCR`（SSH：`git@github.com:wangbxd/SnapOCR.git`）
 - **核心功能**：
@@ -71,8 +71,17 @@ d:\app\
 │   ├── V0.5.0-plan.md                     # V0.5.0 高保真原位改字（双端局部重绘与离线样式匹配）
 │   ├── V0.5.2-plan.md                     # V0.5.2 拍照入口修复与全图翻译方案
 │   ├── V0.5.2-handoff.md                  # V0.5.2 开工指令与真机验收
+│   ├── V0.5.3-plan.md                     # V0.5.3 iOS 18 原生翻译瘦身、修图修复与云端作品画廊
+│   ├── V0.5.3-handoff.md                  # V0.5.3 开发交接
+│   ├── V0.5.4-plan.md                     # V0.5.4 手动裁剪、14 语种全图翻译、超时优化与已开通模型筛选
+│   ├── V0.5.4-handoff.md                  # V0.5.4 开发交接
+│   ├── V0.5.5-plan.md                     # V0.5.5 弹窗直出 AI 精修、AI 无痕译图、分类查模型与进度条
+│   ├── V0.5.5-handoff.md                  # V0.5.5 开发交接与新会话开工指令
 │   ├── V0.5.1-plan.md                     # V0.5.1 样本贡献、批量评测、全局策略与个人偏好
 │   ├── V0.5.1-handoff.md                  # V0.5.1 开发入口、已知问题、验收和新对话指令
+│   ├── releases/v0.5.5.md                 # V0.5.5 双端共用 Release 说明
+│   ├── releases/v0.5.4.md                 # V0.5.4 双端共用 Release 说明
+│   ├── releases/v0.5.3.md                 # V0.5.3 双端共用 Release 说明
 │   ├── releases/v0.5.2.md                 # V0.5.2 双端共用 Release 说明
 │   ├── releases/v0.5.1.md                 # V0.5.1 双端共用 Release 说明
 │   ├── releases/v0.5.0.md                 # V0.5.0 双端共用 Release 说明
@@ -105,14 +114,17 @@ d:\app\
     │   └── KeychainStore.swift            # iOS Keychain 加密读写工具
     ├── Views/
     │   ├── ImagePicker.swift              # 系统相机 / 相册选择器封装
+    │   ├── ImageCropView.swift            # 手动自由拖拽裁剪与 90° 旋转组件（改字 + 翻译共用）
+    │   ├── PhotoTranslationView.swift     # 14 语种 Apple 原生离线翻译 + AI 翻译 + AI 无痕译图
     │   ├── ImageTextEditView.swift        # 图片交互层（计算 scaledToFit 区域并叠加可点击文字框）
-    │   ├── CompareSliderView.swift        # Before/After 滑动对比线、OCR 激光扫描动效与触感反馈工具
-    │   ├── TextEditSheet.swift            # 上下分屏实时预览改字弹窗 + 全屏双指缩放查看器（FullScreenImagePreview）
-    │   ├── AISettingsView.swift           # AI 服务商配置页（实时拉取模型下拉选择、连通性测试、教程入口）
-    │   ├── APIKeyGuideView.swift          # 内置离线动画演示播放器 + 分步图文 + 内嵌网页视频教程
-    │   ├── InAppWebView.swift             # SFSafariViewController 封装（App 内直开官网与 B站/YouTube 视频）
-    │   ├── UserCenterView.swift           # 用户中心（Google 一键登录、邮箱注册/密码登录、黑金 VIP 卡、退出、永久注销）
+    │   ├── CompareSliderView.swift        # Before/After 滑动对比线、激光扫描、统一 AIProgressBarView 进度条与触感反馈
+    │   ├── TextEditSheet.swift            # 上下分屏改字弹窗（本地实时预览 + 弹窗内直出 AI 精修）+ 全屏双指缩放查看器
+    │   ├── AISettingsView.swift           # AI 服务商配置页（自动筛选已开通文本模型 + 5 大类全量模型单独查询）
+    │   ├── APIKeyGuideView.swift          # 四平台统一教程（内置 4 个 720p MP4 视频 + 自选外部浏览器打开 + 分步图文）
+    │   ├── InAppWebView.swift             # SFSafariViewController 封装
+    │   ├── UserCenterView.swift           # 用户中心（黑金 VIP 卡置顶、修改头像/昵称云端同步、独立修图偏好二级页）
     │   └── SplashScreenView.swift         # 3 秒全屏品牌开屏页（SplashHero + BrandLogo + 倒计时跳过）
+    ├── Resources/                         # 4 个 720p H.264 离线教程 MP4（tutorial_doubao/wanx/deepseek/openai.mp4）
     └── Assets.xcassets/                   # AppIcon (1024x1024)、BrandLogo、SplashHero、AccentColor
 ```
 
@@ -195,10 +207,14 @@ d:\app\
 ---
 
 - **`v0.5.1`（`1.4.1` / `12`）**：发布范围为账号级修图偏好同步、国内手机号短信认证和 IPA 版本字段修复。已应用正式数据库迁移并确认真实短信收码。详见[双端发布说明](docs/releases/v0.5.1.md)。
+- **`v0.5.2`（`1.4.2` / `13`）**：修复 iPhone 冷启动首次拍照误开相册的问题；双端上线离线全图翻译与可选云端 AI 翻译。详见[双端发布说明](docs/releases/v0.5.2.md)。
+- **`v0.5.3`（`1.4.3` / `14`）**：iOS 最低版本升至 18.0 并切换苹果原生 `Translation` 瘦身（IPA 从 ~17.8 MiB 降至 ~5.5 MiB）；修复豆包 `sequential_image_generation` HTTP 400 与报错后画布卡死；重构「我的」页面（黑金卡置顶、独立偏好二级页、头像/昵称云端同步）；「最近作品画廊」接入 Supabase 云端同步（迁移 `202612110002_user_media_and_works.sql` 已部署）。详见[双端发布说明](docs/releases/v0.5.3.md)。
+- **`v0.5.4`（`1.4.4` / `15`）**：新增手动自由裁剪与 90° 旋转（图片改字 + 全图翻译）；全图翻译与 OCR 升级为 14 语种自动检测；缩短超时并新增取消按钮；AI 配置页下拉框仅展示已开通文本模型并支持单模型查询。详见[双端发布说明](docs/releases/v0.5.4.md)。
+- **`v0.5.5`（`1.4.5` / `16`）**：原位改字弹窗底部直接发起并展示 AI 精修（不再跳回画布）、OCR 回读有差异时不丢图；全图翻译去黑条并新增「AI 无痕译图」、修复离线翻译锁定与重复确认弹窗；通义万相自动匹配地址并支持全量 5 大类模型分类查询；四平台统一教程内置 4 个 720p MP4 视频并支持自选外部浏览器；全 App 所有 AI 请求统一接入实时线性进度条。详见[双端发布说明](docs/releases/v0.5.5.md)。
 
 ## 7. 待处理事项与下一阶段交接（Pending / Next）
 
-**当前开发中分支 `V0.5.5`（1.4.5 / 16）**，基线为 `v0.5.4`（1.4.4 / 15）。先读[V0.5.5 方案](docs/V0.5.5-plan.md)与[V0.5.5 交接](docs/V0.5.5-handoff.md)。本版优化原位改字为弹窗内直接发起并展示 AI 精修（底部大按钮、不再跳回主画布），修复 OCR 回读差异丢弃 AI 结果的问题，并为全图翻译去除黑块遮盖、新增「AI 无痕译图」直接把译文替换到图片。
+**当前交接基线 `v0.5.5`（`1.4.5` / `16`）**。后续新功能从远端 `main` 切下一独立版本分支（如 `V0.5.6` 或 `V0.6.0`）。开工先读 [V0.5.5 方案](docs/V0.5.5-plan.md) 与 [V0.5.5 交接](docs/V0.5.5-handoff.md)（内含新会话开工指令）。
 
 **后台风格核验维护**。V0.5.1 的初始 OpenCV 版本与升级验收见[方案的依赖维护要求](docs/V0.5.1-plan.md#依赖维护与升级)。后续维护先核对实际后台依赖文件和最近通过的评测报告。更新依赖时同步记录版本、固定样本验证结果和回退版本，让后续开发会话能复现评分基线。
 
