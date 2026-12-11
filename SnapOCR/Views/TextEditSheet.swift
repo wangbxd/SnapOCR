@@ -164,6 +164,13 @@ struct TextEditSheet: View {
                         dismiss()
                     }
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("确认") {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                    .fontWeight(.semibold)
+                }
             }
             .sheet(isPresented: $showAISettings) {
                 AISettingsView(store: aiStore)
@@ -239,6 +246,7 @@ struct TextEditSheet: View {
                         TextField("输入要替换的新文字", text: $newText)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            .submitLabel(.done)
 
                         if engineMode == .local && !block.charBoxes.isEmpty {
                             Toggle("仅替换改动的字（保留未改动原图字体）", isOn: $onlyReplaceChangedPart)
@@ -742,6 +750,7 @@ struct TextEditSheet: View {
             TextField("可选微调要求（如：更粗一点、保持浮雕质感）", text: $aiStyleInstruction)
                 .textFieldStyle(.roundedBorder)
                 .font(.caption)
+                .submitLabel(.done)
                 .disabled(!activeProvider.supportsImageEditing || !hasActiveAPIKey || isRunningAI)
 
             Toggle("视觉风格诊断（额外调用模型）", isOn: $analyzeStyle)
@@ -765,8 +774,12 @@ struct TextEditSheet: View {
                 Button {
                     showAISettings = true
                 } label: {
-                    Label("配置 / 切换 AI", systemImage: "sparkles")
-                        .frame(maxWidth: .infinity)
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                        Text("配置 / 切换 AI")
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -774,8 +787,12 @@ struct TextEditSheet: View {
                 Button {
                     showAPIKeyGuide = true
                 } label: {
-                    Label("获取教程", systemImage: "play.rectangle")
-                        .frame(maxWidth: .infinity)
+                    HStack(spacing: 6) {
+                        Image(systemName: "play.rectangle")
+                        Text("获取教程")
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)

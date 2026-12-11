@@ -22,6 +22,8 @@ struct AISettingsView: View {
     @State private var fetchSucceeded: Bool = false
 
     @State private var queryModelInput: String = ""
+    @State private var modelFilterText: String = ""
+    @State private var showOlderModels: Bool = false
     @State private var isCheckingSingleModel: Bool = false
     @State private var singleModelCheckResult: ModelActivationStatus?
 
@@ -34,19 +36,40 @@ struct AISettingsView: View {
         store.selectedProvider == .custom
     }
 
+    private func filterModels(_ raw: [String], current: String) -> [String] {
+        let query = modelFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filtered: [String]
+        if !query.isEmpty {
+            filtered = raw.filter { $0.lowercased().contains(query) }
+        } else if showOlderModels {
+            filtered = raw
+        } else {
+            let modern = raw.filter { !ModelCategory.isOlderSnapshot($0) || $0 == current }
+            filtered = modern.isEmpty ? raw : modern
+        }
+        var result = filtered
+        if !current.isEmpty, query.isEmpty, !result.contains(current), raw.contains(current) {
+            result.insert(current, at: 0)
+        }
+        return result
+    }
+
     private var availableChatOptions: [String] {
+        let base: [String]
         if hasVerifiedChatCatalog {
-            return fetchedChatModels
+            base = fetchedChatModels
+        } else {
+            var list = fetchedChatModels
+            if !chatModel.isEmpty, !list.contains(chatModel) {
+                list.insert(chatModel, at: 0)
+            }
+            let def = store.selectedProvider.defaultChatModel
+            if !def.isEmpty, !list.contains(def) {
+                list.append(def)
+            }
+            base = list
         }
-        var list = fetchedChatModels
-        if !chatModel.isEmpty, !list.contains(chatModel) {
-            list.insert(chatModel, at: 0)
-        }
-        let def = store.selectedProvider.defaultChatModel
-        if !def.isEmpty, !list.contains(def) {
-            list.append(def)
-        }
-        return list
+        return filterModels(base, current: chatModel)
     }
 
     private var availableImageOptions: [String] {
@@ -58,7 +81,7 @@ struct AISettingsView: View {
         if !def.isEmpty, !list.contains(def) {
             list.append(def)
         }
-        return list
+        return filterModels(list, current: imageEditModel)
     }
 
     var body: some View {
@@ -172,6 +195,29 @@ struct AISettingsView: View {
                             .foregroundStyle(fetchSucceeded ? Color.green : Color.orange)
                     }
 
+                    if !fetchedChatModels.isEmpty || !fetchedImageModels.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(.secondary)
+                            TextField("搜索模型（输入关键词可查老版本）", text: $modelFilterText)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .submitLabel(.done)
+                            if !modelFilterText.isEmpty {
+                                Button {
+                                    modelFilterText = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        Toggle("显示历史日期版本（默认仅展示最新）", isOn: $showOlderModels)
+                            .font(.caption)
+                    }
+
                     if !availableChatOptions.isEmpty {
                         Picker("已开通文本模型", selection: $chatModel) {
                             ForEach(availableChatOptions, id: \.self) { model in
@@ -265,19 +311,32 @@ struct AISettingsView: View {
                         switch result {
                         case .activated:
                             VStack(alignment: .leading, spacing: 8) {
-                                Text("已开通：当前账号可正常调用「\(queryModelInput.trimmingCharacters(in: .whitespacesAndNewlines))」")
+                                let target = queryModelInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let cat = ModelCategory.classify(target)
+                                Text("已开通：当前账号可正常调用「\(target)」（\(cat.rawValue)）")
                                     .font(.caption)
                                     .foregroundStyle(Color.green)
-                                Button("设为当前文本模型") {
-                                    let target = queryModelInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if !fetchedChatModels.contains(target) {
-                                        fetchedChatModels.insert(target, at: 0)
+                                if cat == .image {
+                                    Button("设为当前修图模型") {
+                                        if !fetchedImageModels.contains(target) {
+                                            fetchedImageModels.insert(target, at: 0)
+                                        }
+                                        imageEditModel = target
+                                        saveCurrentFields()
                                     }
-                                    chatModel = target
-                                    saveCurrentFields()
+                                    .font(.caption)
+                                    .buttonStyle(.borderedProminent)
+                                } else if cat == .language || cat == .vision {
+                                    Button("设为当前文本模型") {
+                                        if !fetchedChatModels.contains(target) {
+                                            fetchedChatModels.insert(target, at: 0)
+                                        }
+                                        chatModel = target
+                                        saveCurrentFields()
+                                    }
+                                    .font(.caption)
+                                    .buttonStyle(.borderedProminent)
                                 }
-                                .font(.caption)
-                                .buttonStyle(.borderedProminent)
                             }
                         case .notActivated(let msg):
                             Text(msg)
@@ -301,7 +360,7 @@ struct AISettingsView: View {
                         runConnectionTest()
                     } label: {
                         HStack {
-                            Text("测试对话连通性")
+                            Text("全面测试当前配置连通性（文本 + 修图）")
                             Spacer()
                             if isTesting {
                                 ProgressView()
@@ -324,6 +383,13 @@ struct AISettingsView: View {
             .navigationTitle("AI 模型配置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                    .fontWeight(.semibold)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
                         saveCurrentFields()
@@ -338,9 +404,6 @@ struct AISettingsView: View {
             }
             .onAppear {
                 loadFields(for: store.selectedProvider)
-                if !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    fetchLiveModels()
-                }
             }
         }
     }
@@ -449,7 +512,7 @@ struct AISettingsView: View {
         let key = store.apiKey(for: cfg.provider)
 
         Task {
-            let status = await AIServiceClient.checkTextModelActivation(model: target, config: cfg, apiKey: key)
+            let status = await AIServiceClient.checkModelActivation(model: target, config: cfg, apiKey: key)
             await MainActor.run {
                 singleModelCheckResult = status
                 isCheckingSingleModel = false

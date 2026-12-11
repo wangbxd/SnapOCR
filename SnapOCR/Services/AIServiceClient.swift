@@ -43,6 +43,7 @@ enum ModelCategory: String, CaseIterable, Identifiable {
     case language = "语言 / 文本模型"
     case vision = "视觉多模态模型"
     case image = "图像 / 修图模型"
+    case video = "视频生成模型"
     case audio = "语音 / 音频模型"
     case embedding = "向量 / 其他模型"
 
@@ -50,6 +51,9 @@ enum ModelCategory: String, CaseIterable, Identifiable {
 
     static func classify(_ modelID: String) -> ModelCategory {
         let lower = modelID.lowercased()
+        let videoKeys = ["video", "t2v", "i2v", "seedance", "sora", "wan2.1-t2v", "wan2.1-i2v", "wan2.2-t2v", "wan2.2-i2v", "wanx2.1-t2v", "wanx2.1-i2v", "kf2v"]
+        if videoKeys.contains(where: { lower.contains($0) }) { return .video }
+
         let audioKeys = ["tts", "asr", "audio", "whisper", "transcribe", "cosyvoice", "paraformer", "sensevoice", "speech", "realtime"]
         if audioKeys.contains(where: { lower.contains($0) }) { return .audio }
 
@@ -63,6 +67,18 @@ enum ModelCategory: String, CaseIterable, Identifiable {
         if visionKeys.contains(where: { lower.contains($0) }) { return .vision }
 
         return .language
+    }
+
+    /// Filter out older dated snapshots (2023/2024/2025) by default so users see clean, latest models first.
+    static func isOlderSnapshot(_ modelID: String) -> Bool {
+        let lower = modelID.lowercased()
+        if lower.range(of: "-202[0-5](-[0-9]{2}){1,2}", options: .regularExpression) != nil {
+            return true
+        }
+        if lower.range(of: "-2[0-5](0[1-9]|1[0-2])[0-3][0-9]$", options: .regularExpression) != nil {
+            return true
+        }
+        return false
     }
 }
 
@@ -353,19 +369,145 @@ struct AIServiceClient {
         return content
     }
 
+    /// Check whether ANY model (text, vision, embedding, image, video, audio) is activated on the current account.
+    static func checkModelActivation(
+        model: String,
+        config: AIProviderConfig,
+        apiKey: String
+    ) async -> ModelActivationStatus {
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty else { return .failed("请输入要查询的模型 ID。") }
+        guard !apiKey.isEmpty else { return .failed("请先填写 API Key。") }
+
+        let category = ModelCategory.classify(trimmedModel)
+        switch category {
+        case .language, .vision:
+            return await checkTextModelActivation(model: trimmedModel, config: config, apiKey: apiKey)
+        case .embedding:
+            return await checkEmbeddingModelActivation(model: trimmedModel, config: config, apiKey: apiKey)
+        case .image:
+            return await checkImageModelActivation(model: trimmedModel, config: config, apiKey: apiKey)
+        case .video, .audio:
+            // Probe via /models/{id} metadata endpoint (no generation cost)
+            return await checkModelMetadataEndpoint(model: trimmedModel, config: config, apiKey: apiKey)
+        }
+    }
+
+    private static func checkEmbeddingModelActivation(
+        model: String,
+        config: AIProviderConfig,
+        apiKey: String
+    ) async -> ModelActivationStatus {
+        let trimmedBase = config.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let url = URL(string: "\(trimmedBase)/embeddings") else { return .failed("接口地址格式不正确。") }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["model": model, "input": "1"])
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return .failed("服务端未返回有效响应。") }
+            if (200..<300).contains(http.statusCode) { return .activated }
+            let raw = String(data: data, encoding: .utf8) ?? ""
+            if raw.lowercased().contains("modelnotopen") || raw.lowercased().contains("not activated") || http.statusCode == 404 || http.statusCode == 403 {
+                return .notActivated("未开通：当前账号尚未开通向量模型「\(model)」。")
+            }
+            return .failed("校验失败（HTTP \(http.statusCode)）：\(String(raw.prefix(120)))")
+        } catch {
+            return .failed("连接超时或网络异常：\(error.localizedDescription)")
+        }
+    }
+
+    private static func checkImageModelActivation(
+        model: String,
+        config: AIProviderConfig,
+        apiKey: String
+    ) async -> ModelActivationStatus {
+        let trimmedBase = config.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        // Lightweight non-billing probe first on model endpoint or minimal invalid-image probe to detect ModelNotOpen / 404 / 403
+        if config.provider == .wanx {
+            let root = trimmedBase.hasSuffix("/compatible-mode/v1") ? String(trimmedBase.dropLast("/compatible-mode/v1".count)) : trimmedBase
+            let endpoint = model.lowercased().hasPrefix("qwen-image")
+                ? "\(root)/api/v1/services/aigc/multimodal-generation/generation"
+                : "\(root)/api/v1/services/aigc/image2image/image-synthesis"
+            guard let url = URL(string: endpoint) else { return .failed("接口地址不正确。") }
+            var req = URLRequest(url: url, timeoutInterval: 10)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: ["model": model, "input": [:]])
+            do {
+                let (data, response) = try await URLSession.shared.data(for: req)
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let raw = String(data: data, encoding: .utf8) ?? ""
+                let lower = raw.lowercased()
+                if lower.contains("modelnotopen") || lower.contains("not activated") || lower.contains("accessdenied") || code == 403 || code == 404 {
+                    return .notActivated("未开通或无权限：当前账号无法调用修图模型「\(model)」。")
+                }
+                if code == 401 { return .failed("API Key 无效（HTTP 401）。") }
+                // 400 InvalidParameter (missing image) confirms endpoint & model auth are reachable without charging!
+                return .activated
+            } catch {
+                return .failed("检测超时：\(error.localizedDescription)")
+            }
+        }
+        return await checkModelMetadataEndpoint(model: model, config: config, apiKey: apiKey)
+    }
+
+    private static func checkModelMetadataEndpoint(
+        model: String,
+        config: AIProviderConfig,
+        apiKey: String
+    ) async -> ModelActivationStatus {
+        let trimmedBase = config.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let encoded = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
+        guard let url = URL(string: "\(trimmedBase)/models/\(encoded)") else { return .failed("接口地址格式不正确。") }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if (200..<300).contains(code) { return .activated }
+            let raw = String(data: data, encoding: .utf8) ?? ""
+            if code == 404 || code == 403 || raw.lowercased().contains("modelnotopen") {
+                return .notActivated("未开通或未在当前账号可用目录中找到「\(model)」。")
+            }
+            if code == 401 { return .failed("API Key 无效（HTTP 401）。") }
+            return .failed("校验失败（HTTP \(code)）：\(String(raw.prefix(120)))")
+        } catch {
+            return .failed("连接超时：\(error.localizedDescription)")
+        }
+    }
+
     static func testConnection(config: AIProviderConfig, apiKey: String) async throws -> String {
         guard !apiKey.isEmpty else {
             throw AIServiceError.missingAPIKey(config.provider.displayName)
         }
-        let status = await checkTextModelActivation(model: config.chatModel, config: config, apiKey: apiKey)
-        switch status {
+        var lines: [String] = []
+        let chatStatus = await checkModelActivation(model: config.chatModel, config: config, apiKey: apiKey)
+        switch chatStatus {
         case .activated:
-            return "连接成功：当前账号已开通「\(config.chatModel)」，可正常使用。"
+            lines.append("✅ 文本模型「\(config.chatModel)」已开通可用")
         case .notActivated(let msg):
-            throw AIServiceError.httpError(404, msg)
+            lines.append("❌ 文本模型：\(msg)")
         case .failed(let msg):
-            throw AIServiceError.httpError(400, msg)
+            lines.append("⚠️ 文本模型：\(msg)")
         }
+
+        if config.provider.supportsImageEditing, !config.imageEditModel.isEmpty {
+            let imgStatus = await checkModelActivation(model: config.imageEditModel, config: config, apiKey: apiKey)
+            switch imgStatus {
+            case .activated:
+                lines.append("✅ 修图模型「\(config.imageEditModel)」接口与权限校验通过")
+            case .notActivated(let msg):
+                lines.append("❌ 修图模型：\(msg)")
+            case .failed(let msg):
+                lines.append("⚠️ 修图模型：\(msg)")
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     static func analyzeImageStyle(image: UIImage, config: AIProviderConfig, apiKey: String) async throws -> String {
@@ -419,6 +561,43 @@ struct AIServiceClient {
     ) async throws -> UIImage {
         let base = config.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         let root = base.hasSuffix("/compatible-mode/v1") ? String(base.dropLast("/compatible-mode/v1".count)) : base
+
+        // Route Qwen-Image series (qwen-image-edit / qwen-image-3.0-pro etc.) to DashScope multimodal-generation endpoint
+        if config.imageEditModel.lowercased().hasPrefix("qwen-image") {
+            let endpoint = "\(root)/api/v1/services/aigc/multimodal-generation/generation"
+            let payload: [String: Any] = [
+                "model": config.imageEditModel,
+                "input": [
+                    "messages": [
+                        [
+                            "role": "user",
+                            "content": [
+                                ["image": try jpegDataURL(image)],
+                                ["text": String(prompt.prefix(780))]
+                            ]
+                        ]
+                    ]
+                ],
+                "parameters": [
+                    "watermark": false
+                ]
+            ]
+            let data = try await jsonRequest(endpoint, apiKey: apiKey, payload: payload, timeout: 60)
+            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let output = json["output"] as? [String: Any],
+               let choices = output["choices"] as? [[String: Any]],
+               let message = choices.first?["message"] as? [String: Any],
+               let content = message["content"] as? [[String: Any]] {
+                for item in content {
+                    if let urlStr = item["image"] as? String, let imgURL = URL(string: urlStr) {
+                        return try await downloadImage(imgURL)
+                    }
+                }
+            }
+            throw AIServiceError.invalidResponse
+        }
+
+        // Legacy Wanx2.1 mask-based async editing endpoint
         guard let maskPNG = mask.pngData() else { throw AIServiceError.imageEncodingFailed }
         let input: [String: Any] = [
             "function": "description_edit_with_mask",

@@ -1020,24 +1020,36 @@ private struct AITextEditRegion {
 
     func composite(_ result: UIImage, onto original: UIImage) throws -> UIImage {
         let result = result.normalizedUpImage()
-        guard let bitmap = result.cgImage, let base = original.cgImage,
-              abs(bitmap.width - bitmap.height) <= 2 else {
+        guard let bitmap = result.cgImage, let base = original.cgImage else {
             throw ImageTextEditError.misalignedResult
         }
-        let scale = Self.side / viewport.width
-        let generated = renderer(crop.size).image { _ in
-            result.draw(in: CGRect(x: -viewport.minX * crop.width / viewport.width,
-                                   y: -viewport.minY * crop.width / viewport.width,
-                                   width: crop.width * scale, height: crop.width * scale))
+        let imageBounds = CGRect(x: 0, y: 0, width: base.width, height: base.height)
+        let safeCrop = crop.integral.intersection(imageBounds)
+        guard safeCrop.width >= 2, safeCrop.height >= 2 else {
+            throw ImageTextEditError.renderingFailed
         }
-        guard let sourcePatch = base.cropping(to: crop), let generatedPatch = generated.cgImage else {
+        let generated: UIImage
+        if abs(bitmap.width - bitmap.height) <= 4 {
+            let scale = Self.side / max(1, viewport.width)
+            generated = renderer(safeCrop.size).image { _ in
+                result.draw(in: CGRect(x: -viewport.minX * safeCrop.width / max(1, viewport.width),
+                                       y: -viewport.minY * safeCrop.width / max(1, viewport.width),
+                                       width: safeCrop.width * scale, height: safeCrop.width * scale))
+            }
+        } else {
+            // Models like qwen-image-3.0-pro may return non-square output matching aspect ratio
+            generated = renderer(safeCrop.size).image { _ in
+                result.draw(in: CGRect(origin: .zero, size: safeCrop.size))
+            }
+        }
+        guard let sourcePatch = base.cropping(to: safeCrop), let generatedPatch = generated.cgImage else {
             throw ImageTextEditError.renderingFailed
         }
         let w = sourcePatch.width, h = sourcePatch.height
         var alpha = [UInt8](repeating: 0, count: w * h)
-        let offset = CGRect(origin: .zero, size: crop.size)
+        let offset = CGRect(origin: .zero, size: CGSize(width: w, height: h))
         for rect in targets {
-            let area = expand(rect).offsetBy(dx: -crop.minX, dy: -crop.minY)
+            let area = expand(rect).offsetBy(dx: -safeCrop.minX, dy: -safeCrop.minY)
             let pixels = area.integral.intersection(offset)
             guard !pixels.isEmpty else { continue }
             let feather = max(1, rect.height * 0.10)
@@ -1051,13 +1063,13 @@ private struct AITextEditRegion {
             }
         }
         for rect in protected {
-            let pixels = rect.offsetBy(dx: -crop.minX, dy: -crop.minY).integral.intersection(offset)
+            let pixels = rect.offsetBy(dx: -safeCrop.minX, dy: -safeCrop.minY).integral.intersection(offset)
             guard !pixels.isEmpty else { continue }
             for y in Int(pixels.minY)..<Int(pixels.maxY) {
                 for x in Int(pixels.minX)..<Int(pixels.maxX) { alpha[y * w + x] = 0 }
             }
         }
-        let colorSpace = base.colorSpace?.model == .rgb ? base.colorSpace! : CGColorSpace(name: CGColorSpace.sRGB)!
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
         let originalPixels = try pixels(from: sourcePatch, space: colorSpace)
         let editedPixels = try pixels(from: generatedPatch, space: colorSpace)
         var delta = [0, 0, 0]
@@ -1094,7 +1106,7 @@ private struct AITextEditRegion {
         }
         context.setBlendMode(.copy)
         context.draw(base, in: CGRect(x: 0, y: 0, width: base.width, height: base.height))
-        context.draw(patch, in: CGRect(x: crop.minX, y: CGFloat(base.height) - crop.maxY, width: crop.width, height: crop.height))
+        context.draw(patch, in: CGRect(x: safeCrop.minX, y: CGFloat(base.height) - safeCrop.maxY, width: safeCrop.width, height: safeCrop.height))
         return UIImage(cgImage: context.makeImage() ?? base, scale: original.scale, orientation: .up)
     }
 

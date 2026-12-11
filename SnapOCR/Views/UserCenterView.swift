@@ -57,6 +57,13 @@ struct UserCenterView: View {
             .navigationTitle(authManager.isLoggedIn ? "我的" : "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("确认") {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                    .fontWeight(.semibold)
+                }
                 if !embeddedInTab {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("完成") { dismiss() }

@@ -46,7 +46,6 @@ enum TranslationLanguage: String, CaseIterable, Identifiable {
 
 enum PhotoTranslationDisplayMode: String, CaseIterable, Identifiable {
     case cleanList = "清爽对照"
-    case softOverlay = "柔和覆盖"
     case aiInpainted = "AI 无痕译图"
 
     var id: String { rawValue }
@@ -92,56 +91,68 @@ struct PhotoTranslationView: View {
         switch displayMode {
         case .cleanList:
             return image
-        case .softOverlay:
-            return softOverlayResult ?? image
         case .aiInpainted:
             return aiInpaintedResult ?? image
         }
     }
 
     private var exportableResultImage: UIImage? {
-        switch displayMode {
-        case .cleanList:
-            return aiInpaintedResult ?? softOverlayResult
-        case .softOverlay:
-            return softOverlayResult
-        case .aiInpainted:
-            return aiInpaintedResult
-        }
+        aiInpaintedResult
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    Button(action: openCamera) { Label("拍照", systemImage: "camera") }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Button(action: openCamera) {
+                            Label("拍照", systemImage: "camera")
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                         .buttonStyle(.borderedProminent)
-                    Button(action: openGallery) { Label("相册", systemImage: "photo.on.rectangle") }
-                        .buttonStyle(.bordered)
-                    if image != nil {
-                        Button(action: openCrop) { Label("裁剪", systemImage: "crop") }
-                            .buttonStyle(.bordered)
-                    }
-                    if !translations.isEmpty || hasConfirmedCloudInSession {
-                        Spacer()
-                        Button {
-                            task?.cancel()
-                            task = nil
-                            aiInpaintTask?.cancel()
-                            aiInpaintTask = nil
-                            isOfflineTranslating = false
-                            translationConfig = nil
-                            softOverlayResult = nil
-                            aiInpaintedResult = nil
-                            translations = []
-                            hasConfirmedCloudInSession = false
-                            hasConfirmedInpaintInSession = false
-                            message = "已开启新会话，请重新选择翻译方式。"
-                        } label: {
-                            Label("新会话", systemImage: "arrow.counterclockwise")
-                                .font(.caption)
+                        .controlSize(.small)
+
+                        Button(action: openGallery) {
+                            Label("相册", systemImage: "photo.on.rectangle")
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        if image != nil {
+                            Button(action: openCrop) {
+                                Label("裁剪", systemImage: "crop")
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+
+                        if !translations.isEmpty || hasConfirmedCloudInSession {
+                            Button {
+                                task?.cancel()
+                                task = nil
+                                aiInpaintTask?.cancel()
+                                aiInpaintTask = nil
+                                isOfflineTranslating = false
+                                translationConfig = nil
+                                softOverlayResult = nil
+                                aiInpaintedResult = nil
+                                translations = []
+                                hasConfirmedCloudInSession = false
+                                hasConfirmedInpaintInSession = false
+                                message = "已开启新会话，请重新选择翻译方式。"
+                            } label: {
+                                Label("新会话", systemImage: "arrow.counterclockwise")
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
                     }
                 }
                 .disabled(working)
@@ -244,9 +255,61 @@ struct PhotoTranslationView: View {
                     .buttonStyle(.bordered)
                     .disabled(working || (cloudConfigured && !canTranslate))
                 }
-                if cloudConfigured {
-                    Text("AI 翻译服务商：\(aiStore.selectedProvider.displayName)")
-                        .font(.caption).foregroundStyle(.secondary)
+                // Inline AI Provider & Model Selector
+                HStack(spacing: 8) {
+                    Text("AI 服务商:")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Menu {
+                        ForEach(AIProviderKind.allCases) { kind in
+                            Button {
+                                aiStore.selectedProvider = kind
+                            } label: {
+                                let hasKey = !aiStore.apiKey(for: kind).isEmpty
+                                Label(
+                                    hasKey ? kind.displayName : "\(kind.displayName)（未配 Key）",
+                                    systemImage: aiStore.selectedProvider == kind ? "checkmark" : ""
+                                )
+                            }
+                        }
+                        Divider()
+                        Button("前往 AI 详细配置…") { openAISettings() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(aiStore.selectedProvider.displayName)
+                                .font(.caption)
+                                .fontWeight(.medium)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption2)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .disabled(working)
+
+                    Button {
+                        openAISettings()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(aiStore.activeConfig.chatModel)
+                                .font(.caption2)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.caption2)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+                    .disabled(working)
+
+                    Spacer(minLength: 0)
                 }
                 if task != nil || aiInpaintTask != nil || isOfflineTranslating {
                     AIProgressBarView(
