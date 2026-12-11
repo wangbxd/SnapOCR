@@ -13,6 +13,10 @@
   - AI 无痕精修：使用通义万相、豆包 Seedream 或 OpenAI 对局部参考图重绘，按差异蒙版羽化回贴。可开启视觉风格诊断。
   - 本地极速修图：自动匹配字重、描边和斜度。关闭自动匹配可手动调整。
 
+## v0.5.2
+
+修复 iPhone 首次拍照误开相册的问题。全图翻译支持中英双向离线翻译、原译对照、保存译图副本及可选 AI 翻译。首次离线翻译需通过 Wi-Fi 下载语言包。双端版本 `1.4.2`（构建号 `13`）。 [下载与更新说明](https://github.com/wangbxd/SnapOCR/releases/tag/v0.5.2)
+
 ## v0.5.1
 
 恢复大陆手机号短信注册、重置密码和密码登录。已授权的修图偏好可随账号在 iOS 和 Android 间恢复。双端版本 `1.4.1`（构建号 `12`）。 [下载与更新说明](https://github.com/wangbxd/SnapOCR/releases/tag/v0.5.1)
@@ -33,6 +37,7 @@ iOS 与 Android 安装包均已发布。 [下载与更新说明](https://github.
 ## 文档
 
 - [AI 交接与开发指南 (AGENTS.md)](AGENTS.md)
+- [V0.5.2 全图翻译方案](docs/V0.5.2-plan.md)与[开发交接](docs/V0.5.2-handoff.md)
 - [V0.5.1 共享 Agent 改进与跨设备个人偏好](docs/V0.5.1-plan.md)
 - [V0.5.0 高保真原位改字方案](docs/V0.5.0-plan.md)
 - [V0.4.1 Google 一键登录与免短信认证方案](docs/V0.4.1-plan.md)

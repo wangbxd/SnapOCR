@@ -24,3 +24,6 @@ build/
 # CocoaPods generated dependencies and workspace
 /Pods/
 /SnapOCR.xcworkspace/
+
+# Supabase CLI local cache
+/supabase/.temp/
