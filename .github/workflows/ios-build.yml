@@ -20,13 +20,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install translation SDK
-        run: pod install
-
       - name: Build SnapOCR for iOS Device (Unsigned)
         run: |
           xcodebuild \
-            -workspace SnapOCR.xcworkspace \
+            -project SnapOCR.xcodeproj \
             -scheme SnapOCR \
             -configuration Release \
             -sdk iphoneos \

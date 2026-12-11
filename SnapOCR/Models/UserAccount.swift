@@ -90,6 +90,7 @@ struct UserProfile: Codable, Equatable {
     var nickname: String
     var phone: String?
     var email: String?
+    var avatarPath: String?
     var tier: MembershipTier
     var createdAt: Date
     var isCloudVerified: Bool

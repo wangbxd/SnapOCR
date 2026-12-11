@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 private enum AuthPageMode: String, CaseIterable, Identifiable {
@@ -32,6 +33,8 @@ struct UserCenterView: View {
 
     @State private var showEditNicknameAlert: Bool = false
     @State private var editNicknameDraft: String = ""
+    @State private var selectedAvatarItem: PhotosPickerItem?
+    @State private var isUpdatingProfile: Bool = false
     @State private var showDeleteConfirm: Bool = false
     @State private var showLogoutConfirm: Bool = false
 
@@ -72,8 +75,45 @@ struct UserCenterView: View {
                 TextField("输入新昵称", text: $editNicknameDraft)
                 Button("取消", role: .cancel) {}
                 Button("保存") {
-                    authManager.updateNickname(editNicknameDraft)
-                    HapticFeedback.success()
+                    let draft = editNicknameDraft
+                    isUpdatingProfile = true
+                    Task {
+                        do {
+                            try await authManager.updateNickname(draft)
+                            await MainActor.run {
+                                isUpdatingProfile = false
+                                HapticFeedback.success()
+                            }
+                        } catch {
+                            await MainActor.run {
+                                isUpdatingProfile = false
+                                errorMessage = error.localizedDescription
+                            }
+                        }
+                    }
+                }
+            }
+            .onChange(of: selectedAvatarItem) { _, newItem in
+                guard let newItem else { return }
+                isUpdatingProfile = true
+                Task {
+                    defer {
+                        Task { @MainActor in
+                            selectedAvatarItem = nil
+                            isUpdatingProfile = false
+                        }
+                    }
+                    do {
+                        guard let data = try await newItem.loadTransferable(type: Data.self),
+                              let image = UIImage(data: data) else {
+                            await MainActor.run { errorMessage = "无法读取所选图片，请换一张重试。" }
+                            return
+                        }
+                        try await authManager.updateAvatar(image)
+                        await MainActor.run { HapticFeedback.success() }
+                    } catch {
+                        await MainActor.run { errorMessage = error.localizedDescription }
+                    }
                 }
             }
             .confirmationDialog("确定要退出登录吗？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
@@ -349,9 +389,6 @@ struct UserCenterView: View {
 
     private func loggedInView(user: UserProfile) -> some View {
         VStack(spacing: 18) {
-            if user.isCloudVerified && authManager.backendMode == .supabaseCloud {
-                PersonalPreferenceSection(auth: authManager).id(user.id)
-            }
             // Black-Gold Luxury Membership Card
             ZStack(alignment: .topTrailing) {
                 LinearGradient(
@@ -378,15 +415,37 @@ struct UserCenterView: View {
 
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(spacing: 14) {
-                        Image("BrandLogo")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 54, height: 54)
-                            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                    .stroke(Color(red: 0.95, green: 0.80, blue: 0.48).opacity(0.7), lineWidth: 1.5)
-                            )
+                        PhotosPicker(selection: $selectedAvatarItem, matching: .images) {
+                            ZStack(alignment: .bottomTrailing) {
+                                Group {
+                                    if let avatar = authManager.avatarImage {
+                                        Image(uiImage: avatar)
+                                            .resizable()
+                                            .scaledToFill()
+                                    } else {
+                                        Image("BrandLogo")
+                                            .resizable()
+                                            .scaledToFit()
+                                    }
+                                }
+                                .frame(width: 58, height: 58)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .stroke(Color(red: 0.95, green: 0.80, blue: 0.48).opacity(0.7), lineWidth: 1.5)
+                                )
+
+                                Image(systemName: "camera.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(Color.white)
+                                    .padding(4)
+                                    .background(Color.black.opacity(0.72), in: Circle())
+                                    .overlay(Circle().stroke(Color.white.opacity(0.6), lineWidth: 1))
+                                    .offset(x: 4, y: 4)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isUpdatingProfile)
 
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
@@ -461,6 +520,87 @@ struct UserCenterView: View {
                     .stroke(Color(red: 0.95, green: 0.80, blue: 0.48).opacity(0.38), lineWidth: 1)
             )
             .shadow(color: Color.black.opacity(0.22), radius: 14, x: 0, y: 8)
+
+            // Profile & Preference Settings Card
+            VStack(spacing: 0) {
+                PhotosPicker(selection: $selectedAvatarItem, matching: .images) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.crop.circle.badge.plus")
+                            .foregroundStyle(Color.indigo)
+                            .frame(width: 22)
+                        Text("修改头像")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if isUpdatingProfile {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("云端同步")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(16)
+                }
+                .disabled(isUpdatingProfile)
+
+                Divider().padding(.leading, 48)
+
+                Button {
+                    editNicknameDraft = user.nickname
+                    showEditNicknameAlert = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "pencil.line")
+                            .foregroundStyle(Color.blue)
+                            .frame(width: 22)
+                        Text("修改昵称")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(user.nickname)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(16)
+                }
+                .disabled(isUpdatingProfile)
+
+                if user.isCloudVerified && authManager.backendMode == .supabaseCloud {
+                    Divider().padding(.leading, 48)
+
+                    NavigationLink {
+                        PersonalPreferenceSettingsView(auth: authManager).id(user.id)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "slider.horizontal.3")
+                                .foregroundStyle(Color.purple)
+                                .frame(width: 22)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("修图偏好与同步")
+                                    .foregroundStyle(.primary)
+                                Text("默认引擎、模型、字体与云端多设备同步")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(authManager.accountEditPreferences?.enabled == true ? "已开启" : "未开启")
+                                .font(.caption)
+                                .foregroundStyle(authManager.accountEditPreferences?.enabled == true ? Color.green : Color.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(16)
+                    }
+                }
+            }
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
             // Membership Tiers Preview Card
             VStack(alignment: .leading, spacing: 12) {
@@ -715,7 +855,7 @@ struct UserCenterView: View {
     }
 }
 
-private struct PersonalPreferenceSection: View {
+private struct PersonalPreferenceSettingsView: View {
     @ObservedObject var auth: AuthManager
     @State private var baseline: AccountEditPreferences?
     @State private var draft = PersonalEditPreferences()
@@ -723,62 +863,105 @@ private struct PersonalPreferenceSection: View {
     @State private var status: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            Text("个人偏好同步").font(.headline)
+        Form {
             if let baseline, baseline.enabled {
-                preferenceToggle("默认修图引擎", selection: $draft.preferAI, on: "AI 无痕精修", off: "本地极速修图")
-                Picker("首选服务商", selection: Binding(
-                    get: { draft.provider },
-                    set: {
-                        if draft.provider != $0 {
-                            draft.provider = $0
-                            draft.model = nil
+                Section {
+                    preferenceToggle("默认修图引擎", selection: $draft.preferAI, on: "AI 无痕精修", off: "本地极速修图")
+                    Picker("首选服务商", selection: Binding(
+                        get: { draft.provider },
+                        set: {
+                            if draft.provider != $0 {
+                                draft.provider = $0
+                                draft.model = nil
+                            }
+                        }
+                    )) {
+                        Text("跟随推荐").tag(nil as AIProviderKind?)
+                        ForEach(PersonalEditPreferences.providers) { provider in
+                            Text(provider.displayName).tag(Optional(provider))
                         }
                     }
-                )) {
-                    Text("跟随推荐").tag(nil as AIProviderKind?)
-                    ForEach(PersonalEditPreferences.providers) { provider in
-                        Text(provider.displayName).tag(Optional(provider))
+                    HStack {
+                        Text("图像模型 ID")
+                        Spacer()
+                        TextField("留空跟随推荐", text: Binding(
+                            get: { draft.model ?? "" },
+                            set: { draft.model = $0.isEmpty ? nil : $0 }
+                        ))
+                        .multilineTextAlignment(.trailing)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                     }
+                } header: {
+                    Text("修图引擎与模型")
                 }
-                TextField("图像模型 ID（留空跟随推荐）", text: Binding(
-                    get: { draft.model ?? "" },
-                    set: { draft.model = $0.isEmpty ? nil : $0 }
-                ))
-                .textFieldStyle(.roundedBorder)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                Picker("默认本地字体", selection: $draft.font) {
-                    Text("跟随推荐").tag(nil as String?)
-                    ForEach(PersonalEditPreferences.fonts, id: \.self) { Text($0).tag(Optional($0)) }
+
+                Section {
+                    Picker("默认本地字体", selection: $draft.font) {
+                        Text("跟随推荐").tag(nil as String?)
+                        ForEach(PersonalEditPreferences.fonts, id: \.self) { Text($0).tag(Optional($0)) }
+                    }
+                    preferenceToggle("自动匹配原字样式", selection: $draft.autoMatchStyle)
+                    preferenceToggle("视觉风格诊断", selection: $draft.analyzeStyle)
+                } header: {
+                    Text("字体与样式匹配")
                 }
-                preferenceToggle("自动匹配原字样式", selection: $draft.autoMatchStyle)
-                preferenceToggle("视觉风格诊断", selection: $draft.analyzeStyle)
-                HStack {
-                    Button("保存到账号") {
+
+                Section {
+                    Button {
                         var snapshot = draft
                         let model = snapshot.model?.trimmingCharacters(in: .whitespacesAndNewlines)
                         snapshot.model = model?.isEmpty == true ? nil : model
                         synchronize(save: snapshot)
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Text("保存到云端账号")
+                                .fontWeight(.semibold)
+                            Spacer()
+                        }
                     }
-                    .buttonStyle(.borderedProminent)
                     .disabled(draft == baseline.snapshot)
-                    Button("拉取偏好") { synchronize() }
+
+                    Button("从云端重新拉取") { synchronize() }
+
+                    Button("在账号上关闭同步", role: .destructive) { synchronize(enabled: false) }
+                } footer: {
+                    if let status {
+                        Text(status)
+                    } else {
+                        Text("同步范围仅包含上述修图设置，API Key 仍只保存在本机钥匙串中。")
+                    }
                 }
-                Button("在账号上关闭同步") { synchronize(enabled: false) }
             } else if baseline != nil {
-                Text("开启后可用同一账号恢复常用模型和样式。同步范围包含设置，照片、改字记录和 API Key 留在本机。")
-                    .font(.subheadline)
-                Button("开启并恢复偏好") { confirmEnable = true }.buttonStyle(.borderedProminent)
+                Section {
+                    Text("开启后，登录同一账号的设备可自动恢复你常用的修图引擎、模型与字体偏好。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Button("开启并恢复云端偏好") { confirmEnable = true }
+                } footer: {
+                    if let status { Text(status) }
+                }
             } else {
-                Button("检查账号同步状态") { synchronize() }
+                Section {
+                    Button("检查并同步账号偏好") { synchronize() }
+                } footer: {
+                    if let status { Text(status) }
+                }
             }
-            if auth.preferenceSyncBusy { ProgressView() }
-            if let status { Text(status).font(.caption).foregroundStyle(.secondary) }
+
+            if auth.preferenceSyncBusy {
+                Section {
+                    HStack {
+                        Spacer()
+                        ProgressView("正在同步…")
+                        Spacer()
+                    }
+                }
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .navigationTitle("修图偏好与同步")
+        .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("开启个人偏好同步？", isPresented: $confirmEnable, titleVisibility: .visible) {
             Button("同意并拉取") { synchronize(enabled: true) }
             Button("暂不开启", role: .cancel) {}
@@ -788,9 +971,13 @@ private struct PersonalPreferenceSection: View {
         .disabled(auth.preferenceSyncBusy)
         .onAppear {
             restoreDraft()
-            if auth.shouldOfferPreferenceSync() { confirmEnable = true }
+            if baseline == nil {
+                synchronize()
+            } else if auth.shouldOfferPreferenceSync() {
+                confirmEnable = true
+            }
         }
-        .onChange(of: auth.accountEditPreferences) { account in
+        .onChange(of: auth.accountEditPreferences) { _, account in
             if account?.enabled != true || baseline == nil || draft == baseline?.snapshot {
                 restoreDraft()
             }

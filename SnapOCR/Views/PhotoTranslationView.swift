@@ -1,7 +1,6 @@
 import SwiftUI
+import Translation
 import UIKit
-import MLKitTranslate
-import MLKitCommon
 
 struct PhotoTranslationView: View {
     let image: UIImage?
@@ -19,12 +18,12 @@ struct PhotoTranslationView: View {
     @State private var confirmCloud = false
     @State private var message: String?
     @State private var task: Task<Void, Never>?
+    @State private var isOfflineTranslating = false
     @State private var saving = false
-    @State private var usedOfflineModel = false
-    @State private var showTranslationNotice = false
+    @State private var translationConfig: TranslationSession.Configuration?
 
     private var target: String { toChinese ? "简体中文" : "英语" }
-    private var working: Bool { task != nil || recognizing || saving }
+    private var working: Bool { task != nil || isOfflineTranslating || recognizing || saving }
     private var canTranslate: Bool { !working && image != nil && !blocks.isEmpty }
     private var cloudConfigured: Bool { !aiStore.apiKey(for: aiStore.selectedProvider).isEmpty }
 
@@ -43,28 +42,25 @@ struct PhotoTranslationView: View {
                         .resizable().scaledToFit().frame(maxWidth: .infinity)
                         .accessibilityLabel(showingOriginal || result == nil ? "原图" : "译文覆盖图")
                 }
-                if result != nil && !showingOriginal && usedOfflineModel {
-                    googleAttribution
-                }
                 Picker("翻译方向", selection: $toChinese) {
                     Text("英语 → 中文").tag(true)
                     Text("中文 → 英语").tag(false)
                 }
                 .pickerStyle(.segmented)
                 .disabled(working)
-                .onChange(of: toChinese) { _ in
+                .onChange(of: toChinese) { _, _ in
                     result = nil
                     translations = []
                     message = nil
                 }
-                Text("首次需联网下载语言包，下载后可离线翻译。")
+                Text("基于 Apple 系统离线翻译，首次使用由系统引导下载语言包，之后可断网运行。")
                     .font(.caption).foregroundStyle(.secondary)
                 if recognizing { ProgressView("正在识别全图文字…") }
                 if !recognizing && image != nil && blocks.isEmpty {
                     Text("未识别到文字，可以重拍或换图。").foregroundStyle(.secondary)
                 }
                 HStack {
-                    Button("使用 Google 离线翻译") { translate(cloud: false) }
+                    Button("系统离线翻译") { startOfflineTranslation() }
                         .buttonStyle(.borderedProminent)
                         .disabled(!canTranslate)
                     Button(cloudConfigured ? "AI 翻译" : "配置 AI 翻译") {
@@ -77,7 +73,7 @@ struct PhotoTranslationView: View {
                     Text("AI 翻译服务商：\(aiStore.selectedProvider.displayName)")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if task != nil { ProgressView("正在翻译…") }
+                if task != nil || isOfflineTranslating { ProgressView("正在翻译…") }
                 if let result {
                     Toggle("查看原图", isOn: $showingOriginal)
                     Button("保存译图副本") {
@@ -96,7 +92,6 @@ struct PhotoTranslationView: View {
                 }
                 if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
                 if !translations.isEmpty {
-                    if usedOfflineModel { googleAttribution }
                     ShareLink(item: translations.joined(separator: "\n")) { Label("分享整页译文", systemImage: "square.and.arrow.up") }
                     ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
                         if translations.indices.contains(index) {
@@ -113,96 +108,104 @@ struct PhotoTranslationView: View {
             .padding(.horizontal)
         }
         .confirmationDialog("将识别文字发送给\(aiStore.selectedProvider.displayName)？", isPresented: $confirmCloud, titleVisibility: .visible) {
-            Button("发送并翻译") { translate(cloud: true) }
+            Button("发送并翻译") { translateWithCloudAI() }
             Button("取消", role: .cancel) {}
         } message: {
             Text("只发送识别文字和段落编号，图片留在手机上。文字较多时会分批提交，费用由所选服务商计算。")
         }
-        .alert("自动翻译说明", isPresented: $showTranslationNotice) {
-            Button("确定", role: .cancel) {}
-        } message: {
-            Text("本功能的离线译文由 Google 提供。Google 不对译文的准确性、可靠性、适销性、特定用途适用性和不侵权作任何明示或默示保证。")
+        .translationTask(translationConfig) { session in
+            await runOfflineTranslation(using: session)
         }
-        .onDisappear { task?.cancel() }
-    }
-
-    private var googleAttribution: some View {
-        Button {
-            showTranslationNotice = true
-        } label: {
-            Image("GoogleTranslateAttribution")
-                .accessibilityLabel("由 Google 翻译提供，查看自动翻译说明")
-                .padding(4)
-                .background(Color.white, in: RoundedRectangle(cornerRadius: 4))
+        .onDisappear {
+            task?.cancel()
+            isOfflineTranslating = false
         }
-        .buttonStyle(.plain)
     }
 
     @MainActor
-    private func translate(cloud: Bool) {
-        guard let image, !blocks.isEmpty, task == nil else { return }
-        let input = blocks.map(\.originalText)
+    private func startOfflineTranslation() {
+        guard image != nil, !blocks.isEmpty, !working else { return }
+        isOfflineTranslating = true
+        message = "正在准备系统离线语言包…"
+        let source = Locale.Language(identifier: toChinese ? "en" : "zh-Hans")
+        let target = Locale.Language(identifier: toChinese ? "zh-Hans" : "en")
+        if var config = translationConfig, config.source == source, config.target == target {
+            config.invalidate()
+            translationConfig = config
+        } else {
+            translationConfig = TranslationSession.Configuration(source: source, target: target)
+        }
+    }
+
+    @MainActor
+    private func runOfflineTranslation(using session: TranslationSession) async {
+        guard isOfflineTranslating, let currentImage = image, !blocks.isEmpty else {
+            isOfflineTranslating = false
+            return
+        }
+        let snapshotBlocks = blocks
         let direction = toChinese
+        defer { isOfflineTranslating = false }
+
+        do {
+            try await session.prepareTranslation()
+            let pattern = direction ? "[A-Za-z]" : "[㐀-鿿]"
+            var requests: [TranslationSession.Request] = []
+            var output = snapshotBlocks.map(\.originalText)
+
+            for (index, block) in snapshotBlocks.enumerated() {
+                if block.originalText.range(of: pattern, options: .regularExpression) != nil {
+                    requests.append(TranslationSession.Request(sourceText: block.originalText, clientIdentifier: String(index)))
+                }
+            }
+
+            if !requests.isEmpty {
+                let responses = try await session.translations(from: requests)
+                for response in responses {
+                    if let idText = response.clientIdentifier, let idx = Int(idText), output.indices.contains(idx) {
+                        output[idx] = response.targetText
+                    }
+                }
+            }
+
+            try Task.checkCancellation()
+            result = Self.render(currentImage, blocks: snapshotBlocks, translations: output)
+            translations = output
+            showingOriginal = false
+            message = "系统离线翻译完成。标有编号的位置可在下方查看完整译文。"
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            message = "离线翻译失败：\(error.localizedDescription)"
+        }
+    }
+
+    @MainActor
+    private func translateWithCloudAI() {
+        guard let image, !blocks.isEmpty, !working else { return }
+        let input = blocks.map(\.originalText)
         let target = self.target
         let provider = aiStore.selectedProvider
         let key = aiStore.apiKey(for: provider)
         let config = aiStore.config(for: provider)
-        message = cloud ? nil : "正在准备本地语言包，首次下载需要 Wi-Fi。"
+        message = nil
         task = Task { @MainActor in
             defer { task = nil }
             do {
-                let translated: [String]
-                if cloud {
-                    translated = try await AIServiceClient.translatePhoto(texts: input, target: target, config: config, apiKey: key)
-                } else {
-                    translated = try await Self.translateLocally(input, toChinese: direction)
-                }
+                let translated = try await AIServiceClient.translatePhoto(texts: input, target: target, config: config, apiKey: key)
                 try Task.checkCancellation()
                 result = Self.render(image, blocks: blocks, translations: translated)
                 translations = translated
-                usedOfflineModel = !cloud
                 showingOriginal = false
-                message = cloud ? "AI 翻译完成。标有编号的位置可在下方查看。" :
-                    "标有编号的位置可在下方查看完整译文。"
+                message = "AI 翻译完成。标有编号的位置可在下方查看。"
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                message = cloud ? "云端翻译失败。\(error.localizedDescription)" :
-                    "离线翻译失败。若语言包尚未下载，请连接 Wi-Fi 后重试。"
+                message = "云端翻译失败。\(error.localizedDescription)"
             }
         }
-    }
-
-    private static func translateLocally(_ texts: [String], toChinese: Bool) async throws -> [String] {
-        let options = TranslatorOptions(sourceLanguage: toChinese ? .english : .chinese,
-                                        targetLanguage: toChinese ? .chinese : .english)
-        let translator = Translator.translator(options: options)
-        let conditions = ModelDownloadConditions(allowsCellularAccess: false, allowsBackgroundDownloading: false)
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            translator.downloadModelIfNeeded(with: conditions) { error in
-                if let error { continuation.resume(throwing: error) }
-                else { continuation.resume() }
-            }
-        }
-        var output: [String] = []
-        for text in texts {
-            try Task.checkCancellation()
-            let pattern = toChinese ? "[A-Za-z]" : "[㐀-鿿]"
-            guard text.range(of: pattern, options: .regularExpression) != nil else {
-                output.append(text)
-                continue
-            }
-            let translated: String = try await withCheckedThrowingContinuation { continuation in
-                translator.translate(text) { translation, error in
-                    if let error { continuation.resume(throwing: error) }
-                    else if let translation, !translation.isEmpty { continuation.resume(returning: translation) }
-                    else { continuation.resume(throwing: PhotoTranslationError.invalidResult) }
-                }
-            }
-            output.append(translated)
-        }
-        return output
     }
 
     private static func render(_ image: UIImage, blocks: [RecognizedTextBlock], translations: [String]) -> UIImage {

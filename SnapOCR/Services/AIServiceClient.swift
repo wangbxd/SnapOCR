@@ -372,7 +372,6 @@ struct AIServiceClient {
         ]
         if config.imageEditModel.contains("seedream") {
             payload["size"] = "2048x2048"
-            payload["sequential_image_generation"] = "disabled"
         }
 
         var request = URLRequest(url: url)

@@ -154,7 +154,7 @@ struct TextEditSheet: View {
                         .pickerStyle(.segmented)
 
                         if engineMode == .local {
-                            Text("未改动前保持原图不变；点击上方预览图可全屏双指放大查看细节。")
+                            Text("适合平面印刷字极速修改；浮雕/凹凸/金属反光等立体材质建议切至「AI 无痕精修」。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {

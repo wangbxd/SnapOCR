@@ -62,6 +62,7 @@ final class AuthManager: ObservableObject {
     private let supabaseURLDefaultsKey = "snapocr.auth.supabaseURL"
 
     @Published var currentUser: UserProfile?
+    @Published var avatarImage: UIImage?
     @Published var backendMode: AuthBackendMode {
         didSet {
             UserDefaults.standard.set(backendMode.rawValue, forKey: backendModeDefaultsKey)
@@ -85,6 +86,11 @@ final class AuthManager: ObservableObject {
            let data = json.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(UserProfile.self, from: data) {
             self.currentUser = decoded
+            self.avatarImage = loadCachedAvatar(for: decoded.id)
+            Task { @MainActor in
+                await self.refreshAvatarFromCloud()
+                await HistoryStore.shared.handleAccountChange(user: decoded)
+            }
         }
     }
 
@@ -185,6 +191,7 @@ final class AuthManager: ObservableObject {
             nickname: (savedNick?.isEmpty == false) ? savedNick! : fallbackNick,
             phone: decoded.user?.phone ?? (method == .phone ? identifier : nil),
             email: decoded.user?.email ?? (method == .email ? identifier : nil),
+            avatarPath: decoded.user?.user_metadata?.avatar_path,
             tier: .free,
             createdAt: Date(),
             isCloudVerified: true
@@ -317,6 +324,7 @@ final class AuthManager: ObservableObject {
             nickname: finalNick,
             phone: decoded.user?.phone ?? (method == .phone ? identifier : nil),
             email: decoded.user?.email ?? (method == .email ? identifier : nil),
+            avatarPath: decoded.user?.user_metadata?.avatar_path,
             tier: .free,
             createdAt: Date(),
             isCloudVerified: true
@@ -425,6 +433,7 @@ final class AuthManager: ObservableObject {
             nickname: displayNick,
             phone: userObj.phone,
             email: emailStr,
+            avatarPath: userObj.user_metadata?.avatar_path,
             tier: .free,
             createdAt: Date(),
             isCloudVerified: true
@@ -462,6 +471,7 @@ final class AuthManager: ObservableObject {
             let full_name: String?
             let name: String?
             let nickname: String?
+            let avatar_path: String?
         }
         let id: String
         let email: String?
@@ -469,14 +479,125 @@ final class AuthManager: ObservableObject {
         let user_metadata: Meta?
     }
 
-    // MARK: - Profile Update, Sign Out & Delete Account
+    // MARK: - Profile Update, Avatar, Sign Out & Delete Account
 
-    func updateNickname(_ newNickname: String) {
+    @MainActor
+    func updateNickname(_ newNickname: String) async throws {
         guard var user = currentUser else { return }
         let trimmed = newNickname.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { throw AuthError.serverError("昵称不能为空。") }
+        if user.isCloudVerified && backendMode == .supabaseCloud {
+            let payload = try JSONSerialization.data(withJSONObject: ["data": ["nickname": trimmed]])
+            let (_, status) = try await authorizedSupabaseRequest(
+                path: "/auth/v1/user",
+                method: "PUT",
+                body: payload,
+                contentType: "application/json"
+            )
+            guard (200..<300).contains(status) else {
+                throw AuthError.serverError("昵称同步云端失败（HTTP \(status)），请稍后重试。")
+            }
+        }
         user.nickname = trimmed
-        saveProfile(user, token: nil)
+        saveProfile(user, token: nil, notifyAccountChange: false)
+    }
+
+    @MainActor
+    func updateAvatar(_ image: UIImage) async throws {
+        guard var user = currentUser else { return }
+        let resized = Self.cropSquareAvatar(image, size: 320)
+        guard let jpegData = resized.jpegData(compressionQuality: 0.82) else {
+            throw AuthError.serverError("头像图片压缩失败。")
+        }
+
+        let uidLower = user.id.lowercased()
+        let storagePath = "avatars/\(uidLower)/avatar.jpg"
+
+        if user.isCloudVerified && backendMode == .supabaseCloud {
+            let (_, uploadStatus) = try await authorizedSupabaseRequest(
+                path: "/storage/v1/object/user-media/\(storagePath)",
+                method: "POST",
+                body: jpegData,
+                contentType: "image/jpeg",
+                extraHeaders: ["x-upsert": "true"],
+                timeout: 30
+            )
+            guard (200..<300).contains(uploadStatus) else {
+                throw AuthError.serverError("头像上传云端失败（HTTP \(uploadStatus)），请稍后重试。")
+            }
+
+            let metaBody = try JSONSerialization.data(withJSONObject: ["data": ["avatar_path": storagePath]])
+            let (_, metaStatus) = try await authorizedSupabaseRequest(
+                path: "/auth/v1/user",
+                method: "PUT",
+                body: metaBody,
+                contentType: "application/json"
+            )
+            guard (200..<300).contains(metaStatus) else {
+                throw AuthError.serverError("头像信息保存失败（HTTP \(metaStatus)），请稍后重试。")
+            }
+            user.avatarPath = storagePath
+        }
+
+        saveCachedAvatar(jpegData, for: user.id)
+        avatarImage = resized
+        saveProfile(user, token: nil, notifyAccountChange: false)
+    }
+
+    @MainActor
+    func refreshAvatarFromCloud() async {
+        guard let user = currentUser, user.isCloudVerified, backendMode == .supabaseCloud else { return }
+        let path = user.avatarPath ?? "avatars/\(user.id.lowercased())/avatar.jpg"
+        guard let (data, status) = try? await authorizedSupabaseRequest(
+            path: "/storage/v1/object/authenticated/user-media/\(path)",
+            method: "GET",
+            timeout: 20
+        ), (200..<300).contains(status), let img = UIImage(data: data) else {
+            return
+        }
+        saveCachedAvatar(data, for: user.id)
+        if currentUser?.id == user.id {
+            avatarImage = img
+        }
+    }
+
+    private var avatarCacheDirectory: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        let dir = docs.appendingPathComponent("SnapOCRAvatar", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    private func loadCachedAvatar(for userID: String) -> UIImage? {
+        let url = avatarCacheDirectory.appendingPathComponent("\(userID.lowercased()).jpg")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return UIImage(data: data)
+    }
+
+    private func saveCachedAvatar(_ data: Data, for userID: String) {
+        let url = avatarCacheDirectory.appendingPathComponent("\(userID.lowercased()).jpg")
+        try? data.write(to: url, options: .atomic)
+    }
+
+    private static func cropSquareAvatar(_ image: UIImage, size: CGFloat) -> UIImage {
+        let normalized = image.normalizedUpImage()
+        let side = min(normalized.size.width, normalized.size.height)
+        let originX = (normalized.size.width - side) * 0.5
+        let originY = (normalized.size.height - side) * 0.5
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        return UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format).image { _ in
+            let scale = size / max(side, 1)
+            let drawRect = CGRect(
+                x: -originX * scale,
+                y: -originY * scale,
+                width: normalized.size.width * scale,
+                height: normalized.size.height * scale
+            )
+            normalized.draw(in: drawRect)
+        }
     }
 
     func signOut() {
@@ -485,7 +606,11 @@ final class AuthManager: ObservableObject {
         KeychainStore.delete(account: refreshKeychainAccount)
         DispatchQueue.main.async {
             self.currentUser = nil
+            self.avatarImage = nil
             self.lastDemoCodeHint = nil
+            Task { @MainActor in
+                await HistoryStore.shared.handleAccountChange(user: nil)
+            }
         }
     }
 
@@ -495,13 +620,20 @@ final class AuthManager: ObservableObject {
         KeychainStore.delete(account: refreshKeychainAccount)
         DispatchQueue.main.async {
             self.currentUser = nil
+            self.avatarImage = nil
             self.lastDemoCodeHint = nil
+            Task { @MainActor in
+                await HistoryStore.shared.handleAccountChange(user: nil)
+            }
         }
     }
 
     private struct SupabaseAuthResponse: Decodable {
         struct UserObj: Decodable {
-            struct Metadata: Decodable { let nickname: String? }
+            struct Metadata: Decodable {
+                let nickname: String?
+                let avatar_path: String?
+            }
             let id: String
             let email: String?
             let phone: String?
@@ -532,7 +664,7 @@ final class AuthManager: ObservableObject {
         return "服务暂时不可用，请检查网络或稍后重试。"
     }
 
-    private func saveProfile(_ profile: UserProfile, token: String?, refreshToken: String? = nil) {
+    private func saveProfile(_ profile: UserProfile, token: String?, refreshToken: String? = nil, notifyAccountChange: Bool = true) {
         if let data = try? JSONEncoder().encode(profile),
            let json = String(data: data, encoding: .utf8) {
             KeychainStore.save(json, account: profileKeychainAccount)
@@ -547,6 +679,13 @@ final class AuthManager: ObservableObject {
         }
         DispatchQueue.main.async {
             self.currentUser = profile
+            if notifyAccountChange {
+                self.avatarImage = self.loadCachedAvatar(for: profile.id)
+                Task { @MainActor in
+                    await self.refreshAvatarFromCloud()
+                    await HistoryStore.shared.handleAccountChange(user: profile)
+                }
+            }
         }
     }
 }
@@ -647,6 +786,70 @@ extension AuthManager {
         }
         UserDefaults.standard.set(data, forKey: owner)
         if account.conflict { throw PreferenceSyncError.conflict }
+    }
+
+    func authorizedSupabaseRequest(
+        path: String,
+        method: String = "GET",
+        body: Data? = nil,
+        contentType: String? = nil,
+        extraHeaders: [String: String] = [:],
+        timeout: TimeInterval = 25
+    ) async throws -> (Data, Int) {
+        guard let user = currentUser, user.isCloudVerified, backendMode == .supabaseCloud else {
+            throw AuthError.serverError("请先登录云端账号。")
+        }
+        guard let token = KeychainStore.read(account: tokenKeychainAccount), Self.subject(of: token) == user.id else {
+            throw AuthError.serverError("登录凭证无效，请重新登录。")
+        }
+        let root = supabaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard URL(string: root)?.scheme == "https" else { throw AuthError.missingSupabaseConfig }
+        let key = supabaseAnonKey
+
+        func perform(with accessToken: String) async throws -> (Data, Int) {
+            guard let url = URL(string: root + path) else { throw AuthError.missingSupabaseConfig }
+            var req = URLRequest(url: url, timeoutInterval: timeout)
+            req.httpMethod = method
+            req.setValue(key, forHTTPHeaderField: "apikey")
+            req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+            if let contentType { req.setValue(contentType, forHTTPHeaderField: "Content-Type") }
+            for (hKey, hVal) in extraHeaders { req.setValue(hVal, forHTTPHeaderField: hKey) }
+            req.httpBody = body
+            let (data, response) = try await URLSession.shared.data(for: req)
+            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        }
+
+        var (data, status) = try await perform(with: token)
+        if status == 401 || status == 403 {
+            guard currentUser?.id == user.id,
+                  KeychainStore.read(account: tokenKeychainAccount) == token,
+                  let refresh = KeychainStore.read(account: refreshKeychainAccount),
+                  let refreshURL = URL(string: root + "/auth/v1/token?grant_type=refresh_token") else {
+                return (data, status)
+            }
+            var refreshReq = URLRequest(url: refreshURL, timeoutInterval: 20)
+            refreshReq.httpMethod = "POST"
+            refreshReq.setValue(key, forHTTPHeaderField: "apikey")
+            refreshReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            refreshReq.httpBody = try JSONSerialization.data(withJSONObject: ["refresh_token": refresh])
+            let (sessionData, sessionResp) = try await URLSession.shared.data(for: refreshReq)
+            let code = (sessionResp as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(code),
+                  let refreshed = try? JSONDecoder().decode(SupabaseAuthResponse.self, from: sessionData),
+                  refreshed.user?.id == user.id,
+                  let newAccess = refreshed.access_token,
+                  let newRefresh = refreshed.refresh_token else {
+                return (data, status)
+            }
+            guard currentUser?.id == user.id,
+                  KeychainStore.read(account: tokenKeychainAccount) == token else {
+                return (data, status)
+            }
+            KeychainStore.save(newAccess, account: tokenKeychainAccount)
+            KeychainStore.save(newRefresh, account: refreshKeychainAccount)
+            (data, status) = try await perform(with: newAccess)
+        }
+        return (data, status)
     }
 
     private static func subject(of token: String) -> String? {

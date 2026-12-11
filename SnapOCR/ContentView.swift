@@ -108,30 +108,62 @@ private struct HomeDashboardView: View {
                         .buttonStyle(.plain)
                     }
 
-                    // Recent Works Gallery (Local Persisted History)
-                    if !historyStore.records.isEmpty {
-                        HStack {
-                            sectionHeader(title: "最近作品画廊", subtitle: "共 \(historyStore.records.count) 条本地记录")
-                        }
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 12) {
-                                ForEach(historyStore.records) { record in
-                                    NavigationLink {
-                                        OCRWorkspaceView(
-                                            initialMode: .imageEdit,
-                                            aiStore: aiStore,
-                                            historyStore: historyStore,
-                                            preloadImage: historyStore.loadImage(for: record)
-                                        )
-                                    } label: {
-                                        historyCard(record: record)
+                    // Recent Works Gallery (Local + Supabase Cloud Sync)
+                    if !historyStore.records.isEmpty || authManager.isLoggedIn {
+                        HStack(alignment: .center) {
+                            sectionHeader(
+                                title: "最近作品画廊",
+                                subtitle: authManager.isLoggedIn
+                                    ? "云端已同步 · 共 \(historyStore.records.count) 条"
+                                    : "共 \(historyStore.records.count) 条本地记录"
+                            )
+                            if authManager.isLoggedIn {
+                                Button {
+                                    HapticFeedback.light()
+                                    Task { await historyStore.syncWithCloud() }
+                                } label: {
+                                    if historyStore.isSyncingCloud {
+                                        ProgressView().controlSize(.small)
+                                    } else {
+                                        Image(systemName: "arrow.clockwise.icloud")
+                                            .font(.subheadline)
+                                            .foregroundStyle(Color.accentColor)
                                     }
-                                    .buttonStyle(.plain)
-                                    .contextMenu {
-                                        Button(role: .destructive) {
-                                            historyStore.delete(record)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(historyStore.isSyncingCloud)
+                                .accessibilityLabel("同步云端作品")
+                            }
+                        }
+
+                        if historyStore.records.isEmpty {
+                            Text(historyStore.isSyncingCloud ? "正在从云端同步作品…" : "暂无云端或本地作品，拍照识字或改字后会自动同步到当前账号。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14)
+                                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        } else {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 12) {
+                                    ForEach(historyStore.records) { record in
+                                        NavigationLink {
+                                            OCRWorkspaceView(
+                                                initialMode: .imageEdit,
+                                                aiStore: aiStore,
+                                                historyStore: historyStore,
+                                                preloadImage: historyStore.loadImage(for: record)
+                                            )
                                         } label: {
-                                            Label("删除记录", systemImage: "trash")
+                                            historyCard(record: record)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .contextMenu {
+                                            Button(role: .destructive) {
+                                                historyStore.delete(record)
+                                            } label: {
+                                                Label(record.isSyncedToCloud ? "删除本地与云端记录" : "删除记录", systemImage: "trash")
+                                            }
                                         }
                                     }
                                 }
@@ -240,9 +272,17 @@ private struct HomeDashboardView: View {
                 .foregroundStyle(.primary)
                 .lineLimit(1)
 
-            Text(record.relativeDateText)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                Text(record.relativeDateText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if record.isSyncedToCloud {
+                    Image(systemName: "icloud.fill")
+                        .font(.caption2)
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
         }
         .padding(8)
         .frame(width: 152)
@@ -431,6 +471,7 @@ struct OCRWorkspaceView: View {
     @State private var showSourceActionSheet: Bool = false
     @State private var showAISettings: Bool = false
     @State private var errorMessage: String?
+    @State private var pendingErrorMessage: String?
     @State private var toastMessage: String?
     @State private var didPreload: Bool = false
 
@@ -520,6 +561,11 @@ struct OCRWorkspaceView: View {
             if let review = pendingEditReview {
                 pendingEditReview = nil
                 if currentImage === review.source { editReview = review }
+            } else if let pendingError = pendingErrorMessage {
+                pendingErrorMessage = nil
+                DispatchQueue.main.async {
+                    errorMessage = pendingError
+                }
             }
         }) { block in
             if let activeImg = currentImage {
@@ -576,7 +622,10 @@ struct OCRWorkspaceView: View {
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }
         )) {
-            Button("确定", role: .cancel) {}
+            Button("确定", role: .cancel) {
+                errorMessage = nil
+                pendingErrorMessage = nil
+            }
         } message: {
             Text(errorMessage ?? "")
         }
@@ -916,7 +965,11 @@ struct OCRWorkspaceView: View {
                     let upright = image.normalizedUpImage()
                     originalImage = upright
                     currentImage = upright
+                    if editorSheetVisible {
+                    pendingErrorMessage = error.localizedDescription
+                } else {
                     errorMessage = error.localizedDescription
+                }
                     isProcessing = false
                 }
             }
@@ -991,7 +1044,11 @@ struct OCRWorkspaceView: View {
                 } else {
                     EditFeedbackLog.record(feedback, as: .failed)
                 }
-                errorMessage = error.localizedDescription
+                if editorSheetVisible {
+                    pendingErrorMessage = error.localizedDescription
+                } else {
+                    errorMessage = error.localizedDescription
+                }
             }
         }
     }
@@ -1034,7 +1091,11 @@ struct OCRWorkspaceView: View {
             } catch {
                 await MainActor.run {
                     isProcessing = false
+                    if editorSheetVisible {
+                    pendingErrorMessage = error.localizedDescription
+                } else {
                     errorMessage = error.localizedDescription
+                }
                 }
             }
         }
