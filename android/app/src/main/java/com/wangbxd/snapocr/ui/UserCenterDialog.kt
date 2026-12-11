@@ -30,6 +30,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import com.wangbxd.snapocr.BuildConfig
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
@@ -70,7 +73,7 @@ fun UserCenterDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isRegisterMode by remember { mutableStateOf(false) }
-    val method = AuthLoginMethod.EMAIL
+    var method by remember { mutableStateOf(AuthLoginMethod.EMAIL) }
     var identifier by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
@@ -137,12 +140,29 @@ fun UserCenterDialog(
                     }
 
                     Text(
-                        text = "— 或使用邮箱账号 —",
+                        text = if (BuildConfig.PHONE_AUTH_ENABLED) "或使用邮箱 / 手机号" else "— 或使用邮箱账号 —",
                         fontSize = 11.sp,
                         color = Color.Gray,
                         modifier = Modifier.align(Alignment.CenterHorizontally)
                     )
 
+                    if (BuildConfig.PHONE_AUTH_ENABLED) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AuthLoginMethod.entries.forEach { option ->
+                                FilterChip(selected = method == option, enabled = !isBusy, onClick = {
+                                    if (method != option) {
+                                        method = option
+                                        identifier = ""
+                                        code = ""
+                                        password = ""
+                                        confirmPassword = ""
+                                        errorMsg = null
+                                        hintMsg = null
+                                    }
+                                }, label = { Text(option.label) })
+                            }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = !isRegisterMode,
@@ -159,7 +179,10 @@ fun UserCenterDialog(
                     OutlinedTextField(
                         value = identifier,
                         onValueChange = { identifier = it },
-                        label = { Text("请输入邮箱地址（如 name@example.com）") },
+                        label = { Text(method.placeholder) },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (method == AuthLoginMethod.PHONE) KeyboardType.Phone else KeyboardType.Email
+                        ),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

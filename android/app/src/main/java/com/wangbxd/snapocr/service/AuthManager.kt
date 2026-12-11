@@ -81,8 +81,8 @@ class AuthManager(context: Context) {
                 val digits = trimmed.replace(" ", "")
                 when {
                     Regex("^1[3-9][0-9]{9}$").matches(digits) -> "+86$digits"
-                    Regex("^\\+[0-9]{8,15}$").matches(digits) -> digits
-                    else -> throw IllegalArgumentException("请输入正确的 11 位中国大陆手机号（或带国际区号如 +86...）")
+                    Regex("^\\+861[3-9][0-9]{9}$").matches(digits) -> digits
+                    else -> throw IllegalArgumentException("请输入正确的 11 位中国大陆手机号（可加 +86）")
                 }
             }
             AuthLoginMethod.EMAIL -> {
@@ -454,7 +454,7 @@ class AuthManager(context: Context) {
                 lower.contains("invalid_credentials") || lower.contains("invalid login credentials") ->
                     "账号或密码错误，请检查后重试（首次使用请切换到「注册」验证邮箱并设置密码）。"
                 loginMethod == AuthLoginMethod.PHONE && (lower.contains("hook") || lower.contains("unexpected_failure") || lower.contains("sms")) ->
-                    "短信通道正在运营商企业资质审核中，请先切换上方「邮箱」使用 6 位邮箱验证码。"
+                    "短信暂时发送失败，请稍后重试或使用邮箱验证码。"
                 lower.contains("rate_limit") || code == 429 ->
                     "发送过于频繁，请 60 秒后再试。"
                 lower.contains("same_password") ->

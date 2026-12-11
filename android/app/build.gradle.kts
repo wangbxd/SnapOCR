@@ -14,6 +14,8 @@ android {
         targetSdk = 35
         versionCode = 12
         versionName = "1.4.1"
+        val phoneAuthEnabled = providers.environmentVariable("SNAPOCR_PHONE_AUTH_ENABLED").orNull == "true"
+        buildConfigField("boolean", "PHONE_AUTH_ENABLED", phoneAuthEnabled.toString())
     }
 
     buildTypes {
@@ -36,6 +38,7 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 

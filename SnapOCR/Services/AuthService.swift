@@ -116,7 +116,7 @@ final class AuthManager: ObservableObject {
         case .phone:
             let digits = trimmed.replacingOccurrences(of: " ", with: "")
             let cnRegex = "^1[3-9][0-9]{9}$"
-            let intlRegex = "^\\+[0-9]{8,15}$"
+            let intlRegex = "^\\+861[3-9][0-9]{9}$"
             if digits.range(of: cnRegex, options: .regularExpression) != nil {
                 return "+86\(digits)"
             }
@@ -518,7 +518,7 @@ final class AuthManager: ObservableObject {
             return "账号或密码错误，请检查后重试（首次使用请切换到「注册」验证邮箱并设置密码）。"
         }
         if method == .phone && (lower.contains("hook") || lower.contains("unexpected_failure") || lower.contains("sms")) {
-            return "短信通道正在运营商企业资质审核中，请先切换上方「邮箱」使用 6 位邮箱验证码。"
+            return "短信暂时发送失败，请稍后重试或使用邮箱验证码。"
         }
         if lower.contains("rate_limit") || lower.contains("over_email_send_rate_limit") || lower.contains("429") {
             return "发送过于频繁，请 60 秒后再试。"

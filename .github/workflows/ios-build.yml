@@ -19,6 +19,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Build SnapOCR for iOS Device (Unsigned)
+        env:
+          SNAPOCR_PHONE_AUTH_ENABLED: ${{ vars.SNAPOCR_PHONE_AUTH_ENABLED == 'true' && 'true' || 'false' }}
         run: |
           xcodebuild \
             -project SnapOCR.xcodeproj \
@@ -27,6 +29,7 @@ jobs:
             -sdk iphoneos \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
+            SNAPOCR_PHONE_AUTH_ENABLED="$SNAPOCR_PHONE_AUTH_ENABLED" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \

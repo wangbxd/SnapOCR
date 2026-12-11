@@ -32,35 +32,14 @@
 
 ---
 
-## 二、阿里云短信（SMS）对接步骤
+## 二、阿里云号码认证服务对接
 
-### 第 1 步：在阿里云短信控制台准备 4 项参数
-打开阿里云 **短信服务（Dysmsapi）** 控制台：
-1. 申请并审核通过一个 **签名**（如 `拍照识字`，记为 `ALIYUN_SMS_SIGN_NAME`）
-2. 申请并审核通过一个 **验证码模板**（内容含 `${code}`，如 `您的验证码为：${code}，5分钟内有效`，记下模板 Code 如 `SMS_123456789` 为 `ALIYUN_SMS_TEMPLATE_CODE`）
-3. 在阿里云 **RAM 访问控制** 创建子账号，仅授予 `AliyunDysmsFullAccess` 权限，记下 `ALIYUN_ACCESS_KEY_ID` 和 `ALIYUN_ACCESS_KEY_SECRET`
+V0.5.1 使用[阿里云号码认证服务 PNVS](https://help.aliyun.com/zh/pnvs/use-cases/sms-verify-for-individual-developers)的短信认证。个人实名认证账号可使用控制台里当前可用的赠送签名和配套模板。用「快速测试」向自有大陆手机号试发；成功后再接入测试项目。PNVS 和普通短信服务分别开通与计费。
 
-### 第 2 步：部署本仓库内置的 Edge Function 到 Supabase
-本仓库已写好完整阿里云短信签名与发送函数：[supabase/functions/send-aliyun-sms/index.ts](../supabase/functions/send-aliyun-sms/index.ts)。
+1. 在号码认证控制台获取赠送签名及配套的验证码模板，选择包含 `code` 和 `min` 变量的模板。在 RAM 中为运行凭据授予 `dypns:SendSmsVerifyCode`。
+2. 在 Supabase Edge Function secrets 配置 `ALIYUN_ACCESS_KEY_ID`、`ALIYUN_ACCESS_KEY_SECRET`、`ALIYUN_PNVS_SIGN_NAME`、`ALIYUN_PNVS_TEMPLATE_CODE`。模板显示的有效分钟数通过 `ALIYUN_PNVS_VALID_MINUTES` 配置，默认 5 分钟。同步设置 Supabase OTP 有效期和 6 位长度。
+3. 在 Supabase 配置 Phone Provider 与 HTTP Send SMS Hook。把 Hook 配置生成的签名密钥保存为 Edge Function secret `SEND_SMS_HOOK_SECRET`。从已授权的 CLI 运行 `supabase functions deploy send-aliyun-sms --project-ref <测试项目> --no-verify-jwt`，Hook 指向部署的函数。函数会验证 Supabase 的 Webhook 签名。保留原云端函数版本和配置作为回退点。
+4. 通过 Supabase 发起一次发码，确认手机收到同一个 6 位码，验证正确、错误、过期和重复请求。检查阿里云发送记录和运营商回执。完成后，给 GitHub Actions 设置仓库变量 `SNAPOCR_PHONE_AUTH_ENABLED=true`，在目标分支打测试包，于 iOS 和 Android 验证手机号注册、重置密码和密码登录，并复测邮箱和 Google 登录。
+5. 正式开放前核对 Supabase OTP 请求限流，检查阿里云短信发送限额和账单告警。需回退时，先关闭新版构建入口；如已发出含手机号入口的测试包，同时关闭对应测试项目的 Phone Provider。
 
-在本地终端安装 Supabase CLI 后执行 3 条命令即可上线：
-```powershell
-supabase login
-supabase link --project-ref 你的项目RefID
-
-# 写入阿里云密钥到 Supabase 云端安全环境变量（不进代码库）
-supabase secrets set \
-  ALIYUN_ACCESS_KEY_ID="你的AccessKeyId" \
-  ALIYUN_ACCESS_KEY_SECRET="你的AccessKeySecret" \
-  ALIYUN_SMS_SIGN_NAME="你的短信签名" \
-  ALIYUN_SMS_TEMPLATE_CODE="SMS_你的模板ID"
-
-# 部署函数
-supabase functions deploy send-aliyun-sms --no-verify-jwt
-```
-
-### 第 3 步：在 Supabase 后台开启 Send SMS Hook
-1. 打开 Supabase Dashboard → **Authentication → Providers → Phone** → 开启 **Enable Phone provider**
-2. 进入 **Authentication → Hooks → Send SMS Hook**
-3. 类型选择 **HTTPS / Edge Function**，选中刚才部署的 **`send-aliyun-sms`** 并保存
-4. 回到 **SnapOCR App → 个人中心 → 认证后端设置**，切换为 **「Supabase 云端」** 并填入 `Project URL` 与 `Anon Key` 即可实测真实手机短信验证码登录！
+接口细节见[阿里云发送文档](https://help.aliyun.com/zh/pnvs/developer-reference/api-dypnsapi-2017-05-25-sendsmsverifycode)和 [Supabase Hook 文档](https://supabase.com/docs/guides/auth/auth-hooks/send-sms-hook)。

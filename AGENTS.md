@@ -81,7 +81,7 @@ d:\app\
 │   └── supabase-backup.yml                # 每周日自动 pg_dump 导出备份（支持 AES-256 加密，留存 90 天）
 ├── android/                               # Android 端工程（Kotlin + Jetpack Compose + ML Kit 离线中文 OCR）
 ├── supabase/functions/send-aliyun-sms/
-│   └── index.ts                           # Supabase Send SMS Hook 边缘函数，直连阿里云短信（Dysmsapi）
+│   └── index.ts                           # Supabase Send SMS Hook 边缘函数，直连阿里云号码认证（Dypnsapi）
 ├── SnapOCR.xcodeproj/
 │   └── project.pbxproj                    # Xcode 工程文件（增删文件必须同步维护）
 └── SnapOCR/
@@ -176,11 +176,7 @@ d:\app\
   - **本地敏感配置存放**：本机所有密码/授权码等敏感信息统一保存在 gitignored 的 `.env.local`（严禁提交到公开仓库），新会话在本机可直接读取 `.env.local`。
   - **邮箱与短信状态（全部已按 6 位验证码配置完成）**：
     - **邮箱验证（已 100% 可用）**：Supabase Custom SMTP 已绑定 `wangbxd@foxmail.com`（`smtp.qq.com:465`），Email Auth `ENABLED`，OTP 长度 = **6 位**，中文验证码模板 `SnapOCR 拍照识字验证码`（`{{ .Token }}`）已生效。
-    - **手机短信验证（Supabase 侧已 100% 就绪，仅差阿里云企业签名）**：
-      - Supabase Phone Auth 已 `ENABLED`，**SMS OTP Length = 6 位**，注册与登录均强制走 6 位动态验证码。
-      - 边缘函数 `send-aliyun-sms` 已部署 `ACTIVE`（`https://jpwkjvbznzcavqttpfot.supabase.co/functions/v1/send-aliyun-sms`，`Verify JWT = OFF`），并已绑定到 Supabase Auth **Send SMS Hook**。
-      - Supabase Edge Function Secrets 已写入 **3 / 4**：`ALIYUN_SMS_TEMPLATE_CODE`（`SMS_340560546`，阿里云免费赠送已通过）、`ALIYUN_ACCESS_KEY_ID`、`ALIYUN_ACCESS_KEY_SECRET`。
-      - **唯一剩余外部条件**：阿里云国内短信强制要求企业营业执照资质报备签名（个人账号自用资质被拒）；未来拿到审核通过的企业短信签名后，在 Supabase `Edge Functions → Secrets` 补填 `ALIYUN_SMS_SIGN_NAME`（不带 `【】`）即刻生效，App 无需重打（若个人免执照发国内短信可改接 Twilio）。
+    - **手机短信验证**：旧云端用阿里云普通短信服务，曾卡在国内短信签名报备。V0.5.1 的新版 Hook 改用阿里云号码认证服务（PNVS），部署与真码验收按[接入手册](docs/supabase-aliyun-setup.md#二阿里云号码认证服务对接)进行。
   - **已发布 `v0.2.1`（详见 `docs/V0.2.1-plan.md`）**：App 默认启用 Supabase 云端认证并预置公开 URL/Publishable Key，开箱即用 6 位真实邮箱验证码登录。
   - **已发布 `v0.3.0`（详见 `docs/V0.3.0-android-plan.md`）**：同步推出 Android 版（`android/`，`SnapOCR-Android.apk`），重构首页为底部 3 Tab 分类工作台，修复开屏底栏并隐藏开发者后端设置。
   - **已发布 `v0.3.1`（详见 `docs/V0.3.1-plan.md`）**：登录与注册彻底拆分（登录走账号+密码 `/auth/v1/token?grant_type=password`，注册/重置走 6 位验证码 + `PUT /auth/v1/user` 设密），并同步换装全新趣味 3D AppIcon（iOS `SnapOCR.ipa` + Android `SnapOCR-Android.apk` 均已双端发版）。
@@ -205,8 +201,8 @@ d:\app\
 3. **【待处理】Google OAuth 从「测试模式」切换为「正式发布（全网开放）」**：
    - **现状**：目前 `wangboxin288@gmail.com` 已在白名单内可直接登录测试；Google「发布应用」按钮需先在 `Google Auth Platform → 品牌塑造` 页面补填「应用首页链接」与「隐私权政策链接」（例如填写 GitHub 仓库主页或自建静态页）。
    - **后续动作**：对外开放任意陌生人 Google 账号登录前，补填上述链接后点击「发布应用」即可，App 无需重新打包。
-4. **【待处理】国内手机号 6 位短信验证恢复**：
-   - 阿里云国内短信需企业营业执照过审签名后，在 Supabase `Edge Functions → Secrets` 补填 `ALIYUN_SMS_SIGN_NAME`；Twilio 免费试用对大陆 `+86` 号段触发 `[0x07]` 风控拦截已放弃。
+4. **【待验收】国内手机号 6 位短信验证恢复**：
+   - V0.5.1 改用 PNVS 的赠送签名和模板。真实收码并完成注册／重置和双端登录验证后，通过 `SNAPOCR_PHONE_AUTH_ENABLED` 构建开关开放入口。
 5. **【其他可选迭代】**：
    - 拍照/选图前的图片裁剪与旋转预处理
    - 精细到单个词/子串级别的 `boundingBox(for:)` 点选改字（无需整行替换）

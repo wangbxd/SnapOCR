@@ -14,6 +14,9 @@ struct UserCenterView: View {
 
     @State private var pageMode: AuthPageMode = .login
     @State private var loginMethod: AuthLoginMethod = .email
+    private var phoneAuthEnabled: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "SnapOCRPhoneAuthEnabled") as? String == "true"
+    }
     @State private var identifierInput: String = ""
     @State private var passwordInput: String = ""
     @State private var confirmPasswordInput: String = ""
@@ -176,10 +179,18 @@ struct UserCenterView: View {
 
                 HStack(spacing: 10) {
                     Rectangle().fill(Color.secondary.opacity(0.22)).frame(height: 0.8)
-                    Text("或使用邮箱账号")
+                    Text(phoneAuthEnabled ? "或使用邮箱 / 手机号" : "或使用邮箱账号")
                         .font(.caption2)
                         .foregroundStyle(Color.secondary)
                     Rectangle().fill(Color.secondary.opacity(0.22)).frame(height: 0.8)
+                }
+
+                if phoneAuthEnabled {
+                    HStack(spacing: 8) {
+                        methodPill(title: "邮箱", icon: "envelope", method: .email)
+                        methodPill(title: "手机号", icon: "phone", method: .phone)
+                    }
+                    .disabled(isBusy)
                 }
 
                 Picker("模式", selection: $pageMode) {
@@ -197,10 +208,10 @@ struct UserCenterView: View {
                 }
 
                 styledInputField(
-                    icon: "envelope",
-                    placeholder: "请输入邮箱地址（如 name@example.com）",
+                    icon: loginMethod == .phone ? "phone" : "envelope",
+                    placeholder: loginMethod.placeholder,
                     text: $identifierInput,
-                    keyboard: .emailAddress
+                    keyboard: loginMethod == .phone ? .phonePad : .emailAddress
                 )
 
                 if pageMode == .login {
@@ -527,9 +538,14 @@ struct UserCenterView: View {
     private func methodPill(title: String, icon: String, method: AuthLoginMethod) -> some View {
         let isSelected = loginMethod == method
         return Button {
+            guard loginMethod != method else { return }
             loginMethod = method
             identifierInput = ""
             codeInput = ""
+            passwordInput = ""
+            confirmPasswordInput = ""
+            errorMessage = nil
+            infoMessage = nil
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: icon)
@@ -642,6 +658,7 @@ struct UserCenterView: View {
                 await MainActor.run {
                     isBusy = false
                     HapticFeedback.success()
+                    infoMessage = loginMethod == .phone ? "6 位验证码已通过短信发送。" : "6 位验证码已通过邮箱发送。"
                     startCountdown()
                 }
             } catch {
