@@ -600,30 +600,19 @@ struct TextEditSheet: View {
 
             if isRunningAI {
                 ZStack {
-                    Color.black.opacity(0.48)
+                    Color.black.opacity(0.45)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
-                    VStack(spacing: 10) {
-                        ProgressView()
-                            .tint(Color.white)
-                        Text(aiProgressText)
-                            .font(.caption)
-                            .fontWeight(.medium)
-                            .foregroundStyle(Color.white)
-                        Button {
+                    AIProgressBarView(
+                        title: aiProgressText,
+                        estimatedSeconds: 18,
+                        darkSurface: true,
+                        onCancel: {
                             aiTask?.cancel()
                             aiTask = nil
                             isRunningAI = false
-                        } label: {
-                            Text("取消")
-                                .font(.caption2)
-                                .fontWeight(.semibold)
-                                .foregroundStyle(Color.white)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 5)
-                                .background(Color.red.opacity(0.85), in: Capsule())
                         }
-                    }
-                    .padding(14)
+                    )
+                    .padding(.horizontal, 24)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -743,6 +732,11 @@ struct TextEditSheet: View {
                 Text("点击下方「开始 AI 无痕精修」，结果将直接显示在上方预览区。")
                     .font(.caption)
                     .foregroundStyle(Color.secondary)
+                if activeProvider == .wanx {
+                    Text("提示：通义万相 wanx2.1 对中文笔画重绘易变形，中文改字建议优先使用「豆包（火山引擎）」。")
+                        .font(.caption2)
+                        .foregroundStyle(Color.orange)
+                }
             }
 
             TextField("可选微调要求（如：更粗一点、保持浮雕质感）", text: $aiStyleInstruction)

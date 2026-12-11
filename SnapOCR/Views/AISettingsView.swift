@@ -12,9 +12,12 @@ struct AISettingsView: View {
 
     @State private var fetchedChatModels: [String] = []
     @State private var platformChatCatalog: [String] = []
+    @State private var categorizedPlatformModels: [ModelCategory: [String]] = [:]
     @State private var fetchedImageModels: [String] = []
     @State private var hasVerifiedChatCatalog: Bool = false
     @State private var isFetchingModels: Bool = false
+    @State private var probeProgress: Double? = nil
+    @State private var probeProgressTitle: String = "正在拉取平台模型目录…"
     @State private var fetchStatusMessage: String?
     @State private var fetchSucceeded: Bool = false
 
@@ -121,8 +124,10 @@ struct AISettingsView: View {
                             apiKeyInput = ""
                             fetchedChatModels = []
                             platformChatCatalog = []
+                            categorizedPlatformModels = [:]
                             fetchedImageModels = []
                             hasVerifiedChatCatalog = false
+                            probeProgress = nil
                             fetchStatusMessage = nil
                             singleModelCheckResult = nil
                             store.setAPIKey("", for: store.selectedProvider)
@@ -152,6 +157,14 @@ struct AISettingsView: View {
                         }
                     }
                     .disabled(isFetchingModels || apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    if isFetchingModels {
+                        AIProgressBarView(
+                            title: probeProgressTitle,
+                            estimatedSeconds: 12,
+                            explicitProgress: probeProgress
+                        )
+                    }
 
                     if let status = fetchStatusMessage {
                         Text(status)
@@ -195,18 +208,34 @@ struct AISettingsView: View {
                         TextField("输入模型 ID 或接入点（如 ep-...）", text: $queryModelInput)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        if !platformChatCatalog.isEmpty {
+                        if !categorizedPlatformModels.values.allSatisfy(\.isEmpty) {
                             Menu {
-                                ForEach(platformChatCatalog, id: \.self) { candidate in
-                                    Button(candidate) {
-                                        queryModelInput = candidate
-                                        singleModelCheckResult = nil
+                                ForEach(ModelCategory.allCases) { category in
+                                    let items = categorizedPlatformModels[category] ?? []
+                                    if !items.isEmpty {
+                                        Menu("\(category.rawValue) (\(items.count))") {
+                                            ForEach(items, id: \.self) { candidate in
+                                                Button(candidate) {
+                                                    queryModelInput = candidate
+                                                    singleModelCheckResult = nil
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             } label: {
-                                Label("选填", systemImage: "list.bullet")
+                                Label("分类选填", systemImage: "line.3.horizontal.decrease.circle")
                                     .font(.caption)
                             }
+                        }
+                    }
+
+                    if !queryModelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let cat = ModelCategory.classify(queryModelInput.trimmingCharacters(in: .whitespacesAndNewlines))
+                        LabeledContent("模型分类") {
+                            Text(cat.rawValue)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
 
@@ -227,6 +256,10 @@ struct AISettingsView: View {
                         apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                         queryModelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     )
+
+                    if isCheckingSingleModel {
+                        AIProgressBarView(title: "正在检测模型开通状态…", estimatedSeconds: 6)
+                    }
 
                     if let result = singleModelCheckResult {
                         switch result {
@@ -277,6 +310,10 @@ struct AISettingsView: View {
                     }
                     .disabled(isTesting || apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
+                    if isTesting {
+                        AIProgressBarView(title: "正在测试与 \(store.selectedProvider.displayName) 的连通性…", estimatedSeconds: 6)
+                    }
+
                     if let message = testResultMessage {
                         Text(message)
                             .font(.caption)
@@ -316,8 +353,10 @@ struct AISettingsView: View {
         apiKeyInput = store.apiKey(for: provider)
         fetchedChatModels = []
         platformChatCatalog = []
+        categorizedPlatformModels = [:]
         fetchedImageModels = []
         hasVerifiedChatCatalog = false
+        probeProgress = nil
         fetchStatusMessage = nil
         singleModelCheckResult = nil
         testResultMessage = nil
@@ -339,29 +378,36 @@ struct AISettingsView: View {
 
     private func fetchLiveModels() {
         isFetchingModels = true
-        fetchStatusMessage = "正在拉取平台目录并筛选当前账号已开通的文本模型…"
+        probeProgress = 0.05
+        probeProgressTitle = "正在拉取平台全量模型目录…"
+        fetchStatusMessage = nil
         let cfg = store.activeConfig
         let key = store.apiKey(for: cfg.provider)
 
         Task {
             do {
                 let catalog = try await AIServiceClient.fetchAvailableModels(config: cfg, apiKey: key)
-                let activatedChat: [String]
-                if cfg.provider == .wanx {
-                    activatedChat = catalog.chatModels
-                } else {
-                    activatedChat = await AIServiceClient.probeActivatedChatModels(
-                        candidates: catalog.chatModels,
-                        config: cfg,
-                        apiKey: key
-                    )
+                await MainActor.run {
+                    categorizedPlatformModels = catalog.categorizedModels
+                    platformChatCatalog = catalog.chatModels
+                    fetchedImageModels = catalog.imageModels
+                    probeProgressTitle = "已拉取 \(catalog.allModels.count) 个平台模型，正在排查已开通文本模型…"
+                    probeProgress = 0.12
                 }
+                let activatedChat = await AIServiceClient.probeActivatedChatModels(
+                    candidates: catalog.chatModels,
+                    config: cfg,
+                    apiKey: key,
+                    onProgress: { done, total in
+                        probeProgress = 0.12 + 0.88 * (Double(done) / Double(max(1, total)))
+                        probeProgressTitle = "正在排查文本模型开通状态（\(done)/\(total)）…"
+                    }
+                )
 
                 await MainActor.run {
-                    platformChatCatalog = catalog.chatModels
                     fetchedChatModels = activatedChat
-                    fetchedImageModels = catalog.imageModels
                     hasVerifiedChatCatalog = true
+                    probeProgress = nil
 
                     if !activatedChat.isEmpty {
                         if !activatedChat.contains(chatModel), let firstChat = activatedChat.first {
@@ -377,14 +423,15 @@ struct AISettingsView: View {
                     saveCurrentFields()
                     fetchSucceeded = !activatedChat.isEmpty
                     if activatedChat.isEmpty {
-                        fetchStatusMessage = "平台共 \(catalog.chatModels.count) 个文本模型，当前账号尚未开通任何文本模型（修图目录 \(catalog.imageModels.count) 个）。"
+                        fetchStatusMessage = "平台共 \(catalog.allModels.count) 个模型，当前账号尚未检测到已开通的文本模型（可在下方「分类选填」查询任意模型）。"
                     } else {
-                        fetchStatusMessage = "已筛选出 \(activatedChat.count) 个当前账号已开通的文本模型（共排查 \(catalog.chatModels.count) 个；修图目录 \(catalog.imageModels.count) 个）。"
+                        fetchStatusMessage = "已筛选出 \(activatedChat.count) 个已开通文本模型（平台总计 \(catalog.allModels.count) 个，可在下方按分类查询全部模型）。"
                     }
                     isFetchingModels = false
                 }
             } catch {
                 await MainActor.run {
+                    probeProgress = nil
                     fetchSucceeded = false
                     fetchStatusMessage = "拉取失败（已保留推荐默认模型）：\(error.localizedDescription)"
                     isFetchingModels = false

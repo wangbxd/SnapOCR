@@ -916,11 +916,23 @@ struct OCRWorkspaceView: View {
             }
 
             if isProcessing {
-                ZStack {
-                    Color(red: 0.08, green: 0.10, blue: 0.15)
-                    ScanLaserOverlay(statusText: processingHint)
+                VStack(spacing: 12) {
+                    Spacer()
+                    AIProgressBarView(
+                        title: processingHint,
+                        estimatedSeconds: 16,
+                        onCancel: {
+                            activeEditTask?.cancel()
+                            activeEditTask = nil
+                            isProcessing = false
+                            showToast("已取消当前处理")
+                        }
+                    )
+                    .padding(.horizontal, 12)
+                    Spacer()
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
             } else {
                 TextEditor(text: $recognizedText)
                     .padding(8)
@@ -1113,10 +1125,17 @@ struct OCRWorkspaceView: View {
         let config = aiStore.activeConfig
         let apiKey = aiStore.apiKey(for: config.provider)
 
+        activeEditTask?.cancel()
         isProcessing = true
         processingHint = "正在使用 \(config.provider.displayName) \(action.rawValue)..."
 
-        Task {
+        activeEditTask = Task {
+            defer {
+                Task { @MainActor in
+                    isProcessing = false
+                    activeEditTask = nil
+                }
+            }
             do {
                 let output = try await AIServiceClient.runTextAction(
                     action: action,
@@ -1124,20 +1143,22 @@ struct OCRWorkspaceView: View {
                     config: config,
                     apiKey: apiKey
                 )
+                try Task.checkCancellation()
                 await MainActor.run {
                     recognizedText = output
-                    isProcessing = false
                     HapticFeedback.success()
                     showToast("已完成\(action.rawValue)")
                 }
+            } catch is CancellationError {
+                return
             } catch {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    isProcessing = false
                     if editorSheetVisible {
-                    pendingErrorMessage = error.localizedDescription
-                } else {
-                    errorMessage = error.localizedDescription
-                }
+                        pendingErrorMessage = error.localizedDescription
+                    } else {
+                        errorMessage = error.localizedDescription
+                    }
                 }
             }
         }

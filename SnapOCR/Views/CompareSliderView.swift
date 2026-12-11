@@ -172,6 +172,88 @@ struct ScanLaserOverlay: View {
     }
 }
 
+/// Reusable animated linear progress bar for all AI requests (image edit, translation, text actions, model probing).
+struct AIProgressBarView: View {
+    let title: String
+    var estimatedSeconds: Double = 14
+    var explicitProgress: Double? = nil
+    var darkSurface: Bool = false
+    var onCancel: (() -> Void)? = nil
+
+    @State private var elapsed: Double = 0
+    @State private var timerTask: Task<Void, Never>?
+
+    private var displayedProgress: Double {
+        if let explicitProgress {
+            return min(max(explicitProgress, 0.02), 1.0)
+        }
+        // Smooth asymptotic curve approaching 94% over estimatedSeconds
+        let k = max(estimatedSeconds, 4.0) / 2.2
+        return min(0.94, max(0.05, 1.0 - exp(-elapsed / k)))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.caption)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(darkSurface ? Color.white : Color.primary)
+                    .lineLimit(2)
+                Spacer(minLength: 6)
+                Text("\(Int(displayedProgress * 100))% · \(Int(elapsed))s")
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(darkSurface ? Color.white.opacity(0.8) : Color.secondary)
+            }
+
+            ProgressView(value: displayedProgress, total: 1.0)
+                .progressViewStyle(.linear)
+                .tint(darkSurface ? Color.cyan : Color.accentColor)
+
+            if let onCancel {
+                HStack {
+                    Spacer()
+                    Button(role: .destructive, action: onCancel) {
+                        Text("取消")
+                            .font(.caption2)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 5)
+                            .background(Color.red.opacity(0.85), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(12)
+        .background(
+            darkSurface ? Color.black.opacity(0.72) : Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .onAppear {
+            elapsed = 0
+            timerTask?.cancel()
+            timerTask = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    guard !Task.isCancelled else { break }
+                    await MainActor.run {
+                        elapsed += 0.25
+                    }
+                }
+            }
+        }
+        .onDisappear {
+            timerTask?.cancel()
+            timerTask = nil
+        }
+    }
+}
+
 private extension Comparable {
     func clamped(to range: ClosedRange<Self>) -> Self {
         min(max(self, range.lowerBound), range.upperBound)

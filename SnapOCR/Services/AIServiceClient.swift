@@ -39,10 +39,38 @@ enum AIServiceError: LocalizedError {
     }
 }
 
+enum ModelCategory: String, CaseIterable, Identifiable {
+    case language = "语言 / 文本模型"
+    case vision = "视觉多模态模型"
+    case image = "图像 / 修图模型"
+    case audio = "语音 / 音频模型"
+    case embedding = "向量 / 其他模型"
+
+    var id: String { rawValue }
+
+    static func classify(_ modelID: String) -> ModelCategory {
+        let lower = modelID.lowercased()
+        let audioKeys = ["tts", "asr", "audio", "whisper", "transcribe", "cosyvoice", "paraformer", "sensevoice", "speech", "realtime"]
+        if audioKeys.contains(where: { lower.contains($0) }) { return .audio }
+
+        let imageKeys = ["image", "seededit", "seedream", "dall-e", "flux", "wanx", "i2i", "t2i", "inpaint", "edit"]
+        if imageKeys.contains(where: { lower.contains($0) }) { return .image }
+
+        let embedKeys = ["embedding", "embed", "rerank", "moderation", "bge", "gte"]
+        if embedKeys.contains(where: { lower.contains($0) }) { return .embedding }
+
+        let visionKeys = ["-vl", "vision", "omni", "4o", "qvq"]
+        if visionKeys.contains(where: { lower.contains($0) }) { return .vision }
+
+        return .language
+    }
+}
+
 struct FetchedModelCatalog {
     let chatModels: [String]
     let imageModels: [String]
     let allModels: [String]
+    let categorizedModels: [ModelCategory: [String]]
 }
 
 enum ModelActivationStatus: Equatable {
@@ -62,10 +90,6 @@ struct AIServiceClient {
             throw AIServiceError.missingAPIKey(config.provider.displayName)
         }
 
-        if config.provider == .wanx {
-            return FetchedModelCatalog(chatModels: [config.chatModel], imageModels: [config.imageEditModel],
-                                       allModels: [config.chatModel, config.imageEditModel])
-        }
         let trimmedBase = config.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         guard let url = URL(string: "\(trimmedBase)/models") else {
             throw AIServiceError.invalidURL
@@ -73,7 +97,7 @@ struct AIServiceClient {
 
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        request.timeoutInterval = 12
+        request.timeoutInterval = 15
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -87,28 +111,31 @@ struct AIServiceClient {
         }
 
         let decoded = try JSONDecoder().decode(ModelsResponse.self, from: data)
-        let ids = Array(Set(decoded.data.map(\.id))).sorted()
+        var idSet = Set(decoded.data.map(\.id))
+        if config.provider == .wanx {
+            idSet.insert(config.imageEditModel)
+            idSet.insert("wanx2.1-imageedit")
+        }
+        let ids = Array(idSet).sorted()
         guard !ids.isEmpty else {
             throw AIServiceError.invalidResponse
         }
 
-        let imageKeywords = ["image", "seededit", "seedream", "dall-e", "flux", "edit", "i2i"]
-        let excludedChatKeywords = ["embedding", "whisper", "tts", "moderation", "audio", "realtime", "transcribe", "dall-e", "seededit", "seedream", "gpt-image"]
-
-        let imageModels = ids.filter { id in
-            let lower = id.lowercased()
-            return imageKeywords.contains(where: { lower.contains($0) })
+        var grouped: [ModelCategory: [String]] = [:]
+        for cat in ModelCategory.allCases { grouped[cat] = [] }
+        for id in ids {
+            let cat = ModelCategory.classify(id)
+            grouped[cat, default: []].append(id)
         }
 
-        let chatModels = ids.filter { id in
-            let lower = id.lowercased()
-            return !excludedChatKeywords.contains(where: { lower.contains($0) })
-        }
+        let imageModels = grouped[.image] ?? []
+        let chatModels = ((grouped[.language] ?? []) + (grouped[.vision] ?? [])).sorted()
 
         return FetchedModelCatalog(
             chatModels: chatModels.isEmpty ? ids : chatModels,
             imageModels: imageModels,
-            allModels: ids
+            allModels: ids,
+            categorizedModels: grouped
         )
     }
 
@@ -175,11 +202,14 @@ struct AIServiceClient {
     static func probeActivatedChatModels(
         candidates: [String],
         config: AIProviderConfig,
-        apiKey: String
+        apiKey: String,
+        onProgress: (@MainActor (Int, Int) -> Void)? = nil
     ) async -> [String] {
         guard !candidates.isEmpty, !apiKey.isEmpty else { return [] }
         let concurrencyLimit = 6
         var activated: [String] = []
+        var completed = 0
+        let total = candidates.count
 
         await withTaskGroup(of: (String, Bool).self) { group in
             var nextIndex = 0
@@ -198,7 +228,11 @@ struct AIServiceClient {
             }
 
             for await (model, isOpen) in group {
+                completed += 1
                 if isOpen { activated.append(model) }
+                if let onProgress {
+                    await onProgress(completed, total)
+                }
                 enqueueNext()
             }
         }
@@ -293,7 +327,7 @@ struct AIServiceClient {
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 25
+        request.timeoutInterval = 45
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)

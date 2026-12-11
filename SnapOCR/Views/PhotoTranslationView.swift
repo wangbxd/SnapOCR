@@ -71,6 +71,8 @@ struct PhotoTranslationView: View {
     @State private var showingOriginal = false
     @State private var confirmCloud = false
     @State private var confirmAIInpaint = false
+    @State private var hasConfirmedCloudInSession = false
+    @State private var hasConfirmedInpaintInSession = false
     @State private var message: String?
     @State private var task: Task<Void, Never>?
     @State private var aiInpaintTask: Task<Void, Never>?
@@ -119,6 +121,27 @@ struct PhotoTranslationView: View {
                     if image != nil {
                         Button(action: openCrop) { Label("裁剪", systemImage: "crop") }
                             .buttonStyle(.bordered)
+                    }
+                    if !translations.isEmpty || hasConfirmedCloudInSession {
+                        Spacer()
+                        Button {
+                            task?.cancel()
+                            task = nil
+                            aiInpaintTask?.cancel()
+                            aiInpaintTask = nil
+                            isOfflineTranslating = false
+                            translationConfig = nil
+                            softOverlayResult = nil
+                            aiInpaintedResult = nil
+                            translations = []
+                            hasConfirmedCloudInSession = false
+                            hasConfirmedInpaintInSession = false
+                            message = "已开启新会话，请重新选择翻译方式。"
+                        } label: {
+                            Label("新会话", systemImage: "arrow.counterclockwise")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
                     }
                 }
                 .disabled(working)
@@ -210,7 +233,13 @@ struct PhotoTranslationView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(!canTranslate)
                     Button(cloudConfigured ? "AI 翻译" : "配置 AI 翻译") {
-                        if cloudConfigured { confirmCloud = true } else { openAISettings() }
+                        if !cloudConfigured {
+                            openAISettings()
+                        } else if hasConfirmedCloudInSession {
+                            translateWithCloudAI()
+                        } else {
+                            confirmCloud = true
+                        }
                     }
                     .buttonStyle(.bordered)
                     .disabled(working || (cloudConfigured && !canTranslate))
@@ -220,9 +249,12 @@ struct PhotoTranslationView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if task != nil || aiInpaintTask != nil || isOfflineTranslating {
-                    HStack(spacing: 12) {
-                        ProgressView(aiInpaintTask != nil ? "正在用 AI 把译文无痕写入图片…" : "正在翻译…")
-                        Button("取消", role: .destructive) {
+                    AIProgressBarView(
+                        title: aiInpaintTask != nil
+                            ? "正在用 \(aiStore.selectedProvider.displayName) 将译文无痕写入图片…"
+                            : (isOfflineTranslating ? "正在执行系统离线翻译…" : "正在调用 \(aiStore.selectedProvider.displayName) 翻译文字…"),
+                        estimatedSeconds: aiInpaintTask != nil ? 22 : (isOfflineTranslating ? 6 : 12),
+                        onCancel: {
                             task?.cancel()
                             task = nil
                             aiInpaintTask?.cancel()
@@ -231,9 +263,7 @@ struct PhotoTranslationView: View {
                             translationConfig = nil
                             message = "已取消当前操作。"
                         }
-                        .font(.caption)
-                        .buttonStyle(.bordered)
-                    }
+                    )
                 }
                 if !translations.isEmpty {
                     Picker("展示方式", selection: $displayMode) {
@@ -245,12 +275,19 @@ struct PhotoTranslationView: View {
                     .disabled(working)
 
                     if displayMode == .aiInpainted {
+                        if aiStore.selectedProvider == .wanx {
+                            Text("提示：通义万相 wanx2.1 对多字中文重绘易出现笔画变形，建议切至「豆包（火山引擎）」效果更佳。")
+                                .font(.caption2)
+                                .foregroundStyle(Color.orange)
+                        }
                         if aiInpaintedResult == nil {
                             Button {
-                                if canAIInpaint {
-                                    confirmAIInpaint = true
-                                } else {
+                                if !canAIInpaint {
                                     openAISettings()
+                                } else if hasConfirmedInpaintInSession {
+                                    generateAIInpaintedImage()
+                                } else {
+                                    confirmAIInpaint = true
                                 }
                             } label: {
                                 Label(
@@ -264,7 +301,11 @@ struct PhotoTranslationView: View {
                             .disabled(working)
                         } else {
                             Button {
-                                confirmAIInpaint = true
+                                if hasConfirmedInpaintInSession {
+                                    generateAIInpaintedImage()
+                                } else {
+                                    confirmAIInpaint = true
+                                }
                             } label: {
                                 Label("重新生成 AI 译图", systemImage: "arrow.clockwise")
                             }
@@ -327,13 +368,19 @@ struct PhotoTranslationView: View {
             .padding(.horizontal)
         }
         .confirmationDialog("将识别文字发送给\(aiStore.selectedProvider.displayName)？", isPresented: $confirmCloud, titleVisibility: .visible) {
-            Button("发送并翻译") { translateWithCloudAI() }
+            Button("发送并翻译（本图不再重复提示）") {
+                hasConfirmedCloudInSession = true
+                translateWithCloudAI()
+            }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("只发送识别文字和段落编号，图片留在手机上。文字较多时会分批提交，费用由所选服务商计算。")
+            Text("只发送识别文字和段落编号，图片留在手机上。同一张图后续点击将直接翻译，如需重新确认可点顶部「新会话」。")
         }
         .confirmationDialog("使用\(aiStore.selectedProvider.displayName)把译文无痕替换到图片？", isPresented: $confirmAIInpaint, titleVisibility: .visible) {
-            Button("开始 AI 无痕译图") { generateAIInpaintedImage() }
+            Button("开始 AI 无痕译图") {
+                hasConfirmedInpaintInSession = true
+                generateAIInpaintedImage()
+            }
             Button("取消", role: .cancel) {}
         } message: {
             Text("会将当前图片和对照译文发送给\(aiStore.selectedProvider.displayName)图像编辑模型，直接把原图文字自然重绘为\(targetLanguage.displayName)。")
@@ -351,17 +398,24 @@ struct PhotoTranslationView: View {
     @MainActor
     private func startOfflineTranslation() {
         guard image != nil, !blocks.isEmpty, !working else { return }
-        if let src = sourceLanguage, src == targetLanguage {
-            message = "源语言和目标语言相同，请切换目标语言。"
+        let inferredSource: TranslationLanguage
+        if let explicit = sourceLanguage {
+            inferredSource = explicit
+        } else {
+            let joined = blocks.map(\.originalText).joined()
+            let hasChinese = joined.range(of: "[㐀-鿿]", options: .regularExpression) != nil
+            inferredSource = hasChinese ? .zhHans : .en
+        }
+        if inferredSource == targetLanguage {
+            message = "源语言和目标语言相同（均为\(targetLanguage.displayName)），请切换目标语言后再试。"
             return
         }
         isOfflineTranslating = true
         message = "正在准备系统离线语言包…"
-        let source = sourceLanguage?.localeLanguage
+        let source = inferredSource.localeLanguage
         let target = targetLanguage.localeLanguage
-        if var config = translationConfig, config.source == source, config.target == target {
-            config.invalidate()
-            translationConfig = config
+        if translationConfig?.source == source, translationConfig?.target == target {
+            translationConfig?.invalidate()
         } else {
             translationConfig = TranslationSession.Configuration(source: source, target: target)
         }
