@@ -965,25 +965,65 @@ struct TextEditSheet: View {
     }
 
     private var editSuggestions: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(Set(recommendations)).sorted(), id: \.self) { suggestion in
-                Button {
-                    let current = aiStyleInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !current.contains(suggestion) else { return }
-                    aiStyleInstruction = current.isEmpty ? suggestion : current + "\n" + suggestion
-                } label: {
-                    Label(suggestion, systemImage: "plus.circle")
-                        .multilineTextAlignment(.leading)
+        VStack(alignment: .leading, spacing: 8) {
+            let uniqueSuggestions = Array(NSOrderedSet(array: recommendations).compactMap { $0 as? String })
+            ForEach(uniqueSuggestions, id: \.self) { suggestion in
+                let isSelected = aiStyleInstruction.trimmingCharacters(in: .whitespacesAndNewlines) == suggestion
+                HStack(alignment: .top, spacing: 8) {
+                    Button {
+                        if isSelected {
+                            aiStyleInstruction = ""
+                        } else {
+                            aiStyleInstruction = suggestion
+                        }
+                    } label: {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "plus.circle")
+                                .foregroundStyle(isSelected ? Color.indigo : Color.accentColor)
+                                .padding(.top, 2)
+                            Text(suggestion)
+                                .font(.subheadline)
+                                .foregroundStyle(isSelected ? Color.indigo : Color.primary)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        recommendations.removeAll { $0 == suggestion }
+                        if aiStyleInstruction.trimmingCharacters(in: .whitespacesAndNewlines) == suggestion {
+                            aiStyleInstruction = ""
+                        }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.secondary.opacity(0.7))
+                            .padding(.top, 2)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("删除该条推荐")
                 }
-                .font(.subheadline)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(isSelected ? Color.indigo.opacity(0.10) : Color(.tertiarySystemGroupedBackground))
+                )
             }
-            Button(analyzingRecommendations ? "正在分析图片…" : "用 AI 分析图片并建议", systemImage: "sparkles") {
+            Button {
                 analyzeCurrentImage()
+            } label: {
+                Label(analyzingRecommendations ? "正在分析图片…" : "用 AI 分析图片并建议", systemImage: "sparkles")
+                    .font(.caption)
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.top, 2)
             }
-            .font(.caption)
+            .buttonStyle(.plain)
             .disabled(!hasActiveAPIKey || analyzingRecommendations)
             if hasActiveAPIKey {
-                Text("点击后会将当前图片发送给所选服务商的视觉模型。")
+                Text("点击某条建议即可单独选用，点右侧 × 可删除；点击上方按钮可让视觉模型生成新建议。")
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }

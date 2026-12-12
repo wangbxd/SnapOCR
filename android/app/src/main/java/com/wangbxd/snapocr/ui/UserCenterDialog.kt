@@ -1,8 +1,10 @@
 package com.wangbxd.snapocr.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -306,37 +308,173 @@ fun UserCenterDialog(
                     hintMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFF2563EB)) }
                     errorMsg?.let { Text(it, fontSize = 12.sp, color = Color.Red) }
                 } else {
+                    val socialPrefs = remember(context) { context.getSharedPreferences("snapocr_social_prefs", Context.MODE_PRIVATE) }
+                    val moodKey = "mood_${currentUser.id.lowercase()}"
+                    val songTitleKey = "song_title_${currentUser.id.lowercase()}"
+                    val songArtistKey = "song_artist_${currentUser.id.lowercase()}"
+                    val songLinkKey = "song_link_${currentUser.id.lowercase()}"
+                    val songNoteKey = "song_note_${currentUser.id.lowercase()}"
+                    var currentMood by remember(currentUser.id) { mutableStateOf(socialPrefs.getString(moodKey, "").orEmpty()) }
+                    var songTitle by remember(currentUser.id) { mutableStateOf(socialPrefs.getString(songTitleKey, "").orEmpty()) }
+                    var songArtist by remember(currentUser.id) { mutableStateOf(socialPrefs.getString(songArtistKey, "").orEmpty()) }
+                    var songLink by remember(currentUser.id) { mutableStateOf(socialPrefs.getString(songLinkKey, "").orEmpty()) }
+                    var songNote by remember(currentUser.id) { mutableStateOf(socialPrefs.getString(songNoteKey, "").orEmpty()) }
+                    var showVipDialog by remember { mutableStateOf(false) }
+                    var showSongDialog by remember { mutableStateOf(false) }
+                    val moodPresets = listOf("😊 开心", "🎵 听歌中", "☕ 摸鱼中", "🔥 搬砖中", "✨ 灵感爆发", "🌙 有点emo", "🏖️ 度假中", "💪 干劲满满")
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
                             .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(currentUser.nickname, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(currentUser.nickname, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "👑 VIP",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF332005),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color(0xFFF6C945))
+                                    .clickable { showVipDialog = true }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
                         Text(currentUser.displayAccount, fontSize = 13.sp, color = Color.Gray)
                         Text("云端账号已安全认证（支持密码直登）", fontSize = 12.sp, color = Color(0xFF16A34A))
+                        if (currentMood.isNotBlank()) {
+                            Text("当前心情：$currentMood", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+
+                    // Mood Tag & Song Sharing Card
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("今日心情与音乐", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            moodPresets.forEach { preset ->
+                                FilterChip(
+                                    selected = currentMood == preset,
+                                    onClick = {
+                                        currentMood = if (currentMood == preset) "" else preset
+                                        socialPrefs.edit().putString(moodKey, currentMood).apply()
+                                    },
+                                    label = { Text(preset, fontSize = 12.sp) }
+                                )
+                            }
+                        }
+
+                        if (songTitle.isNotBlank()) {
+                            Text("🎵 《$songTitle》${if (songArtist.isNotBlank()) " - $songArtist" else ""}", fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                            if (songNote.isNotBlank()) Text("“$songNote”", fontSize = 12.sp, color = Color.Gray)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = {
+                                        val shareText = buildString {
+                                            if (currentMood.isNotBlank()) appendLine("${currentUser.nickname} 此刻心情：$currentMood")
+                                            append("🎵 分享一首歌：《$songTitle》")
+                                            if (songArtist.isNotBlank()) append(" - $songArtist")
+                                            if (songNote.isNotBlank()) append("\n💬 $songNote")
+                                            if (songLink.isNotBlank()) append("\n🔗 $songLink")
+                                        }
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, shareText)
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, "分享歌曲"))
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("分享歌曲", fontSize = 12.sp) }
+                                OutlinedButton(onClick = { showSongDialog = true }) { Text("编辑", fontSize = 12.sp) }
+                            }
+                        } else {
+                            OutlinedButton(onClick = { showSongDialog = true }, modifier = Modifier.fillMaxWidth()) {
+                                Text("🎵 分享一首此刻在听的歌")
+                            }
+                        }
                     }
 
                     if (currentUser.isCloudVerified) PersonalPreferencePanel(authManager, currentUser.id)
 
-                    Text("会员权益", fontWeight = FontWeight.SemiBold)
-                    MembershipTier.entries.forEach { tier ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .padding(12.dp)
-                        ) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(tier.label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                Text(tier.badgeText, fontSize = 12.sp, color = Color(0xFF2563EB))
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(tier.perkDescription, fontSize = 12.sp, color = Color.Gray)
-                        }
+                    if (showVipDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showVipDialog = false },
+                            title = { Text("👑 SnapOCR VIP 会员介绍") },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    MembershipTier.entries.forEach { tier ->
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                .padding(10.dp)
+                                        ) {
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text(tier.label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                                Text(tier.badgeText, fontSize = 12.sp, color = Color(0xFF2563EB))
+                                            }
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(tier.perkDescription, fontSize = 12.sp, color = Color.Gray)
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = { TextButton(onClick = { showVipDialog = false }) { Text("关闭") } }
+                        )
+                    }
+
+                    if (showSongDialog) {
+                        var draftTitle by remember(songTitle) { mutableStateOf(songTitle) }
+                        var draftArtist by remember(songArtist) { mutableStateOf(songArtist) }
+                        var draftLink by remember(songLink) { mutableStateOf(songLink) }
+                        var draftNote by remember(songNote) { mutableStateOf(songNote) }
+                        AlertDialog(
+                            onDismissRequest = { showSongDialog = false },
+                            title = { Text("分享一首歌") },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(value = draftTitle, onValueChange = { draftTitle = it }, label = { Text("歌名（必填）") }, singleLine = true)
+                                    OutlinedTextField(value = draftArtist, onValueChange = { draftArtist = it }, label = { Text("歌手（选填）") }, singleLine = true)
+                                    OutlinedTextField(value = draftLink, onValueChange = { draftLink = it }, label = { Text("歌曲链接（选填）") }, singleLine = true)
+                                    OutlinedTextField(value = draftNote, onValueChange = { draftNote = it }, label = { Text("分享语（选填）") }, singleLine = true)
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    songTitle = draftTitle.trim()
+                                    songArtist = draftArtist.trim()
+                                    songLink = draftLink.trim()
+                                    songNote = draftNote.trim()
+                                    socialPrefs.edit()
+                                        .putString(songTitleKey, songTitle)
+                                        .putString(songArtistKey, songArtist)
+                                        .putString(songLinkKey, songLink)
+                                        .putString(songNoteKey, songNote)
+                                        .apply()
+                                    showSongDialog = false
+                                }) { Text("保存") }
+                            },
+                            dismissButton = { TextButton(onClick = { showSongDialog = false }) { Text("取消") } }
+                        )
                     }
 
                     OutlinedButton(

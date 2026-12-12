@@ -269,11 +269,29 @@ internal fun WholeImageEditDialog(
                     enabled = !running
                 )
                 suggestions.distinct().forEach { suggestion ->
-                    TextButton(enabled = !running, onClick = {
-                        if (!instruction.contains(suggestion)) {
-                            instruction = listOf(instruction.trim(), suggestion).filter { it.isNotEmpty() }.joinToString("\n")
+                    val isSelected = instruction.trim() == suggestion
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TextButton(
+                            enabled = !running,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                instruction = if (isSelected) "" else suggestion
+                            }
+                        ) {
+                            Text(if (isSelected) "✓ $suggestion" else suggestion)
                         }
-                    }) { Text(suggestion) }
+                        TextButton(
+                            enabled = !running,
+                            onClick = {
+                                suggestions = suggestions.filterNot { it == suggestion }
+                                if (instruction.trim() == suggestion) instruction = ""
+                            }
+                        ) { Text("✕") }
+                    }
                 }
                 if (key.isNotBlank()) {
                     TextButton(enabled = !running && !analyzing, onClick = {
