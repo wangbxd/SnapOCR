@@ -273,7 +273,7 @@ fun MainScreen(
                 } else renderAI()
                 finish(result, if (feedback.engine == "本地") "not_applicable" else "matched")
             } catch (review: EditNeedsTextReview) {
-                finish(review.candidate, "unreadable", review.notice)
+                finish(review.candidate, "unreadable", review.message)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
