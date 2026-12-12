@@ -1,0 +1,56 @@
+name: Agent Policy Auto-Tune (DeepSeek)
+
+on:
+  schedule:
+    # Run daily at 02:00 UTC (10:00 Beijing Time)
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      min_samples:
+        description: 'Minimum pending samples per scene to trigger auto-tune'
+        required: false
+        default: '5'
+      target_stage:
+        description: 'Publish stage (canary_invited or draft; never direct production)'
+        required: false
+        default: 'canary_invited'
+        type: choice
+        options:
+          - canary_invited
+          - draft
+      dry_run:
+        description: 'Preview without writing to Supabase'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  auto-tune:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install lightweight DB driver
+        run: python -m pip install --quiet pg8000
+
+      - name: Run unit tests for auto-tuner
+        run: python -m unittest discover -s tools/eval_agent -p "test_*.py" -v
+
+      - name: Auto-summarize pending samples & publish candidate policy
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          AUTO_TUNE_MIN_SAMPLES: ${{ github.event.inputs.min_samples || '5' }}
+          AUTO_TUNE_TARGET_STAGE: ${{ github.event.inputs.target_stage || 'canary_invited' }}
+        run: |
+          ARGS="--min-samples ${AUTO_TUNE_MIN_SAMPLES} --target-stage ${AUTO_TUNE_TARGET_STAGE}"
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            ARGS="${ARGS} --dry-run"
+          fi
+          python tools/eval_agent/auto_tune.py ${ARGS}

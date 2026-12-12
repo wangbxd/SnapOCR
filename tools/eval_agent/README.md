@@ -34,3 +34,12 @@ python tools/eval_agent/run_eval.py \
 ```bash
 python -m unittest discover -s tools/eval_agent -p "test_*.py" -v
 ```
+
+
+## 自动巡检与 DeepSeek 智能归纳（`auto_tune.py`）
+
+- 对应工作流：`.github/workflows/agent-policy-auto-tune.yml`（每天定时巡检，也支持在 GitHub Actions 手动点击 `Run workflow` 触发）。
+- 当任一场景在 `public.snapocr_eval_samples` 中积攒的 `pending_review` 样本达到阈值（默认 `5` 条）时：
+  - 若在 GitHub Secrets 配置了 `DEEPSEEK_API_KEY`，则调用 `deepseek-chat`（仅发送脱敏文本摘要，不发图片）归纳共性问题并生成候选场景策略 JSON；
+  - 若未配置 Key，则自动降级为内置零成本规则调优。
+- 严格通过白名单与范围校验后写入 `snapocr_agent_policies`，**默认发布到 `canary_invited`（受邀灰度）**（绝不跳过人工验证直接覆盖 `production`）。

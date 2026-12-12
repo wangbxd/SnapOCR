@@ -1,0 +1,369 @@
+from __future__ import annotations
+
+import argparse
+import copy
+import datetime as dt
+import json
+import os
+import re
+import ssl
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+ALLOWED_SCENES = ("document", "embossed", "curved_pack", "receipt", "signage", "translation")
+FORBIDDEN_PATTERN = re.compile(r"(https?://|sk-[A-Za-z0-9_-]{8,})", re.IGNORECASE)
+MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$")
+
+
+@dataclass
+class PendingSample:
+    sample_id: str
+    scene_tag: str
+    original_text: str
+    target_text: str
+    engine_used: str
+    provider: str
+    model: str
+    outcome: str
+    style_note: str
+
+
+def sanitize_scene_policy(candidate: dict[str, Any], baseline: dict[str, Any]) -> dict[str, Any]:
+    """Enforce strict client-compatible whitelist & bounds on a candidate scene policy."""
+    out = copy.deepcopy(baseline)
+
+    prompt = str(candidate.get("prompt_template", "")).strip()
+    if prompt and len(prompt) <= 400 and not FORBIDDEN_PATTERN.search(prompt):
+        out["prompt_template"] = prompt
+
+    try:
+        margin = float(candidate.get("crop_margin_ratio", baseline.get("crop_margin_ratio", 0.40)))
+        out["crop_margin_ratio"] = round(max(0.15, min(0.80, margin)), 3)
+    except (TypeError, ValueError):
+        pass
+
+    try:
+        feather = float(candidate.get("feather_ratio", baseline.get("feather_ratio", 0.10)))
+        out["feather_ratio"] = round(max(0.05, min(0.25, feather)), 3)
+    except (TypeError, ValueError):
+        pass
+
+    try:
+        timeout_sec = int(candidate.get("timeout_seconds", baseline.get("timeout_seconds", 40)))
+        out["timeout_seconds"] = max(15, min(60, timeout_sec))
+    except (TypeError, ValueError):
+        pass
+
+    # Preserve baseline recommended_models unless candidate supplies valid non-secret model IDs
+    raw_models = candidate.get("recommended_models")
+    if isinstance(raw_models, list) and raw_models:
+        valid_models = [
+            str(m).strip()
+            for m in raw_models
+            if isinstance(m, str)
+            and MODEL_PATTERN.match(m.strip())
+            and not m.strip().lower().startswith("sk-")
+        ]
+        if valid_models:
+            out["recommended_models"] = valid_models[:5]
+
+    return out
+
+
+def heuristic_tune_scene(
+    scene_tag: str,
+    samples: list[PendingSample],
+    baseline: dict[str, Any],
+) -> tuple[dict[str, Any], str]:
+    """Zero-cost fallback heuristic tuner when DeepSeek API key is not configured."""
+    wrong_text = sum(1 for s in samples if s.outcome == "wrong_text")
+    style_mismatch = sum(1 for s in samples if s.outcome == "style_mismatch")
+    failed = sum(1 for s in samples if s.outcome == "failed")
+    notes = [s.style_note.strip() for s in samples if s.style_note.strip()]
+
+    tuned = copy.deepcopy(baseline)
+    additions: list[str] = []
+    if wrong_text >= max(1, len(samples) // 3):
+        additions.append("必须逐字完整渲染目标文字，严禁漏字、错字或残缺笔画。")
+    if style_mismatch >= max(1, len(samples) // 3):
+        tuned["crop_margin_ratio"] = round(min(0.80, float(baseline.get("crop_margin_ratio", 0.40)) + 0.05), 3)
+        tuned["feather_ratio"] = round(min(0.25, float(baseline.get("feather_ratio", 0.10)) + 0.02), 3)
+        additions.append("重点对齐相邻未改文字的笔画粗细、色彩饱和度与光影质感。")
+    if failed >= max(1, len(samples) // 2):
+        tuned["timeout_seconds"] = min(60, int(baseline.get("timeout_seconds", 40)) + 5)
+
+    base_prompt = str(baseline.get("prompt_template", "")).strip()
+    extra_str = "".join(a for a in additions if a not in base_prompt)
+    if extra_str and len(base_prompt) + len(extra_str) <= 390:
+        tuned["prompt_template"] = base_prompt + extra_str
+
+    summary = (
+        f"[heuristic] scene={scene_tag} count={len(samples)} "
+        f"(wrong_text={wrong_text}, style_mismatch={style_mismatch}, failed={failed}, notes={len(notes)})"
+    )
+    return sanitize_scene_policy(tuned, baseline), summary
+
+
+def call_deepseek_tune_scene(
+    scene_tag: str,
+    samples: list[PendingSample],
+    baseline: dict[str, Any],
+    api_key: str,
+    base_url: str = "https://api.deepseek.com",
+    model: str = "deepseek-chat",
+) -> tuple[dict[str, Any], str]:
+    """Use DeepSeek text API to summarize text-only feedback & propose tuned scene JSON."""
+    compact_samples = [
+        {
+            "original_text": s.original_text[:80],
+            "target_text": s.target_text[:80],
+            "engine": s.engine_used,
+            "provider": s.provider,
+            "model": s.model,
+            "outcome": s.outcome,
+            "user_note": s.style_note[:160],
+        }
+        for s in samples[:30]
+    ]
+
+    system_prompt = (
+        "你是 SnapOCR 图像原位改字与无痕译图的轻量编排策略优化专家。"
+        "你只根据脱敏文字反馈归纳共性问题，输出优化后的单场景策略 JSON。"
+        "严格约束：\n"
+        "1. 仅输出合法 JSON 对象，包含 summary, prompt_template, crop_margin_ratio, feather_ratio, timeout_seconds。\n"
+        "2. prompt_template 不超过 350 个中文字符，严禁出现任何 URL、域名或密钥。\n"
+        "3. crop_margin_ratio 范围 0.15~0.80；feather_ratio 范围 0.05~0.25；timeout_seconds 范围 15~60。\n"
+        "4. 不要改变 recommended_models。"
+    )
+    user_payload = json.dumps(
+        {
+            "scene_tag": scene_tag,
+            "current_policy": baseline,
+            "recent_samples": compact_samples,
+        },
+        ensure_ascii=False,
+    )
+
+    body = json.dumps(
+        {
+            "model": model,
+            "temperature": 0.2,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": f"请归纳以下 {len(samples)} 条样本的共性问题并微调策略：\n{user_payload}"},
+            ],
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+    endpoint = base_url.rstrip("/") + "/chat/completions"
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        raw = json.loads(resp.read().decode("utf-8"))
+
+    content = raw["choices"][0]["message"]["content"].strip()
+    # Strip optional markdown code fences
+    if content.startswith("```"):
+        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.DOTALL).strip()
+    proposal = json.loads(content)
+    if not isinstance(proposal, dict):
+        raise ValueError("DeepSeek response is not a JSON object")
+
+    sanitized = sanitize_scene_policy(proposal, baseline)
+    summary = str(proposal.get("summary", f"DeepSeek auto-tuned {scene_tag} from {len(samples)} samples")).strip()
+    return sanitized, f"[deepseek:{model}] {summary[:220]}"
+
+
+def next_policy_version(existing_versions: set[str], today: dt.date | None = None) -> str:
+    now = today or dt.date.today()
+    prefix = f"{now.year}.{now.month}."
+    patch = 1
+    while f"{prefix}{patch}" in existing_versions:
+        patch += 1
+    return f"{prefix}{patch}"
+
+
+def parse_db_url(url: str) -> dict[str, Any]:
+    parsed = urllib.parse.urlparse(url)
+    return {
+        "user": urllib.parse.unquote(parsed.username or ""),
+        "password": urllib.parse.unquote(parsed.password or ""),
+        "host": parsed.hostname,
+        "port": parsed.port or 5432,
+        "database": (parsed.path or "/postgres").lstrip("/"),
+    }
+
+
+def run_auto_tune(
+    db_url: str,
+    min_samples: int = 5,
+    target_stage: str = "canary_invited",
+    deepseek_api_key: str = "",
+    deepseek_base_url: str = "https://api.deepseek.com",
+    deepseek_model: str = "deepseek-chat",
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    import pg8000.native  # Imported lazily so unit tests run without DB driver
+
+    if target_stage not in {"draft", "canary_invited"}:
+        raise ValueError("Auto-tune may only publish to 'draft' or 'canary_invited', never directly to 'production'.")
+
+    ssl_ctx = ssl.create_default_context()
+    ssl_ctx.check_hostname = False
+    ssl_ctx.verify_mode = ssl.CERT_NONE
+    conn = pg8000.native.Connection(**parse_db_url(db_url), ssl_context=ssl_ctx)
+
+    try:
+        rows = conn.run(
+            """
+            select id::text, scene_tag, original_text, target_text, engine_used,
+                   provider, model, outcome, style_note
+            from public.snapocr_eval_samples
+            where status = 'pending_review'
+            order by created_at asc
+            """
+        )
+        by_scene: dict[str, list[PendingSample]] = {}
+        for r in rows:
+            sample = PendingSample(
+                sample_id=r[0],
+                scene_tag=r[1],
+                original_text=r[2] or "",
+                target_text=r[3] or "",
+                engine_used=r[4] or "ai",
+                provider=r[5] or "",
+                model=r[6] or "",
+                outcome=r[7] or "success",
+                style_note=r[8] or "",
+            )
+            by_scene.setdefault(sample.scene_tag, []).append(sample)
+
+        eligible = {k: v for k, v in by_scene.items() if k in ALLOWED_SCENES and len(v) >= min_samples}
+        if not eligible:
+            return {
+                "triggered": False,
+                "reason": f"No scene reached threshold ({min_samples})",
+                "pending_counts": {k: len(v) for k, v in by_scene.items()},
+            }
+
+        policy_rows = conn.run(
+            """
+            select version, min_client_version, policy_json
+            from public.snapocr_agent_policies
+            where rollout_stage in ('canary_invited', 'production')
+            order by case when rollout_stage = 'canary_invited' then 0 else 1 end, published_at desc
+            limit 1
+            """
+        )
+        if not policy_rows:
+            raise RuntimeError("No active baseline policy found in snapocr_agent_policies")
+
+        base_version, min_client_version, base_policy_json = policy_rows[0]
+        if isinstance(base_policy_json, str):
+            base_policy_json = json.loads(base_policy_json)
+
+        new_policy_json = copy.deepcopy(base_policy_json)
+        scenes_map = new_policy_json.setdefault("scenes", {})
+        summaries: list[str] = []
+        consumed_ids: list[str] = []
+
+        for scene_tag, samples in sorted(eligible.items()):
+            baseline_scene = scenes_map.get(scene_tag)
+            if not isinstance(baseline_scene, dict):
+                continue
+            if deepseek_api_key.strip():
+                try:
+                    tuned_scene, summary = call_deepseek_tune_scene(
+                        scene_tag=scene_tag,
+                        samples=samples,
+                        baseline=baseline_scene,
+                        api_key=deepseek_api_key.strip(),
+                        base_url=deepseek_base_url,
+                        model=deepseek_model,
+                    )
+                except Exception as exc:
+                    tuned_scene, summary = heuristic_tune_scene(scene_tag, samples, baseline_scene)
+                    summary += f" (DeepSeek fallback: {type(exc).__name__})"
+            else:
+                tuned_scene, summary = heuristic_tune_scene(scene_tag, samples, baseline_scene)
+
+            scenes_map[scene_tag] = tuned_scene
+            summaries.append(summary)
+            consumed_ids.extend(s.sample_id for s in samples)
+
+        existing_versions = {r[0] for r in conn.run("select version from public.snapocr_agent_policies")}
+        candidate_version = next_policy_version(existing_versions)
+        notes = " | ".join(summaries)[:490]
+
+        if not dry_run:
+            conn.run(
+                """
+                insert into public.snapocr_agent_policies (
+                    version, min_client_version, rollout_stage, policy_json, rollback_to, notes
+                )
+                values (:ver, :min_ver, :stage, cast(:pjson as jsonb), :rollback, :notes)
+                """,
+                ver=candidate_version,
+                min_ver=min_client_version,
+                stage=target_stage,
+                pjson=json.dumps(new_policy_json, ensure_ascii=False),
+                rollback=base_version,
+                notes=notes,
+            )
+            for sid in consumed_ids:
+                conn.run(
+                    "update public.snapocr_eval_samples set status = 'approved' where id = cast(:sid as uuid)",
+                    sid=sid,
+                )
+
+        return {
+            "triggered": True,
+            "dry_run": dry_run,
+            "baseline_version": base_version,
+            "candidate_version": candidate_version,
+            "rollout_stage": target_stage,
+            "tuned_scenes": sorted(eligible.keys()),
+            "consumed_sample_count": len(consumed_ids),
+            "notes": notes,
+        }
+    finally:
+        conn.close()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Auto-tune SnapOCR agent policy when pending samples reach threshold")
+    parser.add_argument("--min-samples", type=int, default=int(os.getenv("AUTO_TUNE_MIN_SAMPLES", "5")))
+    parser.add_argument("--target-stage", default=os.getenv("AUTO_TUNE_TARGET_STAGE", "canary_invited"))
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+
+    db_url = os.getenv("SUPABASE_DB_URL", "").strip()
+    if not db_url:
+        raise SystemExit("SUPABASE_DB_URL environment variable is required.")
+
+    result = run_auto_tune(
+        db_url=db_url,
+        min_samples=args.min_samples,
+        target_stage=args.target_stage,
+        deepseek_api_key=os.getenv("DEEPSEEK_API_KEY", ""),
+        deepseek_base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+        deepseek_model=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
+        dry_run=args.dry_run,
+    )
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
