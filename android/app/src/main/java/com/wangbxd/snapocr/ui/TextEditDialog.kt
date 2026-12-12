@@ -102,6 +102,7 @@ private data class WholeImageRevision(val image: Bitmap, val prompt: String, val
 internal fun WholeImageEditDialog(
     source: Bitmap,
     store: AIProviderStore,
+    configuring: Boolean,
     onDismiss: () -> Unit,
     onConfigure: () -> Unit,
     onApply: (Bitmap, EditFeedback) -> Unit
@@ -141,9 +142,10 @@ internal fun WholeImageEditDialog(
                     }
                 }
                 Text("模型：${config.imageEditModel}")
-                if (!provider.supportsImageEditing || key.isBlank()) {
-                    TextButton(onClick = { providerOverride = null; onConfigure() }) { Text("配置修图模型") }
-                } else {
+                TextButton(onClick = { providerOverride = null; onConfigure() }, enabled = !running) {
+                    Text("配置修图模型")
+                }
+                if (provider.supportsImageEditing && key.isNotBlank()) {
                     Text("整张图和要求将发送给当前服务商。")
                 }
                 OutlinedTextField(
@@ -199,7 +201,7 @@ internal fun WholeImageEditDialog(
                         }
                     }
                 },
-                enabled = !running && instruction.isNotBlank() && provider.supportsImageEditing && key.isNotBlank()
+                enabled = !configuring && !running && instruction.isNotBlank() && provider.supportsImageEditing && key.isNotBlank()
             ) { Text(if (revision == null) "开始精修" else "继续修改") }
         },
         dismissButton = {

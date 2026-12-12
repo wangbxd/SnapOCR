@@ -666,6 +666,7 @@ fun MainScreen(
         WholeImageEditDialog(
             source = source,
             store = aiStore,
+            configuring = showAISettings,
             onDismiss = { wholeImageSource = null },
             onConfigure = { showAISettings = true },
             onApply = { image, feedback ->

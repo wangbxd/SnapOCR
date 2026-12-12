@@ -100,6 +100,12 @@ struct CloudWorkRow: Decodable, Identifiable {
         let firstLine = recognized_text.split(whereSeparator: { $0.isNewline }).first.map(String.init) ?? "图片记录"
         return String(firstLine.prefix(24))
     }
+
+    var createdAt: Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: created_at) ?? ISO8601DateFormatter().date(from: created_at)
+    }
 }
 
 final class HistoryStore: ObservableObject {
@@ -233,11 +239,9 @@ final class HistoryStore: ObservableObject {
             guard UIImage(data: data) != nil else { throw GalleryCloudError.invalidImage }
             let filename = "\(work.id.uuidString).jpg"
             try data.write(to: self.directoryURL.appendingPathComponent(filename), options: .atomic)
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             self.records.removeAll { $0.id == work.id }
             self.records.insert(HistoryRecord(
-                id: work.id, createdAt: iso.date(from: work.created_at) ?? ISO8601DateFormatter().date(from: work.created_at) ?? Date(),
+                id: work.id, createdAt: work.createdAt ?? Date(),
                 recognizedText: work.recognized_text, editedCount: work.edited_count, imageFilename: filename,
                 ownerUserID: userID, cloudImagePath: work.image_path
             ), at: 0)

@@ -488,7 +488,14 @@ private struct CloudGalleryView: View {
                     }
                     ForEach(store.remoteWorks(for: auth.currentUser?.id)) { work in
                         HStack {
-                            Text(work.title)
+                            VStack(alignment: .leading) {
+                                Text(work.title)
+                                if let date = work.createdAt {
+                                    Text(date.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                             Spacer()
                             Menu {
                                 if !localWorks.contains(where: { $0.id == work.id }) {
