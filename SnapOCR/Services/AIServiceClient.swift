@@ -89,14 +89,15 @@ enum ModelCategory: String, CaseIterable, Identifiable {
     }
 }
 
-enum DashScopeImageRoute {
+enum DashScopeImageRoute: Equatable {
     case asynchronous, synchronous, legacyMasked
 
-    init(model: String) {
+    init(model: String, baseURL: String = "") {
         let model = model.lowercased()
+        let tokenPlan = URLComponents(string: baseURL)?.host?.lowercased() == "token-plan.cn-beijing.maas.aliyuncs.com"
         if model.hasPrefix("qwen-image-3.") || model.hasPrefix("qwen-image-2.1") ||
             model == "wan2.7-image" || model.hasPrefix("wan2.7-image-") {
-            self = .asynchronous
+            self = tokenPlan ? .synchronous : .asynchronous
         } else if model.hasPrefix("qwen-image") {
             self = .synchronous
         } else {
@@ -294,15 +295,17 @@ struct AIServiceClient {
             if (200..<300).contains(http.statusCode) {
                 return .activated
             }
-            let raw = String(data: data, encoding: .utf8) ?? ""
-            let lower = raw.lowercased()
-            if lower.contains("modelnotopen") || lower.contains("not activated") || http.statusCode == 404 || http.statusCode == 403 {
-                return .notActivated("未开通：当前账号尚未开通「\(trimmedModel)」，请前往服务商控制台的「开通管理」中开启。")
+            do {
+                try validateHTTPResponse(response, data: data)
+            } catch AIServiceError.billing(let message) {
+                return .failed(message)
+            } catch AIServiceError.httpError(let status, let message) {
+                if status == 404 || message.contains("尚未开通") {
+                    return .notActivated("未开通或不可用：\(trimmedModel)。\(message)")
+                }
+                return .failed(message)
             }
-            if http.statusCode == 401 {
-                return .failed("API Key 无效或已过期（HTTP 401）。")
-            }
-            return .failed("检测失败（HTTP \(http.statusCode)）：\(String(raw.prefix(120)))")
+            return .failed("无法确认模型开通状态。")
         } catch {
             return .failed("连接超时或网络异常：\(error.localizedDescription)")
         }
@@ -519,7 +522,7 @@ struct AIServiceClient {
         apiKey: String
     ) async -> ModelActivationStatus {
         if config.provider == .wanx {
-            let route = DashScopeImageRoute(model: model)
+            let route = DashScopeImageRoute(model: model, baseURL: config.baseURL)
             do {
                 let root = try dashScopeRoot(config)
                 _ = try await jsonRequest(root + route.endpoint, apiKey: apiKey,
@@ -699,7 +702,7 @@ struct AIServiceClient {
         image: UIImage, mask: UIImage?, prompt: String, config: AIProviderConfig, apiKey: String
     ) async throws -> UIImage {
         let root = try dashScopeRoot(config)
-        let route = DashScopeImageRoute(model: config.imageEditModel)
+        let route = DashScopeImageRoute(model: config.imageEditModel, baseURL: config.baseURL)
         let payload: [String: Any]
         if route == .legacyMasked {
             guard let maskPNG = mask?.pngData() else { throw AIServiceError.imageEncodingFailed }
@@ -726,7 +729,7 @@ struct AIServiceClient {
                 "input": ["messages": [["role": "user", "content": [
                     ["image": try jpegDataURL(reference)], ["text": String(prompt.prefix(1800))]
                 ]]]],
-                "parameters": route == .asynchronous ? ["watermark": false, "n": 1, "size": "2K"] : ["watermark": false, "n": 1]
+                "parameters": ["watermark": false, "n": 1]
             ]
         }
         let data: Data
@@ -791,7 +794,7 @@ struct AIServiceClient {
 
             var imageURL: URL? {
                 results?.compactMap(\.url).first ??
-                    choices?.lazy.compactMap { $0.message?.content?.compactMap(\.image).first }.first
+                    choices?.flatMap { $0.message?.content?.compactMap(\.image) ?? [] }.first
             }
         }
         let output: Output?
@@ -799,7 +802,7 @@ struct AIServiceClient {
         let message: String?
 
         var failure: AIServiceError? {
-            guard let code = output?.code ?? code, !code.isEmpty, code.lowercased() != "success" else { return nil }
+            guard let code = output?.code ?? self.code, !code.isEmpty, code.lowercased() != "success" else { return nil }
             if let billing = AIServiceClient.billingError(code: code, message: output?.message ?? message ?? "", status: nil) {
                 return billing
             }

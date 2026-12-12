@@ -46,11 +46,13 @@ private enum class DashScopeImageRoute(val path: String) {
     LEGACY("image2image/image-synthesis");
 
     companion object {
-        fun forModel(id: String): DashScopeImageRoute {
+        fun forModel(id: String, baseURL: String = ""): DashScopeImageRoute {
             val model = id.lowercase()
+            val tokenPlan = runCatching { URL(baseURL).host }.getOrNull()
+                .equals("token-plan.cn-beijing.maas.aliyuncs.com", ignoreCase = true)
             return when {
                 model.startsWith("qwen-image-3.") || model.startsWith("qwen-image-2.1") ||
-                    model == "wan2.7-image" || model.startsWith("wan2.7-image-") -> ASYNC
+                    model == "wan2.7-image" || model.startsWith("wan2.7-image-") -> if (tokenPlan) SYNC else ASYNC
                 model.startsWith("qwen-image") -> SYNC
                 else -> LEGACY
             }
@@ -152,10 +154,6 @@ object AIServiceClient {
     suspend fun fetchAvailableModels(config: AIProviderConfig, apiKey: String): FetchedModelCatalog =
         withContext(Dispatchers.IO) {
             require(apiKey.isNotBlank()) { "请先填写 ${config.provider.displayName} 的 API Key" }
-            if (config.provider == AIProviderKind.WANX) {
-                return@withContext FetchedModelCatalog(listOf(config.chatModel), listOf(config.imageEditModel),
-                    listOf(config.chatModel, config.imageEditModel))
-            }
             val url = URL("${config.baseURL.trimEnd('/')}/models")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -163,12 +161,7 @@ object AIServiceClient {
                 readTimeout = 20000
                 setRequestProperty("Authorization", "Bearer $apiKey")
             }
-            val code = conn.responseCode
-            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.readText().orEmpty()
-            if (code !in 200..299) throw responseFailure(code, body)
-
-            val dataArr = JSONObject(body).optJSONArray("data") ?: JSONArray()
+            val dataArr = JSONObject(readResponse(conn)).optJSONArray("data") ?: JSONArray()
             val ids = (0 until dataArr.length())
                 .mapNotNull { dataArr.optJSONObject(it)?.optString("id")?.takeIf(String::isNotBlank) }
                 .distinct().sorted()
@@ -430,7 +423,7 @@ object AIServiceClient {
             )
             decodeImageResponse(resp)
         } else if (config.provider == AIProviderKind.WANX) {
-            val route = DashScopeImageRoute.forModel(config.imageEditModel)
+            val route = DashScopeImageRoute.forModel(config.imageEditModel, config.baseURL)
             val mask = if (route == DashScopeImageRoute.LEGACY) {
                 editor?.requestMask(forWanx = true) ?: Bitmap.createBitmap(reference.width, reference.height,
                     Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.WHITE) }
@@ -534,7 +527,6 @@ object AIServiceClient {
             val content = JSONArray().put(JSONObject().put("image", imageData)).put(JSONObject().put("text", prompt.take(1800)))
             input = JSONObject().put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
             parameters = JSONObject().put("watermark", false).put("n", 1)
-            if (route == DashScopeImageRoute.ASYNC) parameters.put("size", "2K")
         }
         val authorization = mapOf("Authorization" to "Bearer $apiKey")
         val headers = if (route == DashScopeImageRoute.SYNC) authorization else authorization + ("X-DashScope-Async" to "enable")

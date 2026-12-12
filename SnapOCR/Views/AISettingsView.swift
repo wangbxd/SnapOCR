@@ -276,7 +276,7 @@ struct AISettingsView: View {
                     if store.selectedProvider == .openAI {
                         Text("SnapOCR 使用 OpenAI API Key。ChatGPT Plus／Pro 的订阅与 API 独立计费。符合条件的 Pro 用户可领取 API 额度至关联的 API 组织，再使用该组织下的项目密钥。")
                     } else {
-                        Text("填入 API Key 后点击下方「实时拉取可用模型」，App 会自动联网获取你账号下可用的模型列表。")
+                        Text("保存密钥后，可在「模型选择」中拉取服务商目录。")
                     }
                 }
 
@@ -596,7 +596,11 @@ struct AISettingsView: View {
     }
 
     private func saveCurrentFields() {
-        let address = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        var address = baseURL.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "/")))
+        if store.selectedProvider == .wanx, !address.isEmpty, !address.hasSuffix("/compatible-mode/v1") {
+            if address.hasSuffix("/api/v1") { address.removeLast("/api/v1".count) }
+            address += "/compatible-mode/v1"
+        }
         let effectiveURL = allowsCustomAddress && !address.isEmpty ? address : store.selectedProvider.defaultBaseURL
         let updated = AIProviderConfig(
             provider: store.selectedProvider,
@@ -649,9 +653,9 @@ struct AISettingsView: View {
                     saveCurrentFields()
                     fetchSucceeded = !activatedChat.isEmpty
                     if activatedChat.isEmpty {
-                        fetchStatusMessage = "平台共 \(catalog.allModels.count) 个模型，当前账号尚未检测到已开通的文本模型（可在下方「分类选填」查询任意模型）。"
+                        fetchStatusMessage = "平台共 \(catalog.allModels.count) 个模型，当前账号尚未检测到已开通的文本模型（可在「连通性诊断」中查询指定模型）。"
                     } else {
-                        fetchStatusMessage = "已筛选出 \(activatedChat.count) 个已开通文本模型（平台总计 \(catalog.allModels.count) 个，可在下方按分类查询全部模型）。"
+                        fetchStatusMessage = "已筛选出 \(activatedChat.count) 个已开通文本模型（服务商目录共 \(catalog.allModels.count) 个）。"
                     }
                     isFetchingModels = false
                 }

@@ -131,9 +131,14 @@ fun AISettingsDialog(
     }
 
     fun saveAll() {
-        val effUrl = if (selectedProvider in listOf(AIProviderKind.CUSTOM, AIProviderKind.WANX)) {
-            baseURL.trim().ifBlank { selectedProvider.defaultBaseURL }
-        } else selectedProvider.defaultBaseURL
+        val address = baseURL.trim().trimEnd('/')
+        val effUrl = when {
+            address.isBlank() -> selectedProvider.defaultBaseURL
+            selectedProvider == AIProviderKind.WANX && !address.endsWith("/compatible-mode/v1") ->
+                address.removeSuffix("/api/v1") + "/compatible-mode/v1"
+            selectedProvider == AIProviderKind.CUSTOM || selectedProvider == AIProviderKind.WANX -> address
+            else -> selectedProvider.defaultBaseURL
+        }
         store.selectedProvider = selectedProvider
         store.saveConfig(AIProviderConfig(selectedProvider, effUrl, chatModel.trim(), imageModel.trim()))
         store.setApiKey(selectedProvider, apiKey)
