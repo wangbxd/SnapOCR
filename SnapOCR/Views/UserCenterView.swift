@@ -49,6 +49,8 @@ struct UserCenterView: View {
     @State private var isImportingSong: Bool = false
     @State private var waitingForMusicReturn: Bool = false
     @StateObject private var musicPlayer = InlineMusicPlayer.shared
+    @ObservedObject private var policyStore = AgentPolicyStore.shared
+    @ObservedObject private var evalService = EvalSampleService.shared
     @Environment(\.scenePhase) private var scenePhase
 
     private let brandGradient = LinearGradient(
@@ -186,13 +188,26 @@ struct UserCenterView: View {
                 Button("取消", role: .cancel) {}
             }
             .confirmationDialog(
-                "注销账号将永久清除当前账户与本地登录凭证，且无法恢复，确认注销？",
+                "注销账号将永久清除云端偏好、作品画廊、头像、已贡献样本与本地登录凭证，且无法恢复，确认注销？",
                 isPresented: $showDeleteConfirm,
                 titleVisibility: .visible
             ) {
-                Button("确认永久注销账号", role: .destructive) {
-                    authManager.deleteAccount()
-                    infoMessage = "账号已安全注销"
+                Button("确认永久注销并清理云端数据", role: .destructive) {
+                    isBusy = true
+                    Task {
+                        do {
+                            try await authManager.deleteAccountAndCloudData()
+                            await MainActor.run {
+                                isBusy = false
+                                infoMessage = "云端数据与账号凭证已安全注销"
+                            }
+                        } catch {
+                            await MainActor.run {
+                                isBusy = false
+                                errorMessage = error.localizedDescription
+                            }
+                        }
+                    }
                 }
                 Button("取消", role: .cancel) {}
             }
@@ -725,6 +740,62 @@ struct UserCenterView: View {
                         }
                         .padding(16)
                     }
+
+                    Divider().padding(.leading, 48)
+
+                    NavigationLink {
+                        MyContributionsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "doc.badge.plus")
+                                .foregroundStyle(Color.teal)
+                                .frame(width: 22)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("我的贡献记录")
+                                    .foregroundStyle(.primary)
+                                Text("查看受邀脱敏样本状态或随时一键撤回")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(evalService.inviteStatus.invited ? "已受邀" : "查看")
+                                .font(.caption)
+                                .foregroundStyle(evalService.inviteStatus.invited ? Color.teal : Color.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(16)
+                    }
+
+                    Divider().padding(.leading, 48)
+
+                    Button {
+                        Task { await policyStore.refreshIfNeeded(force: true) }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "sparkles.rectangle.stack")
+                                .foregroundStyle(Color.orange)
+                                .frame(width: 22)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("编排策略版本")
+                                    .foregroundStyle(.primary)
+                                Text("点击检查云端轻量策略热更新")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if policyStore.isRefreshing {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text(policyStore.activeVersionLabel)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(16)
+                    }
+                    .disabled(policyStore.isRefreshing)
                 }
             }
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))

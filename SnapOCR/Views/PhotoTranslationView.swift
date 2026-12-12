@@ -87,6 +87,8 @@ struct PhotoTranslationView: View {
     @State private var isOfflineTranslating = false
     @State private var saving = false
     @State private var translationConfig: TranslationSession.Configuration?
+    @State private var showEvalContributionSheet = false
+    @ObservedObject private var evalService = EvalSampleService.shared
 
     private var target: String { targetLanguage.displayName }
     private var working: Bool { task != nil || aiInpaintTask != nil || isOfflineTranslating || recognizing || saving }
@@ -284,7 +286,19 @@ struct PhotoTranslationView: View {
                         replacementControls
                     }
                 }
-                if !versions.isEmpty { versionControls }
+                if !versions.isEmpty {
+                    versionControls
+                    if evalService.inviteStatus.invited, image != nil, currentVersion != nil {
+                        Button {
+                            showEvalContributionSheet = true
+                        } label: {
+                            Label("贡献本次译图脱敏案例（仅局部裁剪）", systemImage: "doc.badge.plus")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
                 if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
                 if !translations.isEmpty {
                     ShareLink(item: translations.joined(separator: "\n")) { Label("分享整页译文", systemImage: "square.and.arrow.up") }
@@ -348,6 +362,25 @@ struct PhotoTranslationView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("会将原图和所选段落的译文发送给\(provider.displayName)的\(configuration.imageEditModel)，共 \(replacementSegments.count) 段。")
+        }
+        .sheet(isPresented: $showEvalContributionSheet) {
+            if let sourceImg = image, let firstBlock = replacementSegments.first?.block ?? blocks.first {
+                let srcCrop = AIImageTextEditor.minimalCrop(from: sourceImg, block: firstBlock)
+                let resCrop = currentVersion.map { AIImageTextEditor.minimalCrop(from: $0.image, block: firstBlock) }
+                let origSnippet = replacementSegments.first?.block.originalText ?? firstBlock.originalText
+                let transSnippet = replacementSegments.first?.text ?? translations.first ?? ""
+                EvalContributionSheet(
+                    sourceCrop: srcCrop,
+                    resultCrop: resCrop,
+                    originalText: origSnippet,
+                    targetText: transSnippet,
+                    engineUsed: "ai_translation",
+                    provider: configuration.provider.rawValue,
+                    model: configuration.imageEditModel,
+                    defaultScene: .translation,
+                    defaultOutcome: .success
+                )
+            }
         }
         .sheet(isPresented: $showVersions) {
             if let image {
@@ -659,7 +692,9 @@ struct PhotoTranslationView: View {
         let partial = !replaceAll
         let language = targetLanguage.displayName
         let changes = selected.map { "把「\($0.block.originalText)」替换为「\($0.text)」" }.joined(separator: "\n")
+        let translationPolicy = AgentPolicyStore.shared.policy(for: .translation)
         let prompt = """
+        \(translationPolicy.promptTemplate)
         保持照片构图、画布宽高比（\(Int(image.size.width)):\(Int(image.size.height))）、材质、光影和标识。只替换以下文字，其余文字保持原样。译文太长时缩小字号或换行，尽量留在原字所在位置。
         \(changes)
         """

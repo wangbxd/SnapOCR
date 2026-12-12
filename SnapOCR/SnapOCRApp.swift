@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct SnapOCRApp: App {
     @State private var showSplash: Bool = true
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -17,6 +18,18 @@ struct SnapOCRApp: App {
                     }
                     .transition(.opacity)
                     .zIndex(1)
+                }
+            }
+            .task {
+                await AgentPolicyStore.shared.refreshIfNeeded()
+                await EvalSampleService.shared.refreshInviteStatus()
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    Task {
+                        await AgentPolicyStore.shared.refreshIfNeeded()
+                        await EvalSampleService.shared.refreshInviteStatus()
+                    }
                 }
             }
         }

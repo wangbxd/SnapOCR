@@ -36,6 +36,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -59,7 +60,13 @@ import com.wangbxd.snapocr.model.RecognizedTextBlock
 import com.wangbxd.snapocr.model.AIProviderKind
 import com.wangbxd.snapocr.service.AIProviderStore
 import com.wangbxd.snapocr.service.recentImageModels
+import com.wangbxd.snapocr.service.AgentPolicyStore
+import com.wangbxd.snapocr.service.AIImageTextEditor
 import com.wangbxd.snapocr.service.AIServiceClient
+import com.wangbxd.snapocr.service.AuthManager
+import com.wangbxd.snapocr.service.EvalSampleOutcome
+import com.wangbxd.snapocr.service.EvalSampleService
+import com.wangbxd.snapocr.service.EvalSceneTag
 import com.wangbxd.snapocr.service.FetchedModelCatalog
 import com.wangbxd.snapocr.service.EditFeedback
 import com.wangbxd.snapocr.service.ImageTextEditor
@@ -189,9 +196,10 @@ internal fun PhotoTranslationPanel(
                     val instructions = scopeIndices.sorted().joinToString("\n") { index ->
                         "把「${blocks[index].originalText}」替换为「${translations[index]}」"
                     }
+                    val translationPolicy = AgentPolicyStore.getInstance(context).policy(EvalSceneTag.TRANSLATION)
                     val generated = AIServiceClient.editWholeImage(
                         original,
-                        "把指定原文换成对应译文，保留其余文字和构图。译文太长时缩小字号或在原位置换行。\n$instructions",
+                        "${translationPolicy.promptTemplate}\n把指定原文换成对应译文，保留其余文字和构图。译文太长时缩小字号或在原位置换行。\n$instructions",
                         config, key
                     )
                     if (partial) {
@@ -293,6 +301,8 @@ internal fun PhotoTranslationPanel(
         if (versions.isNotEmpty()) {
             TextButton(onClick = { showHistory = true }, enabled = !working) { Text("译图历史 · ${versions.size} 版") }
         }
+        val inviteStatus by EvalSampleService.inviteStatus.collectAsState()
+        var showEvalContribution by remember { mutableStateOf(false) }
         result?.let { exported ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({ showOriginal = !showOriginal }, enabled = !working) {
@@ -304,6 +314,34 @@ internal fun PhotoTranslationPanel(
                 TextButton({ saveImage(false) }, enabled = !working) { Text("保存译图") }
                 TextButton({ saveImage(true) }, enabled = !working) { Text("原图与译图合成一张") }
             }
+            if (inviteStatus.invited && image != null && blocks.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { showEvalContribution = true },
+                    enabled = !working
+                ) {
+                    Text("贡献本次译图脱敏案例（仅局部裁剪）")
+                }
+            }
+        }
+        if (showEvalContribution && image != null && blocks.isNotEmpty()) {
+            val firstIdx = included.firstOrNull() ?: 0
+            val targetBlock = blocks.getOrNull(firstIdx) ?: blocks.first()
+            val srcCrop = remember(image, targetBlock) { AIImageTextEditor.minimalCrop(image, targetBlock) }
+            val resCrop = remember(result, targetBlock) { result?.let { AIImageTextEditor.minimalCrop(it, targetBlock) } }
+            val authManager = remember(context) { AuthManager(context) }
+            EvalContributionDialog(
+                authManager = authManager,
+                sourceCrop = srcCrop,
+                resultCrop = resCrop,
+                originalText = targetBlock.originalText,
+                targetText = translations.getOrNull(firstIdx).orEmpty(),
+                engineUsed = "ai_translation",
+                provider = provider.name.lowercase(),
+                model = config.imageEditModel,
+                defaultScene = EvalSceneTag.TRANSLATION,
+                defaultOutcome = EvalSampleOutcome.SUCCESS,
+                onDismiss = { showEvalContribution = false }
+            )
         }
         message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         if (translations.isNotEmpty()) {

@@ -1,0 +1,254 @@
+import Combine
+import Foundation
+
+enum EvalSceneTag: String, CaseIterable, Identifiable, Codable {
+    case document = "document"
+    case embossed = "embossed"
+    case curvedPack = "curved_pack"
+    case receipt = "receipt"
+    case signage = "signage"
+    case translation = "translation"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .document: return "白底文档"
+        case .embossed: return "塑料/金属浮雕"
+        case .curvedPack: return "曲面包装"
+        case .receipt: return "小票/票据"
+        case .signage: return "招牌/艺术字"
+        case .translation: return "全图无痕译图"
+        }
+    }
+}
+
+struct SceneAgentPolicy: Codable, Equatable {
+    let promptTemplate: String
+    let cropMarginRatio: Double
+    let featherRatio: Double
+    let recommendedModels: [String]
+    let timeoutSeconds: Int
+
+    enum CodingKeys: String, CodingKey {
+        case promptTemplate = "prompt_template"
+        case cropMarginRatio = "crop_margin_ratio"
+        case featherRatio = "feather_ratio"
+        case recommendedModels = "recommended_models"
+        case timeoutSeconds = "timeout_seconds"
+    }
+
+    static func defaultPolicy(for scene: EvalSceneTag) -> SceneAgentPolicy {
+        switch scene {
+        case .document:
+            return SceneAgentPolicy(
+                promptTemplate: "只编辑目标位置，逐字模仿相邻原字的字形、字重、斜切、描边、阴影、材质、曲面和反光。严格保持画布尺寸比例、原始构图、位置和周边背景，不移动目标行之外的文字。",
+                cropMarginRatio: 0.40,
+                featherRatio: 0.10,
+                recommendedModels: ["qwen-image-edit-plus", "doubao-seedream-4-5-251128", "gpt-image-1"],
+                timeoutSeconds: 35
+            )
+        case .embossed:
+            return SceneAgentPolicy(
+                promptTemplate: "只编辑目标位置，精准还原塑料或金属表面的凹凸立体浮雕、高光边缘与投影方向，保持原材质反光不变。",
+                cropMarginRatio: 0.48,
+                featherRatio: 0.14,
+                recommendedModels: ["doubao-seedream-4-5-251128", "qwen-image-edit-plus", "gpt-image-1"],
+                timeoutSeconds: 45
+            )
+        case .curvedPack:
+            return SceneAgentPolicy(
+                promptTemplate: "只编辑目标位置，使替换文字顺应瓶身或包装曲面透视弯曲，匹配包装印刷油墨、光泽与环境光影。",
+                cropMarginRatio: 0.50,
+                featherRatio: 0.14,
+                recommendedModels: ["doubao-seedream-4-5-251128", "qwen-image-edit-plus", "gpt-image-1"],
+                timeoutSeconds: 45
+            )
+        case .receipt:
+            return SceneAgentPolicy(
+                promptTemplate: "只编辑目标位置，模仿热敏小票点阵或针打字体的笔画粗细、微弱褪色与纸张噪点，严格对齐列宽与小数点。",
+                cropMarginRatio: 0.36,
+                featherRatio: 0.09,
+                recommendedModels: ["qwen-image-edit-plus", "doubao-seedream-4-5-251128", "gpt-image-1"],
+                timeoutSeconds: 35
+            )
+        case .signage:
+            return SceneAgentPolicy(
+                promptTemplate: "只编辑目标位置，逐字模仿招牌艺术字的字体风格、描边、立体阴影、材质肌理与透视角度，周边背景严禁改动。",
+                cropMarginRatio: 0.52,
+                featherRatio: 0.14,
+                recommendedModels: ["doubao-seedream-4-5-251128", "qwen-image-edit-plus", "gpt-image-1"],
+                timeoutSeconds: 45
+            )
+        case .translation:
+            return SceneAgentPolicy(
+                promptTemplate: "将图中文字无痕翻译并替换为目标语言，自动适配原有排版区域、字体风格、配色与背景纹理，严禁改变画面主体。",
+                cropMarginRatio: 0.40,
+                featherRatio: 0.12,
+                recommendedModels: ["qwen-image-edit-plus", "doubao-seedream-4-5-251128", "gpt-image-1"],
+                timeoutSeconds: 50
+            )
+        }
+    }
+
+    var isValid: Bool {
+        guard (0.15...0.80).contains(cropMarginRatio),
+              (0.05...0.25).contains(featherRatio),
+              (15...60).contains(timeoutSeconds),
+              !promptTemplate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              promptTemplate.count <= 400 else {
+            return false
+        }
+        let lowerPrompt = promptTemplate.lowercased()
+        if lowerPrompt.contains("http://") || lowerPrompt.contains("https://") || lowerPrompt.contains("sk-") {
+            return false
+        }
+        let modelRegex = #"^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$"#
+        for model in recommendedModels {
+            if model.lowercased().hasPrefix("sk-") || model.range(of: modelRegex, options: .regularExpression) == nil {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+struct CachedAgentPolicy: Codable, Equatable {
+    let version: String
+    let rolloutStage: String
+    let minClientVersion: String
+    let publishedAt: String?
+    let scenes: [String: SceneAgentPolicy]
+}
+
+@MainActor
+final class AgentPolicyStore: ObservableObject {
+    static let shared = AgentPolicyStore()
+
+    private let cacheDefaultsKey = "snapocr.agentPolicy.cache.v1"
+    private let lastFetchDefaultsKey = "snapocr.agentPolicy.lastFetch.v1"
+    private let throttleInterval: TimeInterval = 6 * 3600
+
+    @Published private(set) var activePolicy: CachedAgentPolicy?
+    @Published private(set) var isRefreshing = false
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: cacheDefaultsKey),
+           let decoded = try? JSONDecoder().decode(CachedAgentPolicy.self, from: data),
+           Self.validateCachedPolicy(decoded) {
+            self.activePolicy = decoded
+        }
+    }
+
+    var activeVersionLabel: String {
+        guard let policy = activePolicy else { return "内置默认" }
+        let suffix = policy.rolloutStage == "canary_invited" ? "（灰度）" : ""
+        return "v\(policy.version)\(suffix)"
+    }
+
+    func policy(for scene: EvalSceneTag) -> SceneAgentPolicy {
+        if let remote = activePolicy?.scenes[scene.rawValue], remote.isValid {
+            return remote
+        }
+        return SceneAgentPolicy.defaultPolicy(for: scene)
+    }
+
+    func refreshIfNeeded(force: Bool = false) async {
+        guard !isRefreshing else { return }
+        if !force {
+            let last = UserDefaults.standard.double(forKey: lastFetchDefaultsKey)
+            if last > 0, Date().timeIntervalSince1970 - last < throttleInterval {
+                return
+            }
+        }
+
+        let auth = AuthManager.shared
+        guard auth.backendMode == .supabaseCloud else { return }
+        let root = auth.supabaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let apiKey = auth.supabaseAnonKey
+        guard URL(string: root)?.scheme == "https", !apiKey.isEmpty else { return }
+
+        isRefreshing = true
+        defer { isRefreshing = false }
+
+        let clientVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.0"
+        let payload: [String: Any] = [
+            "p_client_version": clientVersion,
+            "p_platform": "ios"
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+
+        do {
+            let data: Data
+            let status: Int
+            if auth.isLoggedIn {
+                (data, status) = try await auth.authorizedSupabaseRequest(
+                    path: "/rest/v1/rpc/snapocr_get_active_policy",
+                    method: "POST",
+                    body: body,
+                    contentType: "application/json",
+                    timeout: 15
+                )
+            } else {
+                guard let url = URL(string: root + "/rest/v1/rpc/snapocr_get_active_policy") else { return }
+                var req = URLRequest(url: url, timeoutInterval: 15)
+                req.httpMethod = "POST"
+                req.setValue(apiKey, forHTTPHeaderField: "apikey")
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = body
+                let (respData, resp) = try await URLSession.shared.data(for: req)
+                data = respData
+                status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            }
+
+            guard (200..<300).contains(status) else { return }
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastFetchDefaultsKey)
+            if let parsed = Self.parseAndValidateRPCResponse(data) {
+                activePolicy = parsed
+                if let encoded = try? JSONEncoder().encode(parsed) {
+                    UserDefaults.standard.set(encoded, forKey: cacheDefaultsKey)
+                }
+            }
+        } catch {
+            // Silently fall back to cached or built-in defaults
+        }
+    }
+
+    private static func parseAndValidateRPCResponse(_ data: Data) -> CachedAgentPolicy? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let version = root["version"] as? String, !version.isEmpty,
+              let rolloutStage = root["rollout_stage"] as? String,
+              ["canary_invited", "production"].contains(rolloutStage),
+              let policyObj = root["policy_json"] as? [String: Any],
+              let scenesObj = policyObj["scenes"] as? [String: Any] else {
+            return nil
+        }
+
+        let allowedScenes = Set(EvalSceneTag.allCases.map(\.rawValue))
+        var validatedScenes: [String: SceneAgentPolicy] = [:]
+        for (tag, rawScene) in scenesObj {
+            guard allowedScenes.contains(tag),
+                  let sceneData = try? JSONSerialization.data(withJSONObject: rawScene),
+                  let decoded = try? JSONDecoder().decode(SceneAgentPolicy.self, from: sceneData),
+                  decoded.isValid else {
+                continue
+            }
+            validatedScenes[tag] = decoded
+        }
+
+        guard !validatedScenes.isEmpty else { return nil }
+        let cached = CachedAgentPolicy(
+            version: version,
+            rolloutStage: rolloutStage,
+            minClientVersion: (root["min_client_version"] as? String) ?? "1.5.0",
+            publishedAt: root["published_at"] as? String,
+            scenes: validatedScenes
+        )
+        return validateCachedPolicy(cached) ? cached : nil
+    }
+
+    private static func validateCachedPolicy(_ policy: CachedAgentPolicy) -> Bool {
+        guard !policy.version.isEmpty, !policy.scenes.isEmpty else { return false }
+        return policy.scenes.values.allSatisfy(\.isValid)
+    }
+}

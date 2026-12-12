@@ -69,7 +69,9 @@ import com.wangbxd.snapocr.model.AuthLoginMethod
 import com.wangbxd.snapocr.model.MembershipTier
 import com.wangbxd.snapocr.model.PersonalEditPreferences
 import com.wangbxd.snapocr.model.UserProfile
+import com.wangbxd.snapocr.service.AgentPolicyStore
 import com.wangbxd.snapocr.service.AuthManager
+import com.wangbxd.snapocr.service.EvalSampleService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -674,11 +676,42 @@ fun UserCenterDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("退出登录") }
 
+                    val policyStore = remember(context) { AgentPolicyStore.getInstance(context) }
+                    val activePolicy by policyStore.activePolicy.collectAsState()
+                    val policyRefreshing by policyStore.isRefreshing.collectAsState()
+                    val inviteStatus by EvalSampleService.inviteStatus.collectAsState()
+                    var showMyContributions by remember { mutableStateOf(false) }
+
+                    OutlinedButton(
+                        onClick = { showMyContributions = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (inviteStatus.invited) "我的贡献记录（已受邀）" else "我的贡献记录")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch { policyStore.refreshIfNeeded(authManager, force = true) }
+                        },
+                        enabled = !policyRefreshing,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val verText = activePolicy?.let { "v${it.version}" } ?: "内置默认"
+                        Text(if (policyRefreshing) "正在检查编排策略…" else "编排策略：$verText（点击检查更新）")
+                    }
+
+                    if (showMyContributions) {
+                        MyContributionsDialog(
+                            authManager = authManager,
+                            onDismiss = { showMyContributions = false }
+                        )
+                    }
+
                     Button(
                         onClick = { showDeleteConfirm = true },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("注销账号（永久删除本地凭证）") }
+                    ) { Text("注销账号（永久删除云端与本地数据）") }
                 }
             }
         }
@@ -686,18 +719,33 @@ fun UserCenterDialog(
 
     if (showDeleteConfirm) {
         AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
+            onDismissRequest = { if (!isBusy) showDeleteConfirm = false },
             title = { Text("确认注销账号？") },
-            text = { Text("注销后将清除当前账号登录状态与本地凭证，确认继续？") },
+            text = { Text("注销后将永久清除云端偏好、作品、头像、已贡献样本与本地登录凭证，且无法恢复，确认继续？") },
             confirmButton = {
-                TextButton(onClick = {
-                    authManager.deleteAccount()
-                    onUserChanged(null)
-                    showDeleteConfirm = false
-                }) { Text("确认注销", color = Color.Red) }
+                TextButton(
+                    enabled = !isBusy,
+                    onClick = {
+                        isBusy = true
+                        errorMsg = null
+                        scope.launch {
+                            runCatching { authManager.deleteAccountAndCloudData() }
+                                .onSuccess {
+                                    isBusy = false
+                                    showDeleteConfirm = false
+                                    onUserChanged(null)
+                                }
+                                .onFailure {
+                                    isBusy = false
+                                    showDeleteConfirm = false
+                                    errorMsg = it.message ?: "注销失败，请稍后重试。"
+                                }
+                        }
+                    }
+                ) { Text("确认永久注销", color = Color.Red) }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") }
+                TextButton(enabled = !isBusy, onClick = { showDeleteConfirm = false }) { Text("取消") }
             }
         )
     }

@@ -47,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -63,6 +64,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -79,7 +81,12 @@ import com.wangbxd.snapocr.model.ReplacementTextAlignment
 import com.wangbxd.snapocr.model.TextReplacementStyle
 import com.wangbxd.snapocr.service.AIProviderStore
 import com.wangbxd.snapocr.service.recentImageModels
+import com.wangbxd.snapocr.service.AIImageTextEditor
 import com.wangbxd.snapocr.service.AIServiceClient
+import com.wangbxd.snapocr.service.AuthManager
+import com.wangbxd.snapocr.service.EvalSampleOutcome
+import com.wangbxd.snapocr.service.EvalSampleService
+import com.wangbxd.snapocr.service.EvalSceneTag
 import com.wangbxd.snapocr.service.EditFeedback
 import com.wangbxd.snapocr.service.ImageTextEditor
 import com.wangbxd.snapocr.service.TextRecognizerService
@@ -598,6 +605,35 @@ fun TextEditDialog(
                                 OutlinedButton(onClick = onOpenGuide, modifier = Modifier.weight(1f)) {
                                     Text("获取教程", fontSize = 12.sp)
                                 }
+                            }
+                            val evalInvite by EvalSampleService.inviteStatus.collectAsState()
+                            var showEvalDialog by remember { mutableStateOf(false) }
+                            val localCtx = LocalContext.current
+                            if (evalInvite.invited) {
+                                OutlinedButton(
+                                    onClick = { showEvalDialog = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("贡献脱敏案例（仅局部裁剪）", fontSize = 12.sp)
+                                }
+                            }
+                            if (showEvalDialog) {
+                                val srcCrop = remember(sourceBitmap, block) { AIImageTextEditor.minimalCrop(sourceBitmap, block) }
+                                val resCrop = remember(previewBitmap, block) { previewBitmap?.let { AIImageTextEditor.minimalCrop(it, block) } }
+                                val authMgr = remember(localCtx) { AuthManager(localCtx) }
+                                EvalContributionDialog(
+                                    authManager = authMgr,
+                                    sourceCrop = srcCrop,
+                                    resultCrop = resCrop,
+                                    originalText = block.currentText,
+                                    targetText = newText,
+                                    engineUsed = "ai",
+                                    provider = provider.name.lowercase(),
+                                    model = config.imageEditModel,
+                                    defaultScene = EvalSceneTag.DOCUMENT,
+                                    defaultOutcome = EvalSampleOutcome.SUCCESS,
+                                    onDismiss = { showEvalDialog = false }
+                                )
                             }
                         }
                     } else {

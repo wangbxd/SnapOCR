@@ -89,6 +89,8 @@ struct TextEditSheet: View {
     @State private var aiErrorMessage: String?
     @State private var aiStyleInstruction: String = ""
     @State private var aiTask: Task<Void, Never>?
+    @State private var showEvalContributionSheet: Bool = false
+    @ObservedObject private var evalService = EvalSampleService.shared
 
     init(
         sourceImage: UIImage,
@@ -260,6 +262,21 @@ struct TextEditSheet: View {
             .sheet(isPresented: $showAPIKeyGuide) {
                 APIKeyGuideView(initialProvider: activeProvider)
             }
+            .sheet(isPresented: $showEvalContributionSheet) {
+                let srcCrop = AIImageTextEditor.minimalCrop(from: sourceImage, block: block)
+                let resCrop = revision.map { AIImageTextEditor.minimalCrop(from: $0.image, block: block) }
+                EvalContributionSheet(
+                    sourceCrop: srcCrop,
+                    resultCrop: resCrop,
+                    originalText: block.currentText,
+                    targetText: newText,
+                    engineUsed: engineMode == .ai ? "ai" : "local",
+                    provider: activeProvider.rawValue,
+                    model: activeEditConfig.imageEditModel,
+                    defaultScene: .document,
+                    defaultOutcome: aiErrorMessage != nil ? .failed : (aiNoticeMessage != nil ? .wrongText : .success)
+                )
+            }
             .fullScreenCover(isPresented: $showFullScreenPreview) {
                 FullScreenImagePreview(
                     originalImage: sessionOriginal,
@@ -326,23 +343,62 @@ struct TextEditSheet: View {
                             .font(.caption.weight(.semibold))
                     }
                 }
+                if evalService.inviteStatus.invited && !wholeImage {
+                    Button {
+                        showEvalContributionSheet = true
+                    } label: {
+                        Label("贡献脱敏失败案例（仅局部裁剪）", systemImage: "doc.badge.plus")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderless)
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(Color.red.opacity(0.08))
         } else if let aiNotice = aiNoticeMessage {
-            HStack(spacing: 6) {
-                Image(systemName: "info.circle.fill")
-                    .foregroundStyle(Color.orange)
-                Text(aiNotice)
-                    .font(.caption)
-                    .foregroundStyle(Color.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(Color.orange)
+                    Text(aiNotice)
+                        .font(.caption)
+                        .foregroundStyle(Color.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                }
+                if evalService.inviteStatus.invited && !wholeImage {
+                    Button {
+                        showEvalContributionSheet = true
+                    } label: {
+                        Label("贡献脱敏案例帮助改进", systemImage: "doc.badge.plus")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderless)
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(Color.orange.opacity(0.1))
+        } else if revision != nil && evalService.inviteStatus.invited && !wholeImage {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.seal.fill")
+                    .foregroundStyle(Color.teal)
+                Text("受邀评测模式")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    showEvalContributionSheet = true
+                } label: {
+                    Label("贡献脱敏案例", systemImage: "doc.badge.plus")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderless)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(Color.teal.opacity(0.08))
         }
     }
 

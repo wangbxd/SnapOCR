@@ -812,7 +812,8 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
         let upright = image.normalizedUpImage()
         guard target.currentText != newText else { return upright }
         await onProgress("裁剪文字与相邻字形…")
-        let edit = try AITextEditRegion(image: upright, target: target, newText: newText)
+        let activePolicy = await MainActor.run { AgentPolicyStore.shared.policy(for: .document) }
+        let edit = try AITextEditRegion(image: upright, target: target, newText: newText, policy: activePolicy)
         let reference = edit.reference(from: upright)
         var prompt = edit.prompt
         if analyzeStyle {
@@ -918,6 +919,21 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
         return "OCR 回读为「\(recognized.prefix(60))」，与目标有差异，请核对或更换模型重试。"
     }
 
+    static func minimalCrop(from image: UIImage, block: RecognizedTextBlock) -> UIImage {
+        let upright = image.normalizedUpImage()
+        guard let cg = upright.cgImage else { return upright }
+        let size = CGSize(width: cg.width, height: cg.height)
+        let bounds = CGRect(origin: .zero, size: size)
+        let line = block.rect(in: size).intersection(bounds)
+        guard !line.isEmpty else { return upright }
+        let crop = line.insetBy(
+            dx: -max(line.width * 0.45, line.height * 1.1),
+            dy: -max(line.height * 0.8, 12)
+        ).integral.intersection(bounds)
+        guard !crop.isEmpty, let cropped = cg.cropping(to: crop) else { return upright }
+        return UIImage(cgImage: cropped, scale: upright.scale, orientation: .up)
+    }
+
     static func verifyLocalEdit(_ image: UIImage, target: RecognizedTextBlock, replacement: String) async throws -> Bool {
         let region = try AITextEditRegion(image: image, target: target, newText: replacement)
         let preview = try region.verificationImage(from: image)
@@ -954,18 +970,22 @@ private struct AITextEditRegion {
     let viewport: CGRect
     let targets: [CGRect]
     let protected: [CGRect]
+    let featherRatio: CGFloat
     let prompt: String
 
-    init(image: UIImage, target: RecognizedTextBlock, newText: String) throws {
+    init(image: UIImage, target: RecognizedTextBlock, newText: String, policy: SceneAgentPolicy? = nil) throws {
         guard let bitmap = image.cgImage else { throw ImageTextEditError.invalidImage }
+        let activePolicy = policy ?? SceneAgentPolicy.defaultPolicy(for: .document)
+        let marginRatio = CGFloat(min(0.80, max(0.15, activePolicy.cropMarginRatio)))
+        self.featherRatio = CGFloat(min(0.25, max(0.05, activePolicy.featherRatio)))
         let size = CGSize(width: bitmap.width, height: bitmap.height)
         let bounds = CGRect(origin: .zero, size: size)
         let line = target.rect(in: size).intersection(bounds)
         guard !line.isEmpty else { throw ImageTextEditError.renderingFailed }
         verificationRect = line.insetBy(dx: -max(2, line.height * 0.15), dy: -max(2, line.height * 0.12))
             .integral.intersection(bounds)
-        let crop = line.insetBy(dx: -max(line.width * 0.4, line.height),
-                                dy: -max(line.height * 0.6, 8)).integral.intersection(bounds)
+        let crop = line.insetBy(dx: -max(line.width * marginRatio, line.height),
+                                dy: -max(line.height * (marginRatio + 0.2), 8)).integral.intersection(bounds)
         self.crop = crop
         let scale = Self.side / max(crop.width, crop.height)
         let viewport = CGRect(x: (Self.side - crop.width * scale) / 2,
@@ -1002,7 +1022,7 @@ private struct AITextEditRegion {
         }.joined(separator: "、")
         prompt = """
         \(instruction) 目标中心坐标（以左上为原点、1024×1024）：\(regions)。
-        只编辑目标位置，逐字模仿相邻原字的字形、字重、斜切、描边、阴影、材质、曲面和反光。严格保持画布尺寸比例、原始构图、位置和周边背景，不移动目标行之外的文字。
+        \(activePolicy.promptTemplate)
         """
     }
 
@@ -1086,7 +1106,7 @@ private struct AITextEditRegion {
             let area = expand(rect).offsetBy(dx: -safeCrop.minX, dy: -safeCrop.minY)
             let pixels = area.integral.intersection(offset)
             guard !pixels.isEmpty else { continue }
-            let feather = max(1, rect.height * 0.10)
+            let feather = max(1, rect.height * featherRatio)
             for y in Int(pixels.minY)..<Int(pixels.maxY) {
                 for x in Int(pixels.minX)..<Int(pixels.maxX) {
                     let dx = CGFloat(x) + 0.5, dy = CGFloat(y) + 0.5

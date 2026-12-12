@@ -16,8 +16,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.wangbxd.snapocr.service.AgentPolicyStore
+import com.wangbxd.snapocr.service.AuthManager
+import com.wangbxd.snapocr.service.EvalSampleService
 import com.wangbxd.snapocr.ui.MainScreen
 import com.wangbxd.snapocr.ui.SplashScreen
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val pendingOAuthUriState = mutableStateOf<Uri?>(null)
@@ -43,6 +49,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val auth = AuthManager(applicationContext)
+        val policyStore = AgentPolicyStore.getInstance(applicationContext)
+        CoroutineScope(Dispatchers.IO).launch {
+            policyStore.refreshIfNeeded(auth)
+            EvalSampleService.refreshInviteStatus(auth)
         }
     }
 

@@ -292,14 +292,104 @@ class AuthManager(context: Context) {
         return result
     }
 
+    fun currentAccessToken(): String? = prefs.getString("access_token", null)
+
     fun signOut() {
         synchronized(prefs) {
             prefs.edit().remove("user_profile_json").remove("access_token").remove("refresh_token").apply()
         }
+        EvalSampleService.resetState()
+    }
+
+    suspend fun deleteAccountAndCloudData() = withContext(Dispatchers.IO) {
+        val user = loadCurrentUser()
+        if (user != null && user.isCloudVerified) {
+            val (code, _) = authorizedSupabaseRequest(
+                path = "/rest/v1/rpc/snapocr_delete_account_data",
+                method = "POST",
+                bodyBytes = "{}".toByteArray(Charsets.UTF_8),
+                contentType = "application/json"
+            )
+            check(code in 200..299) { "云端账号数据清理失败（HTTP $code），请稍后重试。" }
+            synchronized(prefs) {
+                prefs.edit()
+                    .remove(preferenceKey(user.id))
+                    .remove("${preferenceKey(user.id)}.offered")
+                    .apply()
+            }
+        }
+        signOut()
     }
 
     fun deleteAccount() {
         signOut()
+    }
+
+    suspend fun authorizedSupabaseRequest(
+        path: String,
+        method: String = "GET",
+        bodyBytes: ByteArray? = null,
+        contentType: String? = null,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): Pair<Int, String> = withContext(Dispatchers.IO) {
+        val user = loadCurrentUser() ?: error("请先登录云端账号。")
+        require(user.isCloudVerified) { "请先登录云端账号。" }
+        val originalToken = prefs.getString("access_token", null)
+        require(originalToken != null && tokenSubject(originalToken) == user.id) { "登录凭证无效，请重新登录。" }
+
+        fun perform(accessToken: String): Pair<Int, String> {
+            val conn = (URL(DEFAULT_SUPABASE_URL + path).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 15000
+                readTimeout = 25000
+                setRequestProperty("apikey", DEFAULT_SUPABASE_PUBLISHABLE_KEY)
+                setRequestProperty("Authorization", "Bearer $accessToken")
+                if (contentType != null) setRequestProperty("Content-Type", contentType)
+                extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+                if (bodyBytes != null) doOutput = true
+            }
+            return try {
+                if (bodyBytes != null) {
+                    conn.outputStream.use { it.write(bodyBytes) }
+                }
+                val code = conn.responseCode
+                val resp = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                code to resp
+            } finally {
+                conn.disconnect()
+            }
+        }
+
+        var (status, respBody) = perform(originalToken)
+        if (status == 401 || status == 403) {
+            val refresh = synchronized(prefs) {
+                if (loadCurrentUser()?.id != user.id || prefs.getString("access_token", null) != originalToken) null
+                else prefs.getString("refresh_token", null)?.let(::decryptRefreshToken)
+            }
+            if (refresh != null) {
+                val (sCode, sJson) = preferenceRequest(
+                    "/auth/v1/token?grant_type=refresh_token",
+                    null,
+                    JSONObject().put("refresh_token", refresh)
+                )
+                val nextAccess = sJson.optString("access_token")
+                val nextRefresh = sJson.optString("refresh_token")
+                if (sCode in 200..299 && tokenSubject(nextAccess) == user.id && nextRefresh.isNotBlank()) {
+                    synchronized(prefs) {
+                        if (loadCurrentUser()?.id == user.id && prefs.getString("access_token", null) == originalToken) {
+                            encryptRefreshToken(nextRefresh)?.let { enc ->
+                                prefs.edit().putString("access_token", nextAccess).putString("refresh_token", enc).apply()
+                            }
+                        }
+                    }
+                    val retried = perform(nextAccess)
+                    status = retried.first
+                    respBody = retried.second
+                }
+            }
+        }
+        status to respBody
     }
 
     private fun preferenceKey(userID: String) = "account_preference_sync.$userID"

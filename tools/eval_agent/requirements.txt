@@ -1,0 +1,6 @@
+# Pinned evaluation dependencies for SnapOCR V0.6.0 backend pipeline
+# Update together with fixed-sample baseline verification report (see docs/V0.5.1-plan.md & docs/V0.6.0-plan.md)
+opencv-python-headless==4.10.0.84
+scikit-image==0.24.0
+numpy==1.26.4
+Pillow==10.4.0

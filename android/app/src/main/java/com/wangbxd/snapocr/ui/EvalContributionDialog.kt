@@ -1,0 +1,471 @@
+package com.wangbxd.snapocr.ui
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.wangbxd.snapocr.service.AuthManager
+import com.wangbxd.snapocr.service.EvalSampleOutcome
+import com.wangbxd.snapocr.service.EvalSampleRecord
+import com.wangbxd.snapocr.service.EvalSampleService
+import com.wangbxd.snapocr.service.EvalSceneTag
+import kotlinx.coroutines.launch
+import kotlin.math.min
+
+private data class AndroidRedactionStroke(
+    val points: List<Offset>,
+    val widthRatio: Float
+)
+
+@Composable
+fun EvalContributionDialog(
+    authManager: AuthManager,
+    sourceCrop: Bitmap,
+    resultCrop: Bitmap?,
+    originalText: String,
+    targetText: String,
+    engineUsed: String,
+    provider: String,
+    model: String,
+    defaultScene: EvalSceneTag = EvalSceneTag.DOCUMENT,
+    defaultOutcome: EvalSampleOutcome = EvalSampleOutcome.SUCCESS,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val inviteStatus by EvalSampleService.inviteStatus.collectAsState()
+    var sceneTag by remember { mutableStateOf(defaultScene) }
+    var outcome by remember { mutableStateOf(defaultOutcome) }
+    var styleNote by remember { mutableStateOf("") }
+    var includeResult by remember { mutableStateOf(resultCrop != null) }
+    var agreed by remember { mutableStateOf(false) }
+    var brushRatio by remember { mutableFloatStateOf(0.045f) }
+    val strokes = remember { mutableStateListOf<AndroidRedactionStroke>() }
+    var activePoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var submitting by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun imageRectInCanvas(): android.graphics.RectF {
+        if (canvasSize.width <= 0 || canvasSize.height <= 0) {
+            return android.graphics.RectF(0f, 0f, 1f, 1f)
+        }
+        val scale = min(
+            canvasSize.width.toFloat() / sourceCrop.width.coerceAtLeast(1),
+            canvasSize.height.toFloat() / sourceCrop.height.coerceAtLeast(1)
+        )
+        val w = sourceCrop.width * scale
+        val h = sourceCrop.height * scale
+        val left = (canvasSize.width - w) / 2f
+        val top = (canvasSize.height - h) / 2f
+        return android.graphics.RectF(left, top, left + w, top + h)
+    }
+
+    fun bakeRedactions(bitmap: Bitmap): Bitmap {
+        if (strokes.isEmpty()) return bitmap
+        val copy = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(copy)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.BLACK
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val minDim = min(copy.width, copy.height).toFloat()
+        for (stroke in strokes) {
+            if (stroke.points.isEmpty()) continue
+            paint.strokeWidth = (stroke.widthRatio * minDim).coerceAtLeast(4f)
+            val path = android.graphics.Path()
+            val first = stroke.points.first()
+            path.moveTo(first.x * copy.width, first.y * copy.height)
+            if (stroke.points.size == 1) {
+                path.lineTo(first.x * copy.width + 0.5f, first.y * copy.height + 0.5f)
+            } else {
+                stroke.points.drop(1).forEach { pt -> path.lineTo(pt.x * copy.width, pt.y * copy.height) }
+            }
+            canvas.drawPath(path, paint)
+        }
+        return copy
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!submitting) onDismiss() },
+        title = { Text("贡献脱敏案例", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "1. 在最小局部裁剪图上手指涂抹，遮挡姓名/单号等敏感信息：",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(190.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .onSizeChanged { canvasSize = it }
+                        .pointerInput(brushRatio) {
+                            detectDragGestures(
+                                onDragStart = { pos ->
+                                    val rect = imageRectInCanvas()
+                                    val nx = ((pos.x - rect.left) / rect.width().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                    val ny = ((pos.y - rect.top) / rect.height().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                    activePoints = listOf(Offset(nx, ny))
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val rect = imageRectInCanvas()
+                                    val pos = change.position
+                                    val nx = ((pos.x - rect.left) / rect.width().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                    val ny = ((pos.y - rect.top) / rect.height().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                    activePoints = activePoints + Offset(nx, ny)
+                                },
+                                onDragEnd = {
+                                    if (activePoints.isNotEmpty()) {
+                                        strokes.add(AndroidRedactionStroke(activePoints, brushRatio))
+                                        activePoints = emptyList()
+                                    }
+                                },
+                                onDragCancel = { activePoints = emptyList() }
+                            )
+                        }
+                ) {
+                    Image(
+                        bitmap = sourceCrop.asImageBitmap(),
+                        contentDescription = "局部裁剪预览",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit
+                    )
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val rect = imageRectInCanvas()
+                        val minDim = min(rect.width(), rect.height())
+                        val all = strokes.toList() + if (activePoints.isNotEmpty()) {
+                            listOf(AndroidRedactionStroke(activePoints, brushRatio))
+                        } else emptyList()
+                        for (stroke in all) {
+                            if (stroke.points.isEmpty()) continue
+                            val path = Path()
+                            val first = stroke.points.first()
+                            path.moveTo(rect.left + first.x * rect.width(), rect.top + first.y * rect.height())
+                            stroke.points.drop(1).forEach { pt ->
+                                path.lineTo(rect.left + pt.x * rect.width(), rect.top + pt.y * rect.height())
+                            }
+                            drawPath(
+                                path = path,
+                                color = Color.Black,
+                                style = Stroke(
+                                    width = (stroke.widthRatio * minDim).coerceAtLeast(4f),
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round
+                                )
+                            )
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("画笔", fontSize = 12.sp)
+                    Slider(
+                        value = brushRatio,
+                        onValueChange = { brushRatio = it },
+                        valueRange = 0.02f..0.09f,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex) }, enabled = strokes.isNotEmpty()) {
+                        Text("撤销", fontSize = 12.sp)
+                    }
+                    TextButton(onClick = { strokes.clear() }, enabled = strokes.isNotEmpty()) {
+                        Text("清空", fontSize = 12.sp, color = Color.Red)
+                    }
+                }
+
+                if (resultCrop != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = includeResult, onCheckedChange = { includeResult = it })
+                        Text("同步上传脱敏后的效果裁剪图", fontSize = 12.sp)
+                    }
+                }
+
+                Text("2. 选择场景与结果评价：", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    EvalSceneTag.entries.chunked(3).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            row.forEach { tag ->
+                                FilterChip(
+                                    selected = sceneTag == tag,
+                                    onClick = { sceneTag = tag },
+                                    label = { Text(tag.displayName, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    EvalSampleOutcome.entries.chunked(2).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            row.forEach { item ->
+                                FilterChip(
+                                    selected = outcome == item,
+                                    onClick = { outcome = item },
+                                    label = { Text(item.displayName, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = styleNote,
+                    onValueChange = { styleNote = it },
+                    label = { Text("改进建议（选填）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text(
+                    "• 仅上传上方局部裁剪图与编排参数，绝不上传整图或 API Key。\n" +
+                        "• 仅用于后台评测优化编排策略，可在「我的 → 我的贡献记录」随时撤回删除。\n" +
+                        "• 本月剩余配额：${inviteStatus.remainingQuota} / ${inviteStatus.quotaPerMonth}",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = agreed, onCheckedChange = { agreed = it })
+                    Text("我已确认无敏感信息，同意贡献此脱敏案例", fontSize = 12.sp)
+                }
+
+                errorMsg?.let { Text(it, fontSize = 12.sp, color = Color.Red) }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    submitting = true
+                    errorMsg = null
+                    scope.launch {
+                        val bakedSource = bakeRedactions(sourceCrop)
+                        val bakedResult = if (includeResult && resultCrop != null) bakeRedactions(resultCrop) else null
+                        runCatching {
+                            EvalSampleService.contributeSample(
+                                authManager = authManager,
+                                sceneTag = sceneTag,
+                                sourceCrop = bakedSource,
+                                resultCrop = bakedResult,
+                                originalText = originalText,
+                                targetText = targetText,
+                                engineUsed = engineUsed,
+                                provider = provider,
+                                model = model,
+                                outcome = outcome,
+                                styleNote = styleNote
+                            )
+                        }.onSuccess {
+                            submitting = false
+                            onDismiss()
+                        }.onFailure {
+                            submitting = false
+                            errorMsg = it.message ?: "提交失败，请稍后重试。"
+                        }
+                    }
+                },
+                enabled = agreed && !submitting
+            ) {
+                if (submitting) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                else Text("同意并贡献")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !submitting) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+fun MyContributionsDialog(
+    authManager: AuthManager,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val inviteStatus by EvalSampleService.inviteStatus.collectAsState()
+    val samples by EvalSampleService.mySamples.collectAsState()
+    var loading by remember { mutableStateOf(true) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var withdrawTarget by remember { mutableStateOf<EvalSampleRecord?>(null) }
+    var withdrawing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        loading = true
+        EvalSampleService.refreshInviteStatus(authManager)
+        runCatching { EvalSampleService.fetchMySamples(authManager) }
+            .onFailure { errorMsg = it.message }
+        loading = false
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("我的贡献记录", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    if (inviteStatus.invited) {
+                        "受邀状态：已受邀（本月 ${inviteStatus.usedThisMonth} / ${inviteStatus.quotaPerMonth}）"
+                    } else {
+                        "受邀状态：当前账号暂未在受邀名单"
+                    },
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                if (loading) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("加载记录中…", fontSize = 12.sp)
+                    }
+                } else if (samples.isEmpty()) {
+                    Text(
+                        "暂无贡献记录。受邀账号可在改字或译图结果页点击「贡献脱敏案例」参与优化。",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    samples.forEach { item ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("${item.sceneDisplayName} · ${item.outcomeDisplayName}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(item.statusDisplayName, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                            }
+                            if (!item.isWithdrawn && (item.originalText.isNotBlank() || item.targetText.isNotBlank())) {
+                                Text(
+                                    "「${item.originalText.take(24)}」→「${item.targetText.take(24)}」",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(item.createdAt.take(19).replace('T', ' '), fontSize = 11.sp, color = Color.Gray)
+                                if (!item.isWithdrawn) {
+                                    TextButton(
+                                        onClick = { withdrawTarget = item },
+                                        enabled = !withdrawing
+                                    ) {
+                                        Text("撤回并删除", fontSize = 12.sp, color = Color.Red)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                errorMsg?.let { Text(it, fontSize = 12.sp, color = Color.Red) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        }
+    )
+
+    withdrawTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!withdrawing) withdrawTarget = null },
+            title = { Text("撤回并删除样本？") },
+            text = { Text("撤回后将立即删除云端私有存储中的裁剪图、清空文本备注，并排除出后续所有评测批次。") },
+            confirmButton = {
+                OutlinedButton(
+                    onClick = {
+                        withdrawing = true
+                        errorMsg = null
+                        scope.launch {
+                            runCatching { EvalSampleService.withdrawSample(authManager, target.id) }
+                                .onFailure { errorMsg = it.message }
+                            withdrawing = false
+                            withdrawTarget = null
+                        }
+                    },
+                    enabled = !withdrawing
+                ) {
+                    Text("确认撤回", color = Color.Red)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { withdrawTarget = null }, enabled = !withdrawing) { Text("取消") }
+            }
+        )
+    }
+}

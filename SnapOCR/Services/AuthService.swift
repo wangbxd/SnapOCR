@@ -610,8 +610,34 @@ final class AuthManager: ObservableObject {
             self.lastDemoCodeHint = nil
             Task { @MainActor in
                 HistoryStore.shared.handleAccountChange(user: nil)
+                EvalSampleService.shared.resetState()
+                await AgentPolicyStore.shared.refreshIfNeeded(force: true)
             }
         }
+    }
+
+    @MainActor
+    func deleteAccountAndCloudData() async throws {
+        let userSnapshot = currentUser
+        if let user = userSnapshot, user.isCloudVerified, backendMode == .supabaseCloud {
+            let (_, status) = try await authorizedSupabaseRequest(
+                path: "/rest/v1/rpc/snapocr_delete_account_data",
+                method: "POST",
+                body: Data("{}".utf8),
+                contentType: "application/json",
+                timeout: 30,
+                expectedUserID: user.id.lowercased()
+            )
+            guard (200..<300).contains(status) else {
+                throw AuthError.serverError("云端账号数据清理失败（HTTP \(status)），请稍后重试。")
+            }
+            let prefKey = preferenceKey(for: user.id)
+            UserDefaults.standard.removeObject(forKey: prefKey)
+            UserDefaults.standard.removeObject(forKey: prefKey + ".offered")
+            let avatarURL = avatarCacheDirectory.appendingPathComponent("\(user.id.lowercased()).jpg")
+            try? FileManager.default.removeItem(at: avatarURL)
+        }
+        deleteAccount()
     }
 
     func deleteAccount() {
@@ -624,6 +650,7 @@ final class AuthManager: ObservableObject {
             self.lastDemoCodeHint = nil
             Task { @MainActor in
                 HistoryStore.shared.handleAccountChange(user: nil)
+                EvalSampleService.shared.resetState()
             }
         }
     }
@@ -684,6 +711,8 @@ final class AuthManager: ObservableObject {
                 Task { @MainActor in
                     await self.refreshAvatarFromCloud()
                     HistoryStore.shared.handleAccountChange(user: profile)
+                    await EvalSampleService.shared.refreshInviteStatus()
+                    await AgentPolicyStore.shared.refreshIfNeeded(force: true)
                 }
             }
         }

@@ -15,14 +15,21 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
-internal class AIImageTextEditor(source: Bitmap, target: RecognizedTextBlock, newText: String) {
+internal class AIImageTextEditor(
+    source: Bitmap,
+    target: RecognizedTextBlock,
+    newText: String,
+    policy: SceneAgentPolicy = AgentPolicyStore.latestPolicy(EvalSceneTag.DOCUMENT)
+) {
     private val side = 1024
+    private val marginRatio = policy.cropMarginRatio.toFloat().coerceIn(0.15f, 0.80f)
+    private val featherRatio = policy.featherRatio.toFloat().coerceIn(0.05f, 0.25f)
     private val bounds = RectF(0f, 0f, source.width.toFloat(), source.height.toFloat())
     private val line = RectF(target.boundingBox).apply {
         require(intersect(bounds)) { "无法定位要编辑的文字" }
     }
     private val crop = RectF(line).apply {
-        inset(-max(width() * 0.4f, height()), -max(height() * 0.6f, 8f))
+        inset(-max(width() * marginRatio, height()), -max(height() * (marginRatio + 0.2f), 8f))
         intersect(bounds)
         set(floor(left), floor(top), ceil(right), ceil(bottom))
     }
@@ -60,9 +67,7 @@ internal class AIImageTextEditor(source: Bitmap, target: RecognizedTextBlock, ne
             val rect = map(it)
             "(${rect.centerX().toInt()},${rect.centerY().toInt()})"
         }
-        prompt = "$instruction 目标中心坐标（以左上为原点、1024×1024）：$centers。" +
-            "只编辑目标位置，逐字模仿相邻原字的字形、字重、斜切、描边、阴影、材质、曲面和反光。" +
-            "严格保持画布尺寸比例、原始构图、位置和周边背景，不移动目标行之外的文字。"
+        prompt = "$instruction 目标中心坐标（以左上为原点、1024×1024）：$centers。${policy.promptTemplate}"
     }
 
     fun reference(source: Bitmap): Bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888).apply {
@@ -117,7 +122,7 @@ internal class AIImageTextEditor(source: Bitmap, target: RecognizedTextBlock, ne
         val alpha = ByteArray(w * h)
         for (rect in targets) {
             val area = expand(rect).apply { offset(-crop.left, -crop.top) }
-            val feather = max(1f, rect.height() * 0.10f)
+            val feather = max(1f, rect.height() * featherRatio)
             val pixels = pixelBounds(area, w, h)
             for (y in pixels.top until pixels.bottom) for (x in pixels.left until pixels.right) {
                 val px = x + 0.5f
@@ -192,5 +197,22 @@ internal class AIImageTextEditor(source: Bitmap, target: RecognizedTextBlock, ne
     private fun expand(rect: RectF) = RectF(rect).apply {
         val padding = max(1f, height() * 0.11f)
         inset(-padding, -padding)
+    }
+
+    companion object {
+        fun minimalCrop(source: Bitmap, block: RecognizedTextBlock): Bitmap {
+            val bounds = RectF(0f, 0f, source.width.toFloat(), source.height.toFloat())
+            val line = RectF(block.boundingBox)
+            if (!line.intersect(bounds)) return source
+            val crop = RectF(line).apply {
+                inset(-max(width() * 0.45f, height() * 1.1f), -max(height() * 0.8f, 12f))
+                intersect(bounds)
+            }
+            val x = floor(crop.left).toInt().coerceIn(0, (source.width - 1).coerceAtLeast(0))
+            val y = floor(crop.top).toInt().coerceIn(0, (source.height - 1).coerceAtLeast(0))
+            val w = ceil(crop.width()).toInt().coerceIn(1, (source.width - x).coerceAtLeast(1))
+            val h = ceil(crop.height()).toInt().coerceIn(1, (source.height - y).coerceAtLeast(1))
+            return Bitmap.createBitmap(source, x, y, w, h)
+        }
     }
 }
