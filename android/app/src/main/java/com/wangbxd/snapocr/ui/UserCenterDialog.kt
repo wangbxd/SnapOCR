@@ -1,8 +1,18 @@
 package com.wangbxd.snapocr.ui
 
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -314,14 +324,72 @@ fun UserCenterDialog(
                     val songArtistKey = "song_artist_${currentUser.id.lowercase()}"
                     val songLinkKey = "song_link_${currentUser.id.lowercase()}"
                     val songNoteKey = "song_note_${currentUser.id.lowercase()}"
+                    val songPreviewKey = "song_preview_${currentUser.id.lowercase()}"
                     var currentMood by remember(currentUser.id) { mutableStateOf(socialPrefs.getString(moodKey, "").orEmpty()) }
                     var songTitle by remember(currentUser.id) { mutableStateOf(socialPrefs.getString(songTitleKey, "").orEmpty()) }
                     var songArtist by remember(currentUser.id) { mutableStateOf(socialPrefs.getString(songArtistKey, "").orEmpty()) }
                     var songLink by remember(currentUser.id) { mutableStateOf(socialPrefs.getString(songLinkKey, "").orEmpty()) }
                     var songNote by remember(currentUser.id) { mutableStateOf(socialPrefs.getString(songNoteKey, "").orEmpty()) }
+                    var songPreview by remember(currentUser.id) { mutableStateOf(socialPrefs.getString(songPreviewKey, "").orEmpty()) }
                     var showVipDialog by remember { mutableStateOf(false) }
-                    var showSongDialog by remember { mutableStateOf(false) }
+                    var showMoodMusicDialog by remember { mutableStateOf(false) }
+                    var playingPreviewUrl by remember { mutableStateOf<String?>(null) }
+                    var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
                     val moodPresets = listOf("😊 开心", "🎵 听歌中", "☕ 摸鱼中", "🔥 搬砖中", "✨ 灵感爆发", "🌙 有点emo", "🏖️ 度假中", "💪 干劲满满")
+
+                    fun stopMusic() {
+                        runCatching { activePlayer?.stop(); activePlayer?.release() }
+                        activePlayer = null
+                        playingPreviewUrl = null
+                    }
+
+                    fun toggleMusic(url: String) {
+                        if (url.isBlank()) return
+                        if (playingPreviewUrl == url && activePlayer != null) {
+                            stopMusic()
+                            return
+                        }
+                        stopMusic()
+                        playingPreviewUrl = url
+                        runCatching {
+                            val mp = MediaPlayer().apply {
+                                setAudioAttributes(
+                                    AudioAttributes.Builder()
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                                        .build()
+                                )
+                                setDataSource(url)
+                                setOnPreparedListener { it.start() }
+                                setOnCompletionListener { stopMusic() }
+                                setOnErrorListener { _, _, _ -> stopMusic(); true }
+                                prepareAsync()
+                            }
+                            activePlayer = mp
+                        }.onFailure { stopMusic() }
+                    }
+
+                    DisposableEffect(Unit) {
+                        onDispose { stopMusic() }
+                    }
+
+                    fun persistSong(title: String, artist: String, link: String, note: String, preview: String) {
+                        songTitle = title; songArtist = artist; songLink = link; songNote = note; songPreview = preview
+                        socialPrefs.edit()
+                            .putString(songTitleKey, title)
+                            .putString(songArtistKey, artist)
+                            .putString(songLinkKey, link)
+                            .putString(songNoteKey, note)
+                            .putString(songPreviewKey, preview)
+                            .apply()
+                    }
+
+                    val capsuleText = when {
+                        currentMood.isNotBlank() && songTitle.isNotBlank() -> "$currentMood · 🎵 $songTitle"
+                        currentMood.isNotBlank() -> currentMood
+                        songTitle.isNotBlank() -> "🎵 $songTitle"
+                        else -> "✨ 选心情与音乐"
+                    }
 
                     Column(
                         modifier = Modifier
@@ -329,7 +397,7 @@ fun UserCenterDialog(
                             .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
                             .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -351,63 +419,59 @@ fun UserCenterDialog(
                         }
                         Text(currentUser.displayAccount, fontSize = 13.sp, color = Color.Gray)
                         Text("云端账号已安全认证（支持密码直登）", fontSize = 12.sp, color = Color(0xFF16A34A))
-                        if (currentMood.isNotBlank()) {
-                            Text("当前心情：$currentMood", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
 
-                    // Mood Tag & Song Sharing Card
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text("今日心情与音乐", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                         Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            moodPresets.forEach { preset ->
-                                FilterChip(
-                                    selected = currentMood == preset,
-                                    onClick = {
-                                        currentMood = if (currentMood == preset) "" else preset
-                                        socialPrefs.edit().putString(moodKey, currentMood).apply()
-                                    },
-                                    label = { Text(preset, fontSize = 12.sp) }
+                            Text(
+                                "$capsuleText ⌄",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .clickable { showMoodMusicDialog = true }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                            if (songPreview.isNotBlank()) {
+                                val isPlaying = playingPreviewUrl == songPreview
+                                Text(
+                                    if (isPlaying) "⏸" else "▶",
+                                    fontSize = 12.sp,
+                                    color = if (isPlaying) Color(0xFF332005) else MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (isPlaying) Color(0xFFF6C945) else MaterialTheme.colorScheme.primary)
+                                        .clickable { toggleMusic(songPreview) }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
                                 )
                             }
-                        }
-
-                        if (songTitle.isNotBlank()) {
-                            Text("🎵 《$songTitle》${if (songArtist.isNotBlank()) " - $songArtist" else ""}", fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                            if (songNote.isNotBlank()) Text("“$songNote”", fontSize = 12.sp, color = Color.Gray)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                Button(
-                                    onClick = {
-                                        val shareText = buildString {
-                                            if (currentMood.isNotBlank()) appendLine("${currentUser.nickname} 此刻心情：$currentMood")
-                                            append("🎵 分享一首歌：《$songTitle》")
-                                            if (songArtist.isNotBlank()) append(" - $songArtist")
-                                            if (songNote.isNotBlank()) append("\n💬 $songNote")
-                                            if (songLink.isNotBlank()) append("\n🔗 $songLink")
+                            if (songTitle.isNotBlank()) {
+                                Text(
+                                    "分享",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .clickable {
+                                            val shareText = buildString {
+                                                if (currentMood.isNotBlank()) appendLine("${currentUser.nickname} 此刻心情：$currentMood")
+                                                append("🎵 分享一首歌：《$songTitle》")
+                                                if (songArtist.isNotBlank()) append(" - $songArtist")
+                                                if (songNote.isNotBlank()) append("\n💬 $songNote")
+                                                if (songLink.isNotBlank()) append("\n🔗 $songLink")
+                                            }
+                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_TEXT, shareText)
+                                            }
+                                            context.startActivity(Intent.createChooser(intent, "分享歌曲"))
                                         }
-                                        val intent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, shareText)
-                                        }
-                                        context.startActivity(Intent.createChooser(intent, "分享歌曲"))
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("分享歌曲", fontSize = 12.sp) }
-                                OutlinedButton(onClick = { showSongDialog = true }) { Text("编辑", fontSize = 12.sp) }
-                            }
-                        } else {
-                            OutlinedButton(onClick = { showSongDialog = true }, modifier = Modifier.fillMaxWidth()) {
-                                Text("🎵 分享一首此刻在听的歌")
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                )
                             }
                         }
                     }
@@ -442,38 +506,162 @@ fun UserCenterDialog(
                         )
                     }
 
-                    if (showSongDialog) {
-                        var draftTitle by remember(songTitle) { mutableStateOf(songTitle) }
-                        var draftArtist by remember(songArtist) { mutableStateOf(songArtist) }
-                        var draftLink by remember(songLink) { mutableStateOf(songLink) }
+                    if (showMoodMusicDialog) {
+                        val knownMusicApps = listOf(
+                            "QQ音乐" to "com.tencent.qqmusic",
+                            "网易云音乐" to "com.netease.cloudmusic",
+                            "酷狗音乐" to "com.kugou.android",
+                            "汽水音乐" to "com.luna.music",
+                            "酷我音乐" to "cn.kuwo.player",
+                            "Apple Music" to "com.apple.android.music"
+                        )
+                        val installedMusicApps = remember(context) {
+                            knownMusicApps.filter { (_, pkg) ->
+                                runCatching { context.packageManager.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
+                            }
+                        }
+                        var query by remember { mutableStateOf("") }
+                        var searching by remember { mutableStateOf(false) }
+                        var searchNotice by remember { mutableStateOf<String?>(null) }
+                        var results by remember { mutableStateOf<List<AndroidMusicTrack>>(emptyList()) }
                         var draftNote by remember(songNote) { mutableStateOf(songNote) }
+
                         AlertDialog(
-                            onDismissRequest = { showSongDialog = false },
-                            title = { Text("分享一首歌") },
+                            onDismissRequest = { showMoodMusicDialog = false },
+                            title = { Text("心情与音乐") },
                             text = {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedTextField(value = draftTitle, onValueChange = { draftTitle = it }, label = { Text("歌名（必填）") }, singleLine = true)
-                                    OutlinedTextField(value = draftArtist, onValueChange = { draftArtist = it }, label = { Text("歌手（选填）") }, singleLine = true)
-                                    OutlinedTextField(value = draftLink, onValueChange = { draftLink = it }, label = { Text("歌曲链接（选填）") }, singleLine = true)
-                                    OutlinedTextField(value = draftNote, onValueChange = { draftNote = it }, label = { Text("分享语（选填）") }, singleLine = true)
+                                Column(
+                                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text("此刻心情", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        moodPresets.forEach { preset ->
+                                            FilterChip(
+                                                selected = currentMood == preset,
+                                                onClick = {
+                                                    currentMood = if (currentMood == preset) "" else preset
+                                                    socialPrefs.edit().putString(moodKey, currentMood).apply()
+                                                },
+                                                label = { Text(preset, fontSize = 12.sp) }
+                                            )
+                                        }
+                                    }
+
+                                    if (installedMusicApps.isNotEmpty()) {
+                                        Text("本机已安装的音乐软件", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            installedMusicApps.forEach { (appName, pkg) ->
+                                                OutlinedButton(onClick = {
+                                                    context.packageManager.getLaunchIntentForPackage(pkg)?.let {
+                                                        context.startActivity(it)
+                                                    }
+                                                }) { Text("打开$appName", fontSize = 11.sp) }
+                                            }
+                                        }
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            val raw = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty().trim()
+                                            val parsed = parseSharedMusicClipboard(raw)
+                                            if (parsed == null) {
+                                                searchNotice = "剪贴板里暂无歌曲分享，请先去 QQ音乐 / 网易云复制链接。"
+                                            } else {
+                                                persistSong(parsed.first, parsed.second, parsed.third, draftNote, "")
+                                                searchNotice = "已导入《${parsed.first}》，正在匹配试听音源…"
+                                                scope.launch {
+                                                    val hit = runCatching {
+                                                        searchOnlineMusic("${parsed.first} ${parsed.second}".trim()).firstOrNull()
+                                                    }.getOrNull()
+                                                    if (hit != null) {
+                                                        persistSong(parsed.first, parsed.second.ifBlank { hit.artist }, parsed.third, draftNote, hit.previewUrl)
+                                                        searchNotice = "已导入《${parsed.first}》并匹配到内置试听流，可直接播放。"
+                                                    } else {
+                                                        searchNotice = "已导入《${parsed.first}》，可分享或跳转原 App 播放。"
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("从剪贴板导入 QQ音乐 / 网易云分享", fontSize = 12.sp) }
+
+                                    Text("在线搜歌 & App 内试听（通用兜底曲库）", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        OutlinedTextField(
+                                            value = query,
+                                            onValueChange = { query = it },
+                                            label = { Text("搜歌名或歌手") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Button(
+                                            enabled = !searching && query.isNotBlank(),
+                                            onClick = {
+                                                searching = true; searchNotice = null
+                                                scope.launch {
+                                                    runCatching { searchOnlineMusic(query.trim()) }
+                                                        .onSuccess { list ->
+                                                            results = list
+                                                            if (list.isEmpty()) searchNotice = "未搜到可播放曲目，请换关键词。"
+                                                        }
+                                                        .onFailure { searchNotice = "搜歌失败：${it.message}" }
+                                                    searching = false
+                                                }
+                                            }
+                                        ) { Text(if (searching) "…" else "搜") }
+                                    }
+
+                                    searchNotice?.let { Text(it, fontSize = 12.sp, color = Color.Gray) }
+
+                                    results.take(6).forEach { track ->
+                                        val isPlaying = playingPreviewUrl == track.previewUrl
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(track.title, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                                                Text(track.artist, fontSize = 11.sp, color = Color.Gray, maxLines = 1)
+                                            }
+                                            TextButton(onClick = { toggleMusic(track.previewUrl) }) {
+                                                Text(if (isPlaying) "暂停" else "试听", fontSize = 11.sp)
+                                            }
+                                            TextButton(onClick = {
+                                                persistSong(track.title, track.artist, track.trackUrl, draftNote, track.previewUrl)
+                                                searchNotice = "已选用《${track.title}》"
+                                            }) { Text("选用", fontSize = 11.sp) }
+                                        }
+                                    }
+
+                                    if (songTitle.isNotBlank()) {
+                                        OutlinedTextField(
+                                            value = draftNote,
+                                            onValueChange = {
+                                                draftNote = it
+                                                persistSong(songTitle, songArtist, songLink, it, songPreview)
+                                            },
+                                            label = { Text("听歌分享语（选填）") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        TextButton(onClick = {
+                                            stopMusic()
+                                            persistSong("", "", "", "", "")
+                                            draftNote = ""
+                                        }) { Text("移除当前歌曲", color = Color(0xFFDC2626), fontSize = 12.sp) }
+                                    }
                                 }
                             },
-                            confirmButton = {
-                                TextButton(onClick = {
-                                    songTitle = draftTitle.trim()
-                                    songArtist = draftArtist.trim()
-                                    songLink = draftLink.trim()
-                                    songNote = draftNote.trim()
-                                    socialPrefs.edit()
-                                        .putString(songTitleKey, songTitle)
-                                        .putString(songArtistKey, songArtist)
-                                        .putString(songLinkKey, songLink)
-                                        .putString(songNoteKey, songNote)
-                                        .apply()
-                                    showSongDialog = false
-                                }) { Text("保存") }
-                            },
-                            dismissButton = { TextButton(onClick = { showSongDialog = false }) { Text("取消") } }
+                            confirmButton = { TextButton(onClick = { showMoodMusicDialog = false }) { Text("完成") } }
                         )
                     }
 
@@ -625,4 +813,66 @@ private fun PreferenceChoice(
         FilterChip(value == true, { onSelect(true) }, label = { Text(on) }, enabled = enabled)
         FilterChip(value == false, { onSelect(false) }, label = { Text(off) }, enabled = enabled)
     }
+}
+
+private data class AndroidMusicTrack(
+    val title: String,
+    val artist: String,
+    val previewUrl: String,
+    val trackUrl: String
+)
+
+private suspend fun searchOnlineMusic(term: String): List<AndroidMusicTrack> = withContext(Dispatchers.IO) {
+    val encoded = URLEncoder.encode(term, "UTF-8")
+    val endpoint = "https://itunes.apple.com/search?term=$encoded&media=music&entity=song&country=cn&lang=zh_cn&limit=10"
+    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 10000
+        readTimeout = 12000
+    }
+    try {
+        val code = conn.responseCode
+        if (code !in 200..299) return@withContext emptyList()
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        val arr = JSONObject(body).optJSONArray("results") ?: return@withContext emptyList()
+        val list = mutableListOf<AndroidMusicTrack>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val preview = obj.optString("previewUrl").trim()
+            if (preview.isEmpty()) continue
+            list.add(
+                AndroidMusicTrack(
+                    title = obj.optString("trackName").ifBlank { "未知曲目" },
+                    artist = obj.optString("artistName"),
+                    previewUrl = preview,
+                    trackUrl = obj.optString("trackViewUrl")
+                )
+            )
+        }
+        list
+    } finally {
+        conn.disconnect()
+    }
+}
+
+private fun parseSharedMusicClipboard(raw: String): Triple<String, String, String>? {
+    if (raw.isBlank()) return null
+    val urlRegex = Regex("""https?://\S+""")
+    val link = urlRegex.find(raw)?.value.orEmpty()
+    val bookMatch = Regex("""《([^》]+)》""").find(raw)?.groupValues?.getOrNull(1)?.trim()
+    val cornerMatch = Regex("""「([^」]+)」""").find(raw)?.groupValues?.getOrNull(1)?.trim()
+    var title = bookMatch ?: cornerMatch ?: ""
+    var artist = Regex("""分享(.+?)的单曲""").find(raw)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    if (title.isBlank()) {
+        val cleaned = raw.replace(link, "").trim()
+        if (cleaned.contains(" - ")) {
+            val parts = cleaned.split(" - ")
+            title = parts.firstOrNull().orEmpty().trim()
+            if (artist.isBlank() && parts.size > 1) artist = parts[1].trim()
+        } else if (cleaned.isNotBlank()) {
+            title = cleaned.take(36)
+        }
+    }
+    if (title.isBlank() && link.isBlank()) return null
+    return Triple(title.ifBlank { "分享的歌曲" }, artist, link)
 }

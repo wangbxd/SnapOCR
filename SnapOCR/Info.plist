@@ -48,6 +48,12 @@
 		<string>microsoft-edge-https</string>
 		<string>firefox</string>
 		<string>quark</string>
+		<string>qqmusic</string>
+		<string>orpheus</string>
+		<string>kugouurl</string>
+		<string>luna</string>
+		<string>kuwo</string>
+		<string>music</string>
 	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>

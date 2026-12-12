@@ -1225,6 +1225,85 @@ private struct MusicTrackResult: Decodable, Identifiable, Equatable {
     var id: Int { trackId }
 }
 
+private enum InstalledMusicApp: String, CaseIterable, Identifiable {
+    case qqMusic = "qqmusic"
+    case netease = "orpheus"
+    case kugou = "kugouurl"
+    case soda = "luna"
+    case kuwo = "kuwo"
+    case appleMusic = "music"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .qqMusic: return "QQ音乐"
+        case .netease: return "网易云音乐"
+        case .kugou: return "酷狗音乐"
+        case .soda: return "汽水音乐"
+        case .kuwo: return "酷我音乐"
+        case .appleMusic: return "Apple Music"
+        }
+    }
+
+    var launchURL: URL? {
+        URL(string: "\(rawValue)://")
+    }
+
+    @MainActor
+    static func detectInstalled() -> [InstalledMusicApp] {
+        allCases.filter { app in
+            guard let url = app.launchURL else { return false }
+            return UIApplication.shared.canOpenURL(url)
+        }
+    }
+}
+
+private enum SharedMusicClipboardParser {
+    static func parse(_ raw: String) -> (title: String, artist: String, link: String)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var link = ""
+        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+            let range = NSRange(trimmed.startIndex..., in: trimmed)
+            if let match = detector.firstMatch(in: trimmed, range: range), let url = match.url {
+                link = url.absoluteString
+            }
+        }
+        var title = ""
+        var artist = ""
+        if let range = trimmed.range(of: #"《([^》]+)》"#, options: .regularExpression) {
+            title = String(trimmed[range]).trimmingCharacters(in: CharacterSet(charactersIn: "《》 "))
+        } else if let range = trimmed.range(of: #"「([^」]+)」"#, options: .regularExpression) {
+            title = String(trimmed[range]).trimmingCharacters(in: CharacterSet(charactersIn: "「」 "))
+        }
+        // Try to parse "歌名 - 歌手" or "分享歌手的单曲《歌名》"
+        if let artistRange = trimmed.range(of: #"分享(.+?)的单曲"#, options: .regularExpression) {
+            let matched = String(trimmed[artistRange])
+            artist = matched
+                .replacingOccurrences(of: "分享", with: "")
+                .replacingOccurrences(of: "的单曲", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if title.isEmpty {
+            let cleaned = trimmed
+                .replacingOccurrences(of: link, with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.contains(" - ") {
+                let parts = cleaned.components(separatedBy: " - ")
+                title = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if artist.isEmpty, parts.count > 1 {
+                    artist = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            } else if !cleaned.isEmpty {
+                title = String(cleaned.prefix(36))
+            }
+        }
+        guard !title.isEmpty || !link.isEmpty else { return nil }
+        return (title.isEmpty ? "分享的歌曲" : title, artist, link)
+    }
+}
+
 private enum MusicSearchService {
     private struct SearchResponse: Decodable {
         let results: [MusicTrackResult]
@@ -1440,6 +1519,8 @@ private struct MoodAndMusicSheet: View {
     @State private var manualArtist: String = ""
     @State private var manualLink: String = ""
     @State private var noteDraft: String = ""
+    @State private var installedApps: [InstalledMusicApp] = []
+    @State private var clipboardHint: String?
 
     private let quickArtists = ["周杰伦", "陈奕迅", "林俊杰", "陶喆", "邓紫棋"]
 
@@ -1603,6 +1684,47 @@ private struct MoodAndMusicSheet: View {
                 }
 
                 Section {
+                    if !installedApps.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(installedApps) { app in
+                                    Button {
+                                        if let url = app.launchURL {
+                                            UIApplication.shared.open(url)
+                                        }
+                                    } label: {
+                                        Label("打开\(app.displayName)", systemImage: "arrow.up.right.square")
+                                            .font(.caption.weight(.medium))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(Color.indigo.opacity(0.12), in: Capsule())
+                                            .foregroundStyle(Color.indigo)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    Button {
+                        importFromClipboard()
+                    } label: {
+                        Label("从剪贴板导入（QQ音乐 / 网易云复制的分享）", systemImage: "doc.on.clipboard")
+                            .font(.subheadline.weight(.medium))
+                    }
+
+                    if let clipboardHint {
+                        Text(clipboardHint)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text(installedApps.isEmpty ? "联动手机音乐软件" : "本机已安装的音乐软件")
+                } footer: {
+                    Text("在 QQ音乐、网易云等 App 中点「复制链接」后回到这里一键导入，会自动匹配内置试听流以便在 App 内直接播放。")
+                }
+
+                Section {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
@@ -1698,9 +1820,9 @@ private struct MoodAndMusicSheet: View {
                         }
                     }
                 } header: {
-                    Text("在线曲库搜歌 & App 内播放")
+                    Text("在线曲库搜歌 & App 内播放（兜底曲库）")
                 } footer: {
-                    Text("接入 Apple 官方音乐曲库，支持实时搜歌、在 App 内直接播放试听，选定后回到「我的」卡片也可一键播放和分享。")
+                    Text("保留 Apple 官方音乐曲库作为通用兜底，支持直接搜歌并在 App 内试听播放，选定后回到「我的」卡片也可一键播放和分享。")
                 }
 
                 Section {
@@ -1730,9 +1852,46 @@ private struct MoodAndMusicSheet: View {
             }
             .navigationTitle("心情与音乐")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                installedApps = InstalledMusicApp.detectInstalled()
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func importFromClipboard() {
+        guard let raw = UIPasteboard.general.string,
+              let parsed = SharedMusicClipboardParser.parse(raw) else {
+            clipboardHint = "剪贴板里还没有歌曲分享内容，请先去 QQ音乐 / 网易云复制歌曲链接。"
+            return
+        }
+        var item = SharedSongItem(
+            title: parsed.title,
+            artist: parsed.artist,
+            link: parsed.link,
+            note: noteDraft
+        )
+        songDraft = item
+        onSaveSong(item)
+        clipboardHint = "已导入《\(item.title)》，正在匹配 App 内试听音源…"
+        let query = [parsed.title, parsed.artist].filter { !$0.isEmpty }.joined(separator: " ")
+        Task {
+            if let match = try? await MusicSearchService.search(term: query).first {
+                await MainActor.run {
+                    item.previewURL = match.previewUrl
+                    item.artworkURL = match.artworkUrl100
+                    if item.artist.isEmpty { item.artist = match.artistName }
+                    songDraft = item
+                    onSaveSong(item)
+                    clipboardHint = "已导入《\(item.title)》并匹配到内置试听音源，可直接点击播放。"
+                }
+            } else {
+                await MainActor.run {
+                    clipboardHint = "已导入《\(item.title)》，可点「音乐 App 打开」跳转原 App 播放。"
                 }
             }
         }
