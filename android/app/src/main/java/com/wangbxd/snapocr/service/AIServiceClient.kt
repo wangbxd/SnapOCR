@@ -301,7 +301,8 @@ object AIServiceClient {
     internal fun hasAbnormalWordGap(blocks: List<RecognizedTextBlock>, expected: String): Boolean {
         if (expected.length < 3 || !Regex("[\\p{IsHan}，。！？、]+").matches(expected) ||
             blocks.any { kotlin.math.abs(it.rotationDegrees) > 9f }) return false
-        val boxes = blocks.flatMap { it.charBoxes.filterNotNull() }.filter { !it.isEmpty }.sortedBy { it.left }
+        val boxes = blocks.flatMap { it.charBoxes.filterNotNull() }
+            .filter { it.width() > 0f && it.height() > 0f }.sortedBy { it.left }
         if (boxes.size < 3) return false
         val median = boxes.map { it.width() }.sorted()[boxes.size / 2]
         return boxes.zipWithNext().any { (left, right) ->

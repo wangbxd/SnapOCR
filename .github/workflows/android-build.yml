@@ -34,7 +34,13 @@ jobs:
       - name: Build SnapOCR Android APK
         working-directory: android
         run: |
-          gradle assembleDebug --no-daemon
+          build_log="$(mktemp)"
+          if ! gradle assembleDebug --no-daemon --console=plain 2>&1 | tee "$build_log"; then
+            while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done < <(sed -n '/^e: /p' "$build_log" | head -20)
+            exit 1
+          fi
           config=app/build/generated/source/buildConfig/debug/com/wangbxd/snapocr/BuildConfig.java
           grep -F "public static final boolean PHONE_AUTH_ENABLED = ${SNAPOCR_PHONE_AUTH_ENABLED};" "$config"
 

@@ -152,7 +152,8 @@ private fun rememberImageModels(store: AIProviderStore, provider: AIProviderKind
             }
         }
     }
-    return models to { reload++ }
+    val refresh: () -> Unit = { reload++ }
+    return models to refresh
 }
 
 @Composable
