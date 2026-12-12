@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     env:
       SNAPOCR_PHONE_AUTH_ENABLED: ${{ vars.SNAPOCR_PHONE_AUTH_ENABLED != 'false' && 'true' || 'false' }}
     steps:
