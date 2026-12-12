@@ -35,7 +35,15 @@ struct TextEditSheet: View {
     @State private var newText: String
     @State private var engineMode: ImageEditEngineMode = .local
     @State private var analyzeStyle = false
-    @State private var fallbackProvider: AIProviderKind?
+    @State private var alternateProvider: AIProviderKind?
+    @State private var alternateModel: String?
+    @State private var imageModelCatalogs: [AIProviderKind: [String]] = [:]
+    @State private var loadingCatalogs: Set<AIProviderKind> = []
+    @State private var useAIFallback = false
+    @State private var recommendations: [String] = []
+    @State private var analyzingRecommendations = false
+    @State private var recommendationTask: Task<Void, Never>?
+    @State private var lastWholeRequest: (image: UIImage, instruction: String)?
     @State private var autoMatchStyle = true
     @State private var onlyReplaceChangedPart: Bool = true
     @State private var fontSizeScale: Double = 1.0
@@ -151,10 +159,19 @@ struct TextEditSheet: View {
         !aiStore.apiKey(for: activeProvider).isEmpty
     }
 
-    private var fallbackOptions: [AIProviderKind] {
-        AIProviderKind.allCases.filter {
-            $0 != activeProvider && $0.supportsImageEditing && !aiStore.apiKey(for: $0).isEmpty
-        }
+    private var configuredEditors: [AIProviderKind] {
+        AIProviderKind.allCases.filter { $0.supportsImageEditing && !aiStore.apiKey(for: $0).isEmpty }
+    }
+
+    private var localFallbackProvider: AIProviderKind? {
+        configuredEditors.contains(activeProvider) ? activeProvider : configuredEditors.first
+    }
+
+    private var backupConfig: AIProviderConfig? {
+        guard let alternateProvider, configuredEditors.contains(alternateProvider) else { return nil }
+        var config = aiStore.config(for: alternateProvider)
+        if let alternateModel { config.imageEditModel = alternateModel }
+        return alternateProvider != activeProvider || config.imageEditModel != activeEditConfig.imageEditModel ? config : nil
     }
 
     private var currentStyle: TextReplacementStyle {
@@ -284,6 +301,7 @@ struct TextEditSheet: View {
             .onDisappear {
                 previewTask?.cancel()
                 aiTask?.cancel()
+                recommendationTask?.cancel()
             }
         }
     }
@@ -357,6 +375,19 @@ struct TextEditSheet: View {
                         }
 
                         if engineMode == .local {
+                            if let localFallbackProvider {
+                                Toggle("本地核验失败时用 AI 兜底", isOn: $useAIFallback)
+                                    .disabled(isPreparingLocal)
+                                if useAIFallback {
+                                    Text("仅在本地生成失败或文字核验未通过时，向 \(localFallbackProvider.displayName) 发送局部图，最多重绘两次。")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Button("用 AI 重做这行", systemImage: "wand.and.stars") {
+                                    startLocalFallback()
+                                }
+                                .disabled(newText.isEmpty || newText == block.currentText || isPreparingLocal)
+                            }
                             Text("适合平面印刷字极速修改；浮雕/凹凸/金属反光等立体材质建议切至「AI 无痕精修」。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -572,6 +603,15 @@ struct TextEditSheet: View {
                     in: sourceImage, target: block, newText: text, style: style
                 )
                 try Task.checkCancellation()
+                if useAIFallback && !continueWithAI && !configuredEditors.isEmpty && text != block.currentText {
+                    let valid = (try? await AIImageTextEditor.verifyLocalEdit(image, target: block, replacement: text)) ?? false
+                    try Task.checkCancellation()
+                    if !valid {
+                        isPreparingLocal = false
+                        startLocalFallback()
+                        return
+                    }
+                }
                 let result = ImageEditRevision(image: image, replacement: text, instruction: "",
                                                feedback: feedback, notice: nil)
                 revisions.append(result)
@@ -588,24 +628,43 @@ struct TextEditSheet: View {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                aiErrorMessage = error.localizedDescription
+                if useAIFallback && !continueWithAI && !configuredEditors.isEmpty && newText != block.currentText {
+                    isPreparingLocal = false
+                    startLocalFallback()
+                } else {
+                    aiErrorMessage = error.localizedDescription
+                }
             }
         }
     }
 
     @MainActor
-    private func runInlineAIEdit() {
-        guard canGenerate else { return }
+    private func startLocalFallback() {
+        if let configured = localFallbackProvider, configured != activeProvider {
+            provider = configured
+            preferredModel = nil
+        }
+        wholeImage = false
+        engineMode = .ai
+        runInlineAIEdit()
+    }
+
+    @MainActor
+    private func runInlineAIEdit(retry: Bool = false) {
+        let last = retry && wholeImage ? lastWholeRequest : nil
+        guard canGenerate || (last != nil && !isRunningAI && activeProvider.supportsImageEditing && hasActiveAPIKey) else { return }
         isRunningAI = true
         aiErrorMessage = nil
         aiProgressText = "正在调用 \(activeProvider.displayName) 重绘…"
 
         let isWholeImage = wholeImage
-        let base = isWholeImage ? selectedBase : sourceImage
+        let base = last?.image ?? (isWholeImage ? selectedBase : sourceImage)
         let config = activeEditConfig
         let replacement = newText
         let style = currentStyle
-        let instruction = aiStyleInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let instruction = last?.instruction ?? aiStyleInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isWholeImage { lastWholeRequest = (base, instruction) }
+        let backup = backupConfig
         let clock = ContinuousClock()
         let startedAt = clock.now
         var feedback = EditFeedbackRecord(engine: "AI")
@@ -628,7 +687,7 @@ struct TextEditSheet: View {
         let editor = AIImageTextEditor(
             store: aiStore,
             analyzeStyle: analyzeStyle,
-            fallbackProvider: fallbackProvider.flatMap { fallbackOptions.contains($0) ? $0 : nil },
+            fallbackConfig: backup,
             configOverride: config,
             styleInstruction: instruction,
             onModelUsed: { used in
@@ -647,9 +706,20 @@ struct TextEditSheet: View {
             do {
                 let edited: UIImage
                 if isWholeImage {
-                    edited = try await AIServiceClient.editWholeImage(
-                        image: base, instruction: instruction, config: config, apiKey: apiKey
-                    )
+                    do {
+                        edited = try await AIServiceClient.editWholeImage(
+                            image: base, instruction: instruction, config: config, apiKey: apiKey
+                        )
+                    } catch {
+                        try Task.checkCancellation()
+                        guard let backup else { throw error }
+                        feedback.provider = backup.provider.displayName
+                        feedback.model = backup.imageEditModel
+                        aiProgressText = "正在使用备用模型重试…"
+                        edited = try await AIServiceClient.editWholeImage(
+                            image: base, instruction: instruction, config: backup, apiKey: aiStore.apiKey(for: backup.provider)
+                        )
+                    }
                 } else {
                     edited = try await editor.replaceText(in: base, target: block, newText: replacement, style: style)
                 }
@@ -805,16 +875,161 @@ struct TextEditSheet: View {
         return UIImage(cgImage: croppedCG, scale: image.scale, orientation: .up)
     }
 
+    private var editModelControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("修图服务商", selection: Binding(get: { activeProvider }, set: {
+                provider = $0
+                preferredModel = nil
+            })) {
+                ForEach(AIProviderKind.allCases.filter { $0.supportsImageEditing || $0 == activeProvider }) { kind in
+                    Text(kind.displayName).tag(kind)
+                }
+            }
+            .pickerStyle(.menu)
+            Picker("修图模型", selection: Binding(get: { activeEditConfig.imageEditModel }, set: { preferredModel = $0 })) {
+                ForEach(models(for: activeProvider, selected: activeEditConfig.imageEditModel), id: \.self) { model in
+                    Text(model).tag(model)
+                }
+            }
+            .pickerStyle(.menu)
+            if hasActiveAPIKey {
+                Button("刷新模型列表", systemImage: "arrow.clockwise") {
+                    Task { await fetchImageModels(activeProvider) }
+                }
+                .font(.caption)
+                .disabled(loadingCatalogs.contains(activeProvider))
+            }
+
+            if !configuredEditors.isEmpty {
+                Menu {
+                    Button(wholeImage ? "不自动重试" : "原模型重试") {
+                        alternateProvider = nil
+                        alternateModel = nil
+                    }
+                    ForEach(configuredEditors) { kind in
+                        let saved = aiStore.config(for: kind).imageEditModel
+                        Menu(kind.displayName) {
+                            ForEach(models(for: kind, selected: saved), id: \.self) { model in
+                                Button(model) {
+                                    alternateProvider = kind
+                                    alternateModel = model
+                                }
+                            }
+                            Button("刷新这个服务商的模型") { Task { await fetchImageModels(kind) } }
+                        }
+                    }
+                } label: {
+                    Label(backupConfig.map { "备用模型 · \($0.imageEditModel)" } ??
+                        (wholeImage ? "备用模型 · 未选" : "备用模型 · 原模型重试"), systemImage: "arrow.triangle.branch")
+                        .font(.subheadline)
+                }
+
+                if let backupConfig {
+                    Text("当前请求失败\(wholeImage ? "" : "或文字核验未通过")时，会用 \(backupConfig.provider.displayName) 的备用模型重试。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .disabled(isRunningAI || isPreparingLocal)
+        .task(id: activeProvider) {
+            if imageModelCatalogs[activeProvider] == nil { await fetchImageModels(activeProvider) }
+        }
+    }
+
+    private func models(for provider: AIProviderKind, selected: String) -> [String] {
+        let saved = aiStore.config(for: provider).imageEditModel
+        return Set((imageModelCatalogs[provider] ?? []).filter { !ModelCategory.isOlderSnapshot($0) } + [saved, selected])
+            .filter { !$0.isEmpty }.sorted()
+    }
+
+    @MainActor
+    private func fetchImageModels(_ provider: AIProviderKind) async {
+        let key = aiStore.apiKey(for: provider)
+        guard !key.isEmpty, loadingCatalogs.insert(provider).inserted else { return }
+        defer { loadingCatalogs.remove(provider) }
+        do {
+            let catalog = try await AIServiceClient.fetchAvailableModels(config: aiStore.config(for: provider), apiKey: key)
+            try Task.checkCancellation()
+            imageModelCatalogs[provider] = catalog.imageModels
+        } catch {
+            // Keep the configured models available when the catalog endpoint fails.
+        }
+    }
+
+    private var editSuggestions: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(Set(recommendations)).sorted(), id: \.self) { suggestion in
+                Button {
+                    let current = aiStyleInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !current.contains(suggestion) else { return }
+                    aiStyleInstruction = current.isEmpty ? suggestion : current + "\n" + suggestion
+                } label: {
+                    Label(suggestion, systemImage: "plus.circle")
+                        .multilineTextAlignment(.leading)
+                }
+                .font(.subheadline)
+            }
+            Button(analyzingRecommendations ? "正在分析图片…" : "用 AI 分析图片并建议", systemImage: "sparkles") {
+                analyzeCurrentImage()
+            }
+            .font(.caption)
+            .disabled(!hasActiveAPIKey || analyzingRecommendations)
+            if hasActiveAPIKey {
+                Text("点击后会将当前图片发送给所选服务商的视觉模型。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .disabled(isRunningAI || isPreparingLocal)
+        .task(id: ObjectIdentifier(selectedBase)) {
+            recommendationTask?.cancel()
+            let base = selectedBase
+            let suggestions = await localSuggestions(for: base)
+            if !Task.isCancelled, selectedBase === base { recommendations = suggestions }
+        }
+    }
+
+    private func localSuggestions(for image: UIImage) async -> [String] {
+        let editedText = revisions.last(where: { $0.image === image })?.replacement
+        guard let result = try? await TextRecognizer.recognize(from: image), !Task.isCancelled else {
+            return ["改善主体清晰度和光线，保留原有构图与内容。"]
+        }
+        if let editedText, AIImageTextEditor.hasAbnormalWordGap(result.blocks, expected: editedText) {
+            return ["把「\(editedText)」中的异常空白合拢，保留原字形和其余内容。"]
+        }
+        var suggestions: [String] = []
+        if let editedText {
+            suggestions.append("核对「\(editedText)」，修复缺字和留白，让文字自然紧接。")
+        }
+        if result.blocks.contains(where: { abs($0.rotationAngle) > 0.12 }) {
+            suggestions.append("校正画面中文字区域的倾斜，保留原文字和标识。")
+        }
+        if let text = result.blocks.first?.currentText {
+            suggestions.append("增强「\(text.prefix(24))」所在区域的清晰度，保留原有文字。")
+        }
+        return suggestions.isEmpty ? ["改善主体清晰度和光线，保留原有构图与内容。"] : suggestions
+    }
+
+    @MainActor
+    private func analyzeCurrentImage() {
+        let base = selectedBase
+        let config = activeEditConfig
+        let key = aiStore.apiKey(for: config.provider)
+        analyzingRecommendations = true
+        recommendationTask = Task {
+            defer { analyzingRecommendations = false }
+            do {
+                let result = try await AIServiceClient.suggestImageEdits(image: base, config: config, apiKey: key)
+                try Task.checkCancellation()
+                if selectedBase === base { recommendations.append(contentsOf: result) }
+            } catch {
+                if !Task.isCancelled { aiErrorMessage = "视觉分析暂不可用，可使用本机建议或直接输入要求。" }
+            }
+        }
+    }
+
     private var aiEngineStatusCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(activeProvider.supportsImageEditing && hasActiveAPIKey ? Color.green : Color.orange)
-                    .frame(width: 8, height: 8)
-                Text("当前服务商：\(activeProvider.displayName)")
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-            }
+            editModelControls
 
             if !activeProvider.supportsImageEditing {
                 Text("\(activeProvider.displayName) 暂不支持直接修图，请切换至「豆包（火山引擎）」或「ChatGPT」。")
@@ -849,10 +1064,6 @@ struct TextEditSheet: View {
                 }
             }
 
-            Text("当前模型：\(activeEditConfig.imageEditModel)")
-                .font(.subheadline)
-                .textSelection(.enabled)
-
             if let revision, let model = revision.feedback.model, let used = revision.feedback.provider {
                 Text("预览由 \(used) · \(model) 生成")
                     .font(.caption)
@@ -868,6 +1079,11 @@ struct TextEditSheet: View {
                 .disabled(isRunningAI)
 
             if wholeImage {
+                editSuggestions
+                if lastWholeRequest != nil {
+                    Button("用当前模型重试上一轮", systemImage: "arrow.clockwise") { runInlineAIEdit(retry: true) }
+                        .disabled(isRunningAI || !hasActiveAPIKey || !activeProvider.supportsImageEditing)
+                }
                 Text("整张图和要求将发送至当前服务商。在历史中选一版，可从该版本继续修改。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -881,19 +1097,6 @@ struct TextEditSheet: View {
                 Toggle("视觉风格诊断（额外调用模型）", isOn: $analyzeStyle)
                     .disabled(!activeProvider.supportsImageEditing || !hasActiveAPIKey)
 
-                if !fallbackOptions.isEmpty && activeProvider.supportsImageEditing && hasActiveAPIKey {
-                    Picker("重试时使用", selection: $fallbackProvider) {
-                        Text("当前服务商").tag(nil as AIProviderKind?)
-                        ForEach(fallbackOptions) { provider in
-                            Text(provider.displayName).tag(Optional(provider))
-                        }
-                    }
-                    if let fallbackProvider, fallbackOptions.contains(fallbackProvider) {
-                        Text("首次重绘失败或核验未通过时，局部图会发送至 \(fallbackProvider.displayName)。")
-                            .font(.caption)
-                            .foregroundStyle(Color.secondary)
-                    }
-                }
             }
 
             HStack(spacing: 8) {
@@ -902,7 +1105,7 @@ struct TextEditSheet: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "sparkles")
-                        Text("配置 / 切换 AI")
+                        Text("管理 API Key")
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)

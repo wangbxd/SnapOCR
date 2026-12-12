@@ -81,6 +81,7 @@ import com.wangbxd.snapocr.service.AIProviderStore
 import com.wangbxd.snapocr.service.AIServiceClient
 import com.wangbxd.snapocr.service.EditFeedback
 import com.wangbxd.snapocr.service.ImageTextEditor
+import com.wangbxd.snapocr.service.TextRecognizerService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -119,6 +120,42 @@ internal fun ImageVersionStrip(original: Bitmap, canvas: Bitmap, versions: List<
 
 
 @Composable
+private fun EditModelMenu(title: String, selected: String, options: List<String>,
+                          enabled: Boolean = true, refresh: (() -> Unit)? = null, choose: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }, enabled = enabled) { Text("$title · $selected") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.distinct().filter { it.isNotBlank() }.forEach { item ->
+                DropdownMenuItem(text = { Text(item) }, onClick = { choose(item); open = false })
+            }
+            if (refresh != null) {
+                DropdownMenuItem(text = { Text("刷新模型列表") }, onClick = { open = false; refresh() })
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberImageModels(store: AIProviderStore, provider: AIProviderKind): Pair<List<String>, () -> Unit> {
+    var models by remember(provider) { mutableStateOf(emptyList<String>()) }
+    var reload by remember { mutableIntStateOf(0) }
+    val key = store.getApiKey(provider)
+    LaunchedEffect(provider, key, reload) {
+        if (key.isNotBlank()) {
+            try {
+                models = AIServiceClient.fetchAvailableModels(store.getConfig(provider), key).imageModels
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Leave saved model choices available on catalog errors.
+            }
+        }
+    }
+    return models to { reload++ }
+}
+
+@Composable
 internal fun WholeImageEditDialog(
     source: Bitmap,
     original: Bitmap,
@@ -134,9 +171,11 @@ internal fun WholeImageEditDialog(
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     var providerOverride by remember { mutableStateOf(preferredConfig?.provider) }
-    var preservePreferredModel by remember { mutableStateOf(true) }
+    var chosenModel by remember { mutableStateOf(preferredConfig?.imageEditModel) }
     val provider = providerOverride ?: store.selectedProvider
-    val config = if (preservePreferredModel && preferredConfig != null && preferredConfig.provider == provider) preferredConfig else store.getConfig(provider)
+    val savedConfig = store.getConfig(provider)
+    val config = savedConfig.copy(imageEditModel = chosenModel ?: savedConfig.imageEditModel)
+    val (modelOptions, reloadModels) = rememberImageModels(store, provider)
     val key = store.getApiKey(provider)
     var instruction by remember { mutableStateOf("") }
     var selected by remember { mutableIntStateOf(-2) }
@@ -145,6 +184,48 @@ internal fun WholeImageEditDialog(
     var showProviders by remember { mutableStateOf(false) }
     val revision = versions.getOrNull(selected)
     val preview = revision?.image ?: if (selected == -1) original else source
+
+    var suggestions by remember(preview) { mutableStateOf(emptyList<String>()) }
+    var analyzing by remember(preview) { mutableStateOf(false) }
+    var lastPrompt by remember { mutableStateOf<Pair<Bitmap, String>?>(null) }
+
+    LaunchedEffect(preview) {
+        try {
+            val ocr = TextRecognizerService.recognize(preview)
+            val text = ocr.blocks.firstOrNull()?.currentText
+            suggestions = if (ocr.blocks.any { AIServiceClient.hasAbnormalWordGap(listOf(it), it.currentText) }) {
+                listOf("合拢图中文字的异常空白，保留其余内容与背景。")
+            } else if (text != null) {
+                listOf("增强「${text.take(24)}」所在区域的清晰度，保留原文字和构图。")
+            } else listOf("改善主体清晰度与光线，保留原有构图。")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            suggestions = listOf("改善主体清晰度与光线，保留原有构图。")
+        }
+    }
+
+    fun generate(base: Bitmap, prompt: String) {
+        if (running || prompt.isBlank()) return
+        focus.clearFocus()
+        running = true
+        error = null
+        lastPrompt = base to prompt
+        scope.launch {
+            try {
+                val image = AIServiceClient.editWholeImage(base, prompt, config, key)
+                onGenerated(ImageEditVersion(image, prompt, EditFeedback(
+                    engine = "AI", provider = provider.displayName, model = config.imageEditModel, ocr = "not_applicable"
+                )))
+                selected = versions.size
+                instruction = ""
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = failure.message ?: "整图精修失败"
+            } finally { running = false }
+        }
+    }
 
     androidx.compose.material3.AlertDialog(
         modifier = Modifier.imePadding(),
@@ -160,14 +241,17 @@ internal fun WholeImageEditDialog(
                         AIProviderKind.entries.filter { it.supportsImageEditing }.forEach { item ->
                             DropdownMenuItem(text = { Text(item.displayName) }, onClick = {
                                 providerOverride = item
+                                chosenModel = null
                                 showProviders = false
                             })
                         }
                     }
                 }
-                Text("模型：${config.imageEditModel}")
-                TextButton(onClick = { providerOverride = null; preservePreferredModel = false; onConfigure() }, enabled = !running) {
-                    Text("配置修图模型")
+                EditModelMenu("修图模型", config.imageEditModel,
+                    listOf(config.imageEditModel, savedConfig.imageEditModel) + modelOptions, !running,
+                    if (key.isNotBlank()) reloadModels else null) { chosenModel = it }
+                TextButton(onClick = { providerOverride = null; chosenModel = null; onConfigure() }, enabled = !running) {
+                    Text("管理 API Key")
                 }
                 if (provider.supportsImageEditing && key.isNotBlank()) {
                     Text("整张图和要求将发送给当前服务商。")
@@ -182,6 +266,32 @@ internal fun WholeImageEditDialog(
                     maxLines = 4,
                     enabled = !running
                 )
+                suggestions.distinct().forEach { suggestion ->
+                    TextButton(enabled = !running, onClick = {
+                        if (!instruction.contains(suggestion)) {
+                            instruction = listOf(instruction.trim(), suggestion).filter { it.isNotEmpty() }.joinToString("\n")
+                        }
+                    }) { Text(suggestion) }
+                }
+                if (key.isNotBlank()) {
+                    TextButton(enabled = !running && !analyzing, onClick = {
+                        analyzing = true
+                        scope.launch {
+                            try {
+                                suggestions = suggestions + AIServiceClient.suggestImageEdits(preview, config, key)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                error = "视觉分析暂不可用，可使用本机建议或输入要求。"
+                            } finally { analyzing = false }
+                        }
+                    }) { Text(if (analyzing) "正在分析图片…" else "发送当前图片给视觉模型生成建议") }
+                }
+                lastPrompt?.let { (base, prompt) ->
+                    TextButton(onClick = { generate(base, prompt) }, enabled = !running && provider.supportsImageEditing && key.isNotBlank()) {
+                        Text("用当前模型重试上一轮")
+                    }
+                }
                 if (versions.isNotEmpty()) {
                     ImageVersionStrip(original, source, versions, selected, enabled = !running) { selected = it }
                 }
@@ -199,28 +309,7 @@ internal fun WholeImageEditDialog(
         },
         confirmButton = {
             Button(
-                onClick = {
-                    val prompt = instruction.trim()
-                    focus.clearFocus()
-                    running = true
-                    error = null
-                    scope.launch {
-                        try {
-                            val image = AIServiceClient.editWholeImage(preview, prompt, config, key)
-                            onGenerated(ImageEditVersion(image, prompt, EditFeedback(
-                                engine = "AI", provider = provider.displayName, model = config.imageEditModel, ocr = "not_applicable"
-                            )))
-                            selected = versions.size
-                            instruction = ""
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            error = failure.message ?: "整图精修失败"
-                        } finally {
-                            running = false
-                        }
-                    }
-                },
+                onClick = { generate(preview, instruction.trim()) },
                 enabled = !configuring && !running && instruction.isNotBlank() && provider.supportsImageEditing && key.isNotBlank()
             ) { Text(if (revision == null) "开始精修" else "继续修改") }
         },
@@ -245,22 +334,32 @@ fun TextEditDialog(
     onOpenGuide: () -> Unit,
     initialText: String? = null,
     preferences: PersonalEditPreferences? = null,
-    onApply: (String, TextReplacementStyle, ImageEditEngineMode, Boolean, AIProviderKind?, AIProviderConfig) -> Unit
+    startInAI: Boolean = false,
+    onApply: (String, TextReplacementStyle, ImageEditEngineMode, Boolean, AIProviderConfig?, AIProviderConfig, Boolean) -> Unit
 ) {
-    val provider = preferences?.provider ?: aiStore.selectedProvider
-    val config = aiStore.getConfig(provider).let {
-        val model = preferences?.model.orEmpty()
-        if (model.isBlank() || (provider == AIProviderKind.OPENAI && model == "gpt-image-1")) it else it.copy(imageEditModel = model)
-    }
+    var provider by remember { mutableStateOf(preferences?.provider ?: aiStore.selectedProvider) }
+    var chosenLocalModel by remember { mutableStateOf(preferences?.model) }
+    val saved = aiStore.getConfig(provider)
+    val config = saved.copy(imageEditModel = chosenLocalModel?.takeUnless {
+        it.isBlank() || (provider == AIProviderKind.OPENAI && it == "gpt-image-1")
+    } ?: saved.imageEditModel)
+    val (modelOptions, refreshModels) = rememberImageModels(aiStore, provider)
     val hasKey = aiStore.getApiKey(provider).isNotBlank()
     var newText by remember(block.id, initialText) { mutableStateOf(initialText ?: block.currentText) }
     var engineMode by remember {
-        mutableStateOf(if (initialText == null && preferences?.preferAI == true && hasKey) ImageEditEngineMode.AI
+        mutableStateOf(if (startInAI || (initialText == null && preferences?.preferAI == true && hasKey)) ImageEditEngineMode.AI
             else ImageEditEngineMode.LOCAL)
     }
     var analyzeStyle by remember { mutableStateOf(preferences?.analyzeStyle ?: false) }
-    var fallbackProvider by remember { mutableStateOf<AIProviderKind?>(null) }
-    var showFallbackMenu by remember { mutableStateOf(false) }
+    var backupProvider by remember { mutableStateOf<AIProviderKind?>(null) }
+    var backupModel by remember { mutableStateOf<String?>(null) }
+    var verifyWithAI by remember { mutableStateOf(false) }
+    val configured = AIProviderKind.entries.filter { it.supportsImageEditing && aiStore.getApiKey(it).isNotBlank() }
+    val effectiveProvider = if (provider in configured) provider else configured.firstOrNull()
+    val backupConfig = backupProvider?.let { kind ->
+        val backup = aiStore.getConfig(kind)
+        backup.copy(imageEditModel = backupModel ?: backup.imageEditModel)
+    }
     var style by remember {
         mutableStateOf(TextReplacementStyle(autoMatchStyle = preferences?.autoMatchStyle ?: true,
             fontFamily = ReplacementFontFamily.entries.firstOrNull { it.label == preferences?.font } ?: ReplacementFontFamily.SANS))
@@ -297,7 +396,11 @@ fun TextEditDialog(
                     },
                     actions = {
                         Button(
-                            onClick = { onApply(newText, style, engineMode, analyzeStyle, fallbackProvider, config) },
+                            onClick = {
+                                val chosenConfig = if (engineMode == ImageEditEngineMode.LOCAL && verifyWithAI &&
+                                    effectiveProvider != null && effectiveProvider != provider) aiStore.getConfig(effectiveProvider) else config
+                                onApply(newText, style, engineMode, analyzeStyle, backupConfig, chosenConfig, verifyWithAI)
+                            },
                             enabled = newText.trim().isNotEmpty(),
                             modifier = Modifier.padding(end = 8.dp)
                         ) { Text("预览结果") }
@@ -448,32 +551,25 @@ fun TextEditDialog(
                             )
                             ToggleRow("视觉风格诊断（额外调用模型）", analyzeStyle) { analyzeStyle = it }
                             Text("应用前核对重绘文字，最多调用两次图像模型。", fontSize = 12.sp, color = Color.Gray)
-                            val backups = AIProviderKind.entries.filter {
-                                it != provider && it.supportsImageEditing && aiStore.getApiKey(it).isNotBlank()
+                            EditModelMenu("修图服务商", provider.displayName,
+                                AIProviderKind.entries.filter { it.supportsImageEditing }.map { it.displayName }) { label ->
+                                provider = AIProviderKind.entries.first { it.displayName == label }
+                                chosenLocalModel = null
                             }
-                            if (backups.isNotEmpty() && provider.supportsImageEditing && hasKey) {
-                                val selected = fallbackProvider?.takeIf { it in backups }
-                                Box {
-                                    OutlinedButton(onClick = { showFallbackMenu = true }) {
-                                        Text("重试时使用 ${selected?.displayName ?: "当前服务商"}")
-                                    }
-                                    DropdownMenu(expanded = showFallbackMenu, onDismissRequest = { showFallbackMenu = false }) {
-                                        DropdownMenuItem(
-                                            text = { Text("当前服务商") },
-                                            onClick = { fallbackProvider = null; showFallbackMenu = false }
-                                        )
-                                        backups.forEach { backup ->
-                                            DropdownMenuItem(
-                                                text = { Text(backup.displayName) },
-                                                onClick = { fallbackProvider = backup; showFallbackMenu = false }
-                                            )
-                                        }
-                                    }
-                                }
-                                if (selected != null) {
-                                    Text("首次重绘失败或核验未通过时，局部图会发送至 ${selected.displayName}。",
-                                        fontSize = 12.sp, color = Color.Gray)
-                                }
+                            EditModelMenu("修图模型", config.imageEditModel,
+                                listOf(config.imageEditModel, saved.imageEditModel) + modelOptions,
+                                refresh = if (hasKey) refreshModels else null) { chosenLocalModel = it }
+                            EditModelMenu("备用服务商", backupProvider?.displayName ?: "重试原模型",
+                                listOf("重试原模型") + configured.map { it.displayName }) { label ->
+                                backupProvider = configured.firstOrNull { it.displayName == label }
+                                backupModel = null
+                            }
+                            backupProvider?.let { backup ->
+                                val (available, reload) = rememberImageModels(aiStore, backup)
+                                val savedBackup = aiStore.getConfig(backup).imageEditModel
+                                EditModelMenu("备用模型", backupModel ?: savedBackup,
+                                    listOf(savedBackup) + available, refresh = reload) { backupModel = it }
+                                Text("首次失败或核验未通过时，局部图会发送到 ${backup.displayName}。", fontSize = 12.sp)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = onOpenAISettings, modifier = Modifier.weight(1f)) {
@@ -485,6 +581,11 @@ fun TextEditDialog(
                             }
                         }
                     } else {
+                        if (effectiveProvider != null) {
+                            ToggleRow("本地核验失败时用 AI 兜底", verifyWithAI) { verifyWithAI = it }
+                            if (verifyWithAI) Text("核验失败会把局部图发送给 ${effectiveProvider.displayName}。", fontSize = 12.sp)
+                            TextButton(onClick = { engineMode = ImageEditEngineMode.AI }) { Text("用 AI 重做这行") }
+                        }
                         ToggleRow("自动匹配原字的粗细、描边与斜度", style.autoMatchStyle) {
                             style = style.copy(autoMatchStyle = it)
                             hasUserEdited = true

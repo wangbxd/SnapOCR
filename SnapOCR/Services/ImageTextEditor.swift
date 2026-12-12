@@ -422,7 +422,7 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
 
         let oldChars = Array(target.originalText)
         let newChars = Array(newText)
-        guard target.charBoxes.count == oldChars.count, oldChars.count >= 2 else {
+        guard oldChars.count == newChars.count, target.charBoxes.count == oldChars.count, oldChars.count >= 2 else {
             return (fullRect, newText)
         }
 
@@ -787,6 +787,7 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
     let store: AIProviderStore
     var analyzeStyle = false
     var fallbackProvider: AIProviderKind? = nil
+    var fallbackConfig: AIProviderConfig? = nil
     var configOverride: AIProviderConfig? = nil
     var styleInstruction = ""
     var onModelUsed: @MainActor (AIProviderConfig) -> Void = { _ in }
@@ -829,15 +830,15 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
         if !styleInstruction.isEmpty {
             prompt = "风格微调要求：\(styleInstruction.prefix(120))。\n" + prompt
         }
-        let backup = fallbackProvider.flatMap { provider -> AIProviderConfig? in
+        let backup = fallbackConfig ?? fallbackProvider.flatMap { provider -> AIProviderConfig? in
             guard provider != config.provider, provider.supportsImageEditing,
                   !store.apiKey(for: provider).isEmpty else { return nil }
             return store.config(for: provider)
         }
         let expected = newText.precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
         var recognized = ""
-        var lastCandidate: (image: UIImage, config: AIProviderConfig, recognized: String)?
-        let totalAttempts = backup != nil ? 2 : 1
+        var lastCandidate: (image: UIImage, config: AIProviderConfig, recognized: String, spacingIssue: Bool)?
+        let totalAttempts = 2
         for attempt in 0..<totalAttempts {
             try Task.checkCancellation()
             let attemptConfig = attempt == 1 ? (backup ?? config) : config
@@ -859,13 +860,12 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
                 )
             } catch {
                 try Task.checkCancellation()
-                if attempt == 0, backup != nil { continue }
+                if attempt == 0 { continue }
                 if let lastCandidate {
                     await onModelUsed(lastCandidate.config)
-                    let note = lastCandidate.recognized.isEmpty
-                        ? "设备 OCR 读不清重绘文字，请放大核对后决定是否应用。"
-                        : "OCR 回读为「\(lastCandidate.recognized.prefix(60))」，与目标略有差异，请肉眼确认效果，可直接使用或点击重新生成。"
-                    throw ImageTextEditError.needsUserConfirmation(lastCandidate.image, note)
+                    throw ImageTextEditError.needsUserConfirmation(lastCandidate.image, Self.verificationNotice(
+                        recognized: lastCandidate.recognized, spacingIssue: lastCandidate.spacingIssue
+                    ))
                 }
                 throw error
             }
@@ -873,30 +873,72 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
             let composed: UIImage
             do {
                 composed = try edit.composite(output, onto: upright)
-            } catch ImageTextEditError.misalignedResult where attempt == 0 && backup != nil {
-                continue
+            } catch {
+                try Task.checkCancellation()
+                if attempt == 0 { continue }
+                if lastCandidate != nil { break }
+                throw error
             }
             await onProgress("核对重绘文字…")
+            var spacingIssue = false
             do {
                 let preview = try edit.verificationImage(from: composed)
-                recognized = try await TextRecognizer.recognize(from: preview, forVerification: true).fullText
-            } catch TextRecognitionError.noTextFound {
+                let verification = try await TextRecognizer.recognize(from: preview, forVerification: true)
+                recognized = verification.fullText
+                spacingIssue = newText.count < target.currentText.count &&
+                    Self.hasAbnormalWordGap(verification.blocks, expected: newText)
+            } catch {
+                try Task.checkCancellation()
                 recognized = ""
             }
             try Task.checkCancellation()
-            if recognized.precomposedStringWithCanonicalMapping.filter({ !$0.isWhitespace }) == expected {
+            if !spacingIssue, recognized.precomposedStringWithCanonicalMapping.filter({ !$0.isWhitespace }) == expected {
                 return composed
             }
-            lastCandidate = (composed, attemptConfig, recognized)
+            lastCandidate = (composed, attemptConfig, recognized, spacingIssue)
         }
         if let lastCandidate {
-            let note = lastCandidate.recognized.isEmpty
-                ? "设备 OCR 读不清重绘文字，请放大核对后决定是否应用或重新生成。"
-                : "OCR 回读为「\(lastCandidate.recognized.prefix(60))」，与目标略有差异，请肉眼确认效果，满意可直接应用，不满意可点击重新生成。"
-            throw ImageTextEditError.needsUserConfirmation(lastCandidate.image, note)
+            await onModelUsed(lastCandidate.config)
+            throw ImageTextEditError.needsUserConfirmation(lastCandidate.image, Self.verificationNotice(
+                recognized: lastCandidate.recognized, spacingIssue: lastCandidate.spacingIssue
+            ))
         }
         throw ImageTextEditError.textVerificationFailed(recognized)
     }
+
+    private static func verificationNotice(recognized: String, spacingIssue: Bool) -> String {
+        if spacingIssue { return "检测到删字位置仍有明显空白，可更换模型重新生成。" }
+        if recognized.isEmpty { return "设备 OCR 未读清重绘文字，可更换模型重试或放大核对。" }
+        return "OCR 回读为「\(recognized.prefix(60))」，与目标有差异，请核对或更换模型重试。"
+    }
+
+    static func verifyLocalEdit(_ image: UIImage, target: RecognizedTextBlock, replacement: String) async throws -> Bool {
+        let region = try AITextEditRegion(image: image, target: target, newText: replacement)
+        let preview = try region.verificationImage(from: image)
+        do {
+            let verification = try await TextRecognizer.recognize(from: preview, forVerification: true)
+            let expected = replacement.precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
+            let actual = verification.fullText.precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
+            return actual == expected && (replacement.count >= target.currentText.count ||
+                !hasAbnormalWordGap(verification.blocks, expected: replacement))
+        } catch TextRecognitionError.noTextFound {
+            return false
+        }
+    }
+
+    static func hasAbnormalWordGap(_ blocks: [RecognizedTextBlock], expected: String) -> Bool {
+        guard expected.count > 2, expected.range(of: #"^[\p{Han}，。！？、]+$"#, options: .regularExpression) != nil,
+              blocks.allSatisfy({ abs($0.rotationAngle) < 0.15 }) else { return false }
+        let boxes = blocks.flatMap(\.charBoxes).filter { !$0.isEmpty }.sorted { $0.minX < $1.minX }
+        guard boxes.count >= 3 else { return false }
+        let widths = boxes.map(\.width).sorted()
+        let median = widths[widths.count / 2]
+        return zip(boxes, boxes.dropFirst()).contains { left, right in
+            abs(left.midY - right.midY) < max(left.height, right.height) * 0.5 &&
+                right.minX - left.maxX > median * 0.85
+        }
+    }
+
 }
 
 private struct AITextEditRegion {
@@ -939,24 +981,10 @@ private struct AITextEditRegion {
                     changed = edits.map { boxes[$0] }
                     locked = before.indices.filter { before[$0] == after[$0] && !changed.contains(boxes[$0]) }.map { boxes[$0] }
                 }
-            } else {
-                let prefix = zip(before, after).prefix(while: { $0.0 == $0.1 }).count
-                let suffix = zip(before.dropFirst(prefix).reversed(), after.dropFirst(prefix).reversed())
-                    .prefix(while: { $0.0 == $0.1 }).count
-                let oldRange = prefix..<(before.count - suffix)
-                let newRange = prefix..<(after.count - suffix)
-                let span = oldRange.reduce(CGRect.null) { $0.union(boxes[$1]) }
-                // A pure insertion has no OCR extent. Redraw the line to give it room.
-                if !span.isEmpty, oldRange.allSatisfy({ !boxes[$0].isEmpty }) {
-                    changed = [span]
-                    let edited = boxes[oldRange]
-                    locked = before.indices.filter { !oldRange.contains($0) && !edited.contains(boxes[$0]) }.map { boxes[$0] }
-                    let replacement = String(after[newRange].prefix(160))
-                    if !before.indices.contains(where: { !oldRange.contains($0) && edited.contains(boxes[$0]) }) {
-                        instruction += replacement.isEmpty ? "移除目标位置的原字。" : "仅在指定区域写入「\(replacement)」。"
-                    }
-                }
             }
+        }
+        if before.count != after.count {
+            instruction += "请重新排布整行文字，保持原行起点、字号与正常字距。删字后后续文字紧接前字，不能留下空位；清除行尾残留。"
         }
         let targets = changed.isEmpty ? [line] : changed
         self.targets = targets
@@ -968,7 +996,7 @@ private struct AITextEditRegion {
         }.joined(separator: "、")
         prompt = """
         \(instruction) 目标中心坐标（以左上为原点、1024×1024）：\(regions)。
-        只编辑目标位置，逐字模仿相邻原字的字形、字重、斜切、描边、阴影、材质、曲面和反光。严格保持画布尺寸比例、原始构图、位置和周边背景，不移动其他文字。
+        只编辑目标位置，逐字模仿相邻原字的字形、字重、斜切、描边、阴影、材质、曲面和反光。严格保持画布尺寸比例、原始构图、位置和周边背景，不移动目标行之外的文字。
         """
     }
 

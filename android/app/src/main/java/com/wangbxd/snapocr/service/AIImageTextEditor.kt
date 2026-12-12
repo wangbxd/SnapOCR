@@ -42,28 +42,17 @@ internal class AIImageTextEditor(source: Bitmap, target: RecognizedTextBlock, ne
         var changed = emptyList<RectF>()
         var locked = emptyList<RectF>()
         var instruction = "把原文「${before.take(160)}」改为「${newText.take(160)}」。"
-        if (before == target.originalText && boxes.size == before.length) {
-            if (before.length == newText.length) {
-                val indices = before.indices.filter { before[it] != newText[it] }
-                val edits = indices.mapNotNull { boxes[it] }
-                if (indices.size == edits.size) {
-                    changed = edits.distinct()
-                    locked = before.indices.filter { before[it] == newText[it] }
-                        .mapNotNull { boxes[it] }.filterNot(changed::contains)
-                }
-            } else {
-                val prefix = before.commonPrefixWith(newText).length
-                val suffix = before.drop(prefix).commonSuffixWith(newText.drop(prefix)).length
-                val oldRange = prefix until (before.length - suffix)
-                val edits = oldRange.mapNotNull { boxes[it] }
-                // An insertion without an OCR extent falls back to the full line.
-                if (edits.isNotEmpty() && edits.size == oldRange.count()) {
-                    changed = listOf(RectF(edits.first()).apply { edits.drop(1).forEach { union(it) } })
-                    locked = before.indices.filterNot(oldRange::contains).mapNotNull { boxes[it] }
-                    val replacement = newText.substring(prefix, newText.length - suffix).take(160)
-                    instruction += if (replacement.isEmpty()) "移除目标位置的原字。" else "仅在指定区域写入「$replacement」。"
-                }
+        if (before == target.originalText && boxes.size == before.length && before.length == newText.length) {
+            val indices = before.indices.filter { before[it] != newText[it] }
+            val edits = indices.mapNotNull { boxes[it] }
+            if (indices.size == edits.size) {
+                changed = edits.distinct()
+                locked = before.indices.filter { before[it] == newText[it] }
+                    .mapNotNull { boxes[it] }.filterNot(changed::contains)
             }
+        }
+        if (before.length != newText.length) {
+            instruction += "重新排布整行文字，保持原行起点、字号和正常字距。删字后让后续文字紧接，清除多余的空白和残字。"
         }
         targets = changed.ifEmpty { listOf(line) }
         protectedRects = locked
@@ -73,7 +62,7 @@ internal class AIImageTextEditor(source: Bitmap, target: RecognizedTextBlock, ne
         }
         prompt = "$instruction 目标中心坐标（以左上为原点、1024×1024）：$centers。" +
             "只编辑目标位置，逐字模仿相邻原字的字形、字重、斜切、描边、阴影、材质、曲面和反光。" +
-            "严格保持画布尺寸比例、原始构图、位置和周边背景，不移动其他文字。"
+            "严格保持画布尺寸比例、原始构图、位置和周边背景，不移动目标行之外的文字。"
     }
 
     fun reference(source: Bitmap): Bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888).apply {

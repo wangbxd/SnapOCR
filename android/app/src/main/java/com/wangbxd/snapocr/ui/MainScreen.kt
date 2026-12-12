@@ -126,15 +126,17 @@ private data class WorkspaceEdit(
     val style: TextReplacementStyle,
     val mode: ImageEditEngineMode,
     val analyzeStyle: Boolean,
-    val fallbackProvider: AIProviderKind?,
-    val aiConfig: AIProviderConfig
+    val backupConfig: AIProviderConfig?,
+    val aiConfig: AIProviderConfig,
+    val useAIFallback: Boolean
 )
 
 private data class WorkspaceEditReview(
     val source: Bitmap,
     val candidate: Bitmap,
     val request: WorkspaceEdit,
-    val feedback: EditFeedback
+    val feedback: EditFeedback,
+    val notice: String? = null
 )
 
 private data class WorkspaceEditHistory(
@@ -204,6 +206,7 @@ fun MainScreen(
 
     var wholeImageSource by remember { mutableStateOf<Bitmap?>(null) }
     var editingBlock by remember { mutableStateOf<RecognizedTextBlock?>(null) }
+    var retryAI by remember { mutableStateOf(false) }
     var initialEditText by remember { mutableStateOf<String?>(null) }
     var showAISettings by remember { mutableStateOf(false) }
     var guideProvider by remember { mutableStateOf<AIProviderKind?>(null) }
@@ -220,35 +223,57 @@ fun MainScreen(
         val start = SystemClock.elapsedRealtime()
         scope.launch {
             var feedback = EditFeedback(engine = if (local) "本地" else "AI")
-            fun finish(result: Bitmap, ocr: String) {
+            fun finish(result: Bitmap, ocr: String, notice: String? = null) {
                 if (currentBitmap === source) {
                     val entry = feedback.copy(milliseconds = SystemClock.elapsedRealtime() - start, ocr = ocr)
                     sessionVersions = sessionVersions + ImageEditVersion(result, edit.newText, entry)
-                    editReview = WorkspaceEditReview(source, result, edit, entry)
+                    editReview = WorkspaceEditReview(source, result, edit, entry, notice)
                 }
             }
+            suspend fun renderAI(): Bitmap {
+                val config = edit.aiConfig
+                feedback = feedback.copy(engine = "AI", provider = config.provider.displayName, model = config.imageEditModel)
+                val backup = edit.backupConfig?.let { candidate ->
+                    val key = aiStore.getApiKey(candidate.provider)
+                    if (key.isBlank() || candidate == config) null else candidate to key
+                }
+                return AIServiceClient.editImage(source, edit.block, edit.newText, config, aiStore.getApiKey(config.provider),
+                    edit.analyzeStyle, backup, styleInstruction,
+                    onModelUsed = { used ->
+                        feedback = feedback.copy(provider = used.provider.displayName, model = used.imageEditModel)
+                    }
+                ) { processingHint = it }
+            }
+
             try {
                 val result = if (local) {
-                    ImageTextEditor.replaceTextLocal(source, edit.block, edit.newText, edit.style)
-                } else {
-                    val config = edit.aiConfig
-                    feedback = feedback.copy(provider = config.provider.displayName, model = config.imageEditModel)
-                    val backup = edit.fallbackProvider?.takeIf {
-                        it != config.provider && it.supportsImageEditing
-                    }?.let { provider ->
-                        val key = aiStore.getApiKey(provider)
-                        if (key.isBlank()) null else aiStore.getConfig(provider) to key
-                    }
-                    AIServiceClient.editImage(source, edit.block, edit.newText, config, aiStore.getApiKey(config.provider),
-                        edit.analyzeStyle, backup, styleInstruction,
-                        onModelUsed = { used ->
-                            feedback = feedback.copy(provider = used.provider.displayName, model = used.imageEditModel)
+                    try {
+                        val rendered = ImageTextEditor.replaceTextLocal(source, edit.block, edit.newText, edit.style)
+                        if (edit.useAIFallback && edit.newText != edit.block.currentText) {
+                            val preview = cropTargetPreview(rendered, edit.block)
+                            val verified = try {
+                                val ocr = TextRecognizerService.recognize(preview)
+                                ocr.fullText.filterNot(Char::isWhitespace) == edit.newText.filterNot(Char::isWhitespace) &&
+                                    !AIServiceClient.hasAbnormalWordGap(ocr.blocks, edit.newText)
+                            } finally {
+                                if (preview !== rendered) preview.recycle()
+                            }
+                            if (!verified) {
+                                rendered.recycle()
+                                error("本地文字核验未通过")
+                            }
                         }
-                    ) { processingHint = it }
-                }
-                finish(result, if (local) "not_applicable" else "matched")
+                        rendered
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        if (!edit.useAIFallback || edit.newText == edit.block.currentText) throw failure
+                        renderAI()
+                    }
+                } else renderAI()
+                finish(result, if (feedback.engine == "本地") "not_applicable" else "matched")
             } catch (review: EditNeedsTextReview) {
-                finish(review.candidate, "unreadable")
+                finish(review.candidate, "unreadable", review.notice)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -748,22 +773,29 @@ fun MainScreen(
                 sourceBitmap = bmp,
                 block = block,
                 aiStore = aiStore,
-                onDismiss = { editingBlock = null; initialEditText = null },
+                onDismiss = { editingBlock = null; initialEditText = null; retryAI = false },
                 onOpenAISettings = { showAISettings = true },
                 onOpenGuide = { guideProvider = aiStore.selectedProvider },
                 initialText = initialEditText,
                 preferences = editPreferences,
-                onApply = { newText, style, editMode, analyzeStyle, fallbackProvider, config ->
+                startInAI = retryAI,
+                onApply = { newText, style, editMode, analyzeStyle, backupConfig, config, useAIFallback ->
                     editingBlock = null
                     initialEditText = null
-                    runEdit(bmp, WorkspaceEdit(block, newText, style, editMode, analyzeStyle, fallbackProvider, config))
+                    retryAI = false
+                    runEdit(bmp, WorkspaceEdit(block, newText, style, editMode, analyzeStyle, backupConfig, config, useAIFallback))
                 }
             )
         }
     }
 
     editReview?.let { review ->
-        EditReviewDialog(review, onContinue = { wholeImageSource = review.candidate }) { outcome, instruction ->
+        EditReviewDialog(review, onContinue = { wholeImageSource = review.candidate }, onRetryModel = {
+            editReview = null
+            initialEditText = review.request.newText
+            retryAI = true
+            editingBlock = review.request.block
+        }) { outcome, instruction ->
             editReview = null
             feedbackLog.record(review.feedback, outcome)
             if (currentBitmap === review.source) {
@@ -821,6 +853,7 @@ fun MainScreen(
 private fun EditReviewDialog(
     review: WorkspaceEditReview,
     onContinue: () -> Unit,
+    onRetryModel: () -> Unit,
     onComplete: (EditFeedbackOutcome, String) -> Unit
 ) {
     var showOriginal by remember(review.feedback.id) { mutableStateOf(false) }
@@ -848,9 +881,10 @@ private fun EditReviewDialog(
                     onContinue()
                 }) { Text("应用并继续整图精修") }
                 if (review.feedback.ocr == "unreadable") {
-                    Text("设备 OCR 读不清目标文字，请核对图片后再应用。")
+                    Text(review.notice ?: "设备 OCR 未核验通过，请核对图片后再应用。")
                 }
                 TextButton(onClick = { onComplete(EditFeedbackOutcome.MANUAL_ADJUSTMENT, "") }) { Text("手动调整") }
+                TextButton(onClick = onRetryModel) { Text("换模型重试") }
                 if (review.request.mode == ImageEditEngineMode.AI) {
                     if (adjustingStyle) {
                         OutlinedTextField(value = instruction, onValueChange = { instruction = it },
