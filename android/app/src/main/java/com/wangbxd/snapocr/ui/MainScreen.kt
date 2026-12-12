@@ -283,6 +283,11 @@ fun MainScreen(
                         ocr = if (mismatch) "mismatch" else feedback.ocr)
                     feedbackLog.record(entry, if (mismatch) EditFeedbackOutcome.WRONG_TEXT else EditFeedbackOutcome.FAILED)
                     toast("修图失败：${error.message}")
+                    if (feedback.engine == "AI") {
+                        initialEditText = edit.newText
+                        retryAI = true
+                        editingBlock = edit.block
+                    }
                 }
             } finally {
                 isProcessing = false

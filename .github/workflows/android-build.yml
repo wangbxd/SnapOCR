@@ -33,6 +33,7 @@ jobs:
 
       - name: Build SnapOCR Android APK
         working-directory: android
+        shell: bash
         run: |
           build_log="$(mktemp)"
           if ! gradle assembleDebug --no-daemon --console=plain 2>&1 | tee "$build_log"; then
