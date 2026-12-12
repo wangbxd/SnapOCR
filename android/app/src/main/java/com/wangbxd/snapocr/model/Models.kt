@@ -129,7 +129,7 @@ enum class AIProviderKind(
         displayName = "通义万相（阿里云百炼）",
         defaultBaseURL = "https://dashscope.aliyuncs.com/compatible-mode/v1",
         defaultChatModel = "qwen3-vl-plus",
-        defaultImageEditModel = "wanx2.1-imageedit",
+        defaultImageEditModel = "qwen-image-3.0-pro",
         supportsImageEditing = true,
         capabilitySummary = "支持千问视觉诊断与通义万相蒙版重绘"
     ),

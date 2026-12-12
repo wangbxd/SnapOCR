@@ -20,6 +20,16 @@ enum AIProviderKind: String, CaseIterable, Identifiable, Codable {
         }
     }
 
+    var billingURL: URL? {
+        switch self {
+        case .deepSeek: URL(string: "https://platform.deepseek.com/")
+        case .doubao: URL(string: "https://console.volcengine.com/finance/account-overview/")
+        case .openAI: URL(string: "https://platform.openai.com/settings/organization/billing/overview")
+        case .wanx: URL(string: "https://usercenter2.aliyun.com/")
+        case .custom: nil
+        }
+    }
+
     var defaultBaseURL: String {
         switch self {
         case .deepSeek: return "https://api.deepseek.com/v1"
@@ -45,7 +55,7 @@ enum AIProviderKind: String, CaseIterable, Identifiable, Codable {
         case .deepSeek: return ""
         case .doubao: return "doubao-seedream-5-0-pro-260628"
         case .openAI: return "gpt-image-2.5-sunburst"
-        case .wanx: return "wanx2.1-imageedit"
+        case .wanx: return "qwen-image-3.0-pro"
         case .custom: return "gpt-image-1"
         }
     }

@@ -58,6 +58,7 @@ import com.google.mlkit.nl.translate.TranslatorOptions
 import com.wangbxd.snapocr.model.RecognizedTextBlock
 import com.wangbxd.snapocr.model.AIProviderKind
 import com.wangbxd.snapocr.service.AIProviderStore
+import com.wangbxd.snapocr.service.recentImageModels
 import com.wangbxd.snapocr.service.AIServiceClient
 import com.wangbxd.snapocr.service.FetchedModelCatalog
 import com.wangbxd.snapocr.service.EditFeedback
@@ -269,7 +270,7 @@ internal fun PhotoTranslationPanel(
             textModels = textModels + (provider to it)
         }
         if (provider.supportsImageEditing) {
-            TranslationChoice("译图模型", config.imageEditModel, listOf(savedConfig.imageEditModel) + catalogs[provider]?.imageModels.orEmpty(),
+            TranslationChoice("译图模型", config.imageEditModel, recentImageModels(catalogs[provider]?.imageModels.orEmpty(), provider, config.imageEditModel, savedConfig.imageEditModel),
                 enabled = !working, refresh = if (cloudConfigured) ({ refreshModels++ }) else null) {
                 imageModels = imageModels + (provider to it)
             }

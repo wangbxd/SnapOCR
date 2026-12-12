@@ -20,6 +20,8 @@ enum AIServiceError: LocalizedError {
     case invalidResponse
     case imageEncodingFailed
     case imageTaskFailed(String)
+    case billing(String)
+    case imageJobTimeout(String?)
 
     var errorDescription: String? {
         switch self {
@@ -34,7 +36,12 @@ enum AIServiceError: LocalizedError {
         case .imageEncodingFailed:
             return "图片编码失败，请重试。"
         case .imageTaskFailed(let message):
-            return "通义万相任务失败：\(message)"
+            return "百炼图像任务失败：\(message)"
+        case .billing(let message):
+            return message
+        case .imageJobTimeout(let id):
+            if let id { return "百炼出图等待超时。任务号：\(id)。请到百炼控制台查看结果后再重试。" }
+            return "百炼图像任务提交超时，可能已受理。请先在百炼控制台查看任务，再决定是否重试。"
         }
     }
 }
@@ -82,6 +89,87 @@ enum ModelCategory: String, CaseIterable, Identifiable {
     }
 }
 
+enum DashScopeImageRoute {
+    case asynchronous, synchronous, legacyMasked
+
+    init(model: String) {
+        let model = model.lowercased()
+        if model.hasPrefix("qwen-image-3.") || model.hasPrefix("qwen-image-2.1") ||
+            model == "wan2.7-image" || model.hasPrefix("wan2.7-image-") {
+            self = .asynchronous
+        } else if model.hasPrefix("qwen-image") {
+            self = .synchronous
+        } else {
+            self = .legacyMasked
+        }
+    }
+
+    var endpoint: String {
+        switch self {
+        case .asynchronous: "/api/v1/services/aigc/image-generation/generation"
+        case .synchronous: "/api/v1/services/aigc/multimodal-generation/generation"
+        case .legacyMasked: "/api/v1/services/aigc/image2image/image-synthesis"
+        }
+    }
+
+    var headers: [String: String] {
+        self == .synchronous ? [:] : ["X-DashScope-Async": "enable"]
+    }
+}
+
+enum ImageModelChoices {
+    static func recent(_ catalog: [String], for provider: AIProviderKind, retaining selected: [String]) -> [String] {
+        let recommended = provider == .wanx
+            ? ["qwen-image-3.0-pro", "qwen-image-3.0", "wan2.7-image-pro", "wan2.7-image"] : []
+        let available = Set(catalog + recommended)
+        let candidates = available.filter { id in
+            let model = id.lowercased()
+            guard !ModelCategory.isOlderSnapshot(model) else { return false }
+            switch provider {
+            case .wanx:
+                return DashScopeImageRoute(model: model) != .legacyMasked &&
+                    (model.hasPrefix("qwen-image-3.") || model.hasPrefix("qwen-image-2.1") ||
+                     model == "wan2.7-image" || model.hasPrefix("wan2.7-image-"))
+            case .doubao:
+                return model.range(of: #"seedream-(?:[4-9]|[1-9][0-9])(?:[.-]|$)"#, options: .regularExpression) != nil
+            case .openAI:
+                return model.hasPrefix("gpt-image-2") || model == "chatgpt-image-latest"
+            case .custom:
+                return !model.contains("t2i") && !model.contains("dall-e") && !model.hasPrefix("z-image")
+            case .deepSeek:
+                return false
+            }
+        }.sorted { first, second in
+            let firstStable = first.range(of: #"-(?:20[0-9]{2}-[0-9]{2}-[0-9]{2}|[0-9]{6})$"#, options: .regularExpression) == nil
+            let secondStable = second.range(of: #"-(?:20[0-9]{2}-[0-9]{2}-[0-9]{2}|[0-9]{6})$"#, options: .regularExpression) == nil
+            if firstStable != secondStable && provider != .doubao { return firstStable }
+            return first.compare(second, options: .numeric) == .orderedDescending
+        }
+        var seen: Set<String> = []
+        return (selected + Array(candidates.prefix(6))).filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+}
+
+struct AIAccountBalance: Decodable {
+    struct CurrencyBalance: Decodable {
+        let currency: String
+        let totalBalance: String
+
+        enum CodingKeys: String, CodingKey {
+            case currency
+            case totalBalance = "total_balance"
+        }
+    }
+
+    let isAvailable: Bool
+    let balanceInfos: [CurrencyBalance]
+
+    enum CodingKeys: String, CodingKey {
+        case isAvailable = "is_available"
+        case balanceInfos = "balance_infos"
+    }
+}
+
 struct FetchedModelCatalog {
     let chatModels: [String]
     let imageModels: [String]
@@ -96,6 +184,12 @@ enum ModelActivationStatus: Equatable {
 }
 
 struct AIServiceClient {
+    static func fetchDeepSeekBalance(apiKey: String) async throws -> AIAccountBalance {
+        guard !apiKey.isEmpty else { throw AIServiceError.missingAPIKey(AIProviderKind.deepSeek.displayName) }
+        let data = try await jsonRequest("https://api.deepseek.com/user/balance", apiKey: apiKey)
+        return try JSONDecoder().decode(AIAccountBalance.self, from: data)
+    }
+
     // MARK: - Live Fetch Available Models (GET /models)
 
     static func fetchAvailableModels(
@@ -424,32 +518,25 @@ struct AIServiceClient {
         config: AIProviderConfig,
         apiKey: String
     ) async -> ModelActivationStatus {
-        let trimmedBase = config.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        // Lightweight non-billing probe first on model endpoint or minimal invalid-image probe to detect ModelNotOpen / 404 / 403
         if config.provider == .wanx {
-            let root = trimmedBase.hasSuffix("/compatible-mode/v1") ? String(trimmedBase.dropLast("/compatible-mode/v1".count)) : trimmedBase
-            let endpoint = model.lowercased().hasPrefix("qwen-image")
-                ? "\(root)/api/v1/services/aigc/multimodal-generation/generation"
-                : "\(root)/api/v1/services/aigc/image2image/image-synthesis"
-            guard let url = URL(string: endpoint) else { return .failed("接口地址不正确。") }
-            var req = URLRequest(url: url, timeoutInterval: 10)
-            req.httpMethod = "POST"
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-            req.httpBody = try? JSONSerialization.data(withJSONObject: ["model": model, "input": [:]])
+            let route = DashScopeImageRoute(model: model)
             do {
-                let (data, response) = try await URLSession.shared.data(for: req)
-                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                let raw = String(data: data, encoding: .utf8) ?? ""
-                let lower = raw.lowercased()
-                if lower.contains("modelnotopen") || lower.contains("not activated") || lower.contains("accessdenied") || code == 403 || code == 404 {
-                    return .notActivated("未开通或无权限：当前账号无法调用修图模型「\(model)」。")
+                let root = try dashScopeRoot(config)
+                _ = try await jsonRequest(root + route.endpoint, apiKey: apiKey,
+                                          payload: ["model": model, "input": [:]], headers: route.headers, timeout: 12)
+                return .failed("地址可访问，实际开通情况请在百炼控制台确认。")
+            } catch AIServiceError.billing(let message) {
+                return .failed(message)
+            } catch AIServiceError.httpError(let status, let message) {
+                if status == 404 || message.contains("尚未开通") || message.contains("无权限") {
+                    return .notActivated(message)
                 }
-                if code == 401 { return .failed("API Key 无效（HTTP 401）。") }
-                // 400 InvalidParameter (missing image) confirms endpoint & model auth are reachable without charging!
-                return .activated
+                if status == 400 && message.contains("InvalidParameter") {
+                    return .failed("模型接口可访问，但空请求无法核实开通及计费状态。")
+                }
+                return .failed(message)
             } catch {
-                return .failed("检测超时：\(error.localizedDescription)")
+                return .failed(error.localizedDescription)
             }
         }
         return await checkModelMetadataEndpoint(model: model, config: config, apiKey: apiKey)
@@ -560,7 +647,7 @@ struct AIServiceClient {
         用户的修改要求：\(instruction)
         """
         let mask: UIImage?
-        if config.provider == .wanx && !config.imageEditModel.lowercased().hasPrefix("qwen-image") {
+        if config.provider == .wanx && DashScopeImageRoute(model: config.imageEditModel) == .legacyMasked {
             let format = UIGraphicsImageRendererFormat()
             format.scale = image.scale
             format.opaque = true
@@ -598,92 +685,126 @@ struct AIServiceClient {
         }
     }
 
+    private static func dashScopeRoot(_ config: AIProviderConfig) throws -> String {
+        let base = config.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let root = base.hasSuffix("/compatible-mode/v1") ? String(base.dropLast("/compatible-mode/v1".count)) : base
+        guard let url = URLComponents(string: root), url.scheme?.lowercased() == "https",
+              url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
+            throw AIServiceError.invalidURL
+        }
+        return root
+    }
+
     private static func editImageWithWanx(
         image: UIImage, mask: UIImage?, prompt: String, config: AIProviderConfig, apiKey: String
     ) async throws -> UIImage {
-        let base = config.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        let root = base.hasSuffix("/compatible-mode/v1") ? String(base.dropLast("/compatible-mode/v1".count)) : base
-
-        // Route Qwen-Image series (qwen-image-edit / qwen-image-3.0-pro etc.) to DashScope multimodal-generation endpoint
-        if config.imageEditModel.lowercased().hasPrefix("qwen-image") {
-            let endpoint = "\(root)/api/v1/services/aigc/multimodal-generation/generation"
-            let payload: [String: Any] = [
+        let root = try dashScopeRoot(config)
+        let route = DashScopeImageRoute(model: config.imageEditModel)
+        let payload: [String: Any]
+        if route == .legacyMasked {
+            guard let maskPNG = mask?.pngData() else { throw AIServiceError.imageEncodingFailed }
+            payload = [
                 "model": config.imageEditModel,
                 "input": [
-                    "messages": [
-                        [
-                            "role": "user",
-                            "content": [
-                                ["image": try jpegDataURL(image)],
-                                ["text": String(prompt.prefix(780))]
-                            ]
-                        ]
-                    ]
+                    "function": "description_edit_with_mask", "prompt": String(prompt.prefix(780)),
+                    "base_image_url": try jpegDataURL(image), "mask_image_url": "data:image/png;base64,\(maskPNG.base64EncodedString())"
                 ],
-                "parameters": [
-                    "watermark": false
-                ]
+                "parameters": ["n": 1]
             ]
-            let data = try await jsonRequest(endpoint, apiKey: apiKey, payload: payload, timeout: 60)
-            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let output = json["output"] as? [String: Any],
-               let choices = output["choices"] as? [[String: Any]],
-               let message = choices.first?["message"] as? [String: Any],
-               let content = message["content"] as? [[String: Any]] {
-                for item in content {
-                    if let urlStr = item["image"] as? String, let imgURL = URL(string: urlStr) {
-                        return try await downloadImage(imgURL)
-                    }
-                }
+        } else {
+            let width = image.size.width * image.scale
+            let height = image.size.height * image.scale
+            let ratio = min(1, 2048 / max(width, height))
+            let scaled = CGSize(width: max(1, width * ratio), height: max(1, height * ratio))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let reference = UIGraphicsImageRenderer(size: scaled, format: format).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: scaled))
             }
-            throw AIServiceError.invalidResponse
+            payload = [
+                "model": config.imageEditModel,
+                "input": ["messages": [["role": "user", "content": [
+                    ["image": try jpegDataURL(reference)], ["text": String(prompt.prefix(1800))]
+                ]]]],
+                "parameters": route == .asynchronous ? ["watermark": false, "n": 1, "size": "2K"] : ["watermark": false, "n": 1]
+            ]
         }
-
-        // Legacy Wanx2.1 mask-based async editing endpoint
-        guard let maskPNG = mask?.pngData() else { throw AIServiceError.imageEncodingFailed }
-        let input: [String: Any] = [
-            "function": "description_edit_with_mask",
-            "prompt": String(prompt.prefix(780)),
-            "base_image_url": try jpegDataURL(image),
-            "mask_image_url": "data:image/png;base64,\(maskPNG.base64EncodedString())"
-        ]
-        struct TaskResponse: Decodable {
-            struct Output: Decodable {
-                struct Result: Decodable { let url: URL? }
-                let task_id: String?
-                let task_status: String?
-                let results: [Result]?
-                let message: String?
-            }
-            let output: Output?
-            let message: String?
+        let data: Data
+        do {
+            data = try await jsonRequest(root + route.endpoint, apiKey: apiKey, payload: payload,
+                                         headers: route.headers, timeout: route == .synchronous ? 120 : 30)
+        } catch let error as URLError where error.code == .timedOut {
+            throw AIServiceError.imageJobTimeout(nil)
         }
-        let data = try await jsonRequest("\(root)/api/v1/services/aigc/image2image/image-synthesis",
-                                         apiKey: apiKey, payload: ["model": config.imageEditModel, "input": input,
-                                                                   "parameters": ["n": 1]],
-                                         headers: ["X-DashScope-Async": "enable"])
-        let job = try JSONDecoder().decode(TaskResponse.self, from: data)
-        guard let id = job.output?.task_id,
-              id.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil else {
+        let job = try JSONDecoder().decode(DashScopeImageResponse.self, from: data)
+        if let error = job.failure { throw error }
+        if route == .synchronous {
+            guard let url = job.output?.imageURL else { throw AIServiceError.invalidResponse }
+            return try await downloadImage(url)
+        }
+        guard let id = job.output?.task_id, id.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else {
             throw AIServiceError.imageTaskFailed(job.message ?? "缺少任务编号")
         }
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(180))
+        let deadline = clock.now.advanced(by: .seconds(300))
         while clock.now < deadline {
-            try await Task.sleep(nanoseconds: 3_000_000_000)
-            let data = try await jsonRequest("\(root)/api/v1/tasks/\(id)", apiKey: apiKey, timeout: 15)
-            let job = try JSONDecoder().decode(TaskResponse.self, from: data)
-            switch job.output?.task_status {
-            case "SUCCEEDED":
-                guard let url = job.output?.results?.first?.url else { throw AIServiceError.invalidResponse }
-                return try await downloadImage(url)
-            case "PENDING", "RUNNING":
+            try await Task.sleep(for: .seconds(4))
+            do {
+                let data = try await jsonRequest("\(root)/api/v1/tasks/\(id)", apiKey: apiKey, timeout: 18)
+                let job = try JSONDecoder().decode(DashScopeImageResponse.self, from: data)
+                if let error = job.failure { throw error }
+                switch job.output?.task_status {
+                case "SUCCEEDED":
+                    guard let url = job.output?.imageURL else { throw AIServiceError.invalidResponse }
+                    return try await downloadImage(url)
+                case "PENDING", "RUNNING":
+                    continue
+                default:
+                    throw AIServiceError.imageTaskFailed(job.output?.message ?? job.message ?? "未知任务状态")
+                }
+            } catch let error as URLError where error.code == .timedOut {
                 continue
-            default:
-                throw AIServiceError.imageTaskFailed(job.output?.message ?? job.message ?? job.output?.task_status ?? "状态未知")
+            } catch AIServiceError.httpError(let status, _) where status == 429 || (500..<600).contains(status) {
+                continue
             }
         }
-        throw AIServiceError.imageTaskFailed("等待结果超时")
+        throw AIServiceError.imageJobTimeout(id)
+    }
+
+    private struct DashScopeImageResponse: Decodable {
+        struct Output: Decodable {
+            struct Result: Decodable { let url: URL? }
+            struct Choice: Decodable {
+                struct Message: Decodable {
+                    struct Item: Decodable { let image: URL? }
+                    let content: [Item]?
+                }
+                let message: Message?
+            }
+
+            let task_id: String?
+            let task_status: String?
+            let results: [Result]?
+            let choices: [Choice]?
+            let code: String?
+            let message: String?
+
+            var imageURL: URL? {
+                results?.compactMap(\.url).first ??
+                    choices?.lazy.compactMap { $0.message?.content?.compactMap(\.image).first }.first
+            }
+        }
+        let output: Output?
+        let code: String?
+        let message: String?
+
+        var failure: AIServiceError? {
+            guard let code = output?.code ?? code, !code.isEmpty, code.lowercased() != "success" else { return nil }
+            if let billing = AIServiceClient.billingError(code: code, message: output?.message ?? message ?? "", status: nil) {
+                return billing
+            }
+            return .imageTaskFailed(output?.message ?? message ?? code)
+        }
     }
 
     private static func jpegDataURL(_ image: UIImage) throws -> String {
@@ -807,18 +928,46 @@ struct AIServiceClient {
 
     // MARK: - Response Helpers
 
+    private static func billingError(code: String, message: String, status: Int?) -> AIServiceError? {
+        let code = code.lowercased()
+        let message = message.lowercased()
+        if ["arrearage", "accountoverdue"].contains(code) || message.contains("unpaid fees") || message.contains("欠费") {
+            return .billing("服务商提示账号欠费，当前调用已暂停。请在服务商账单页核对并处理欠费。")
+        }
+        if status == 402 || ["insufficient_balance", "credit_balance_exhausted", "billing_hard_limit_reached"].contains(code) ||
+            message.contains("insufficient balance") {
+            return .billing("服务商提示 API 余额或付费额度不足，请打开服务商账单页查看。")
+        }
+        if code == "allocationquota.freetieronly" || message.contains("free allocated quota exceeded") {
+            return .billing("服务商的免费额度已用完，请查看套餐和计费设置。")
+        }
+        return nil
+    }
+
     private static func validateHTTPResponse(_ response: URLResponse, data: Data) throws {
-        guard let http = response as? HTTPURLResponse else {
-            throw AIServiceError.invalidResponse
+        guard let http = response as? HTTPURLResponse else { throw AIServiceError.invalidResponse }
+        guard !(200..<300).contains(http.statusCode) else { return }
+        let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let nested = body?["error"] as? [String: Any]
+        let code = (body?["code"] as? String) ?? (nested?["code"] as? String) ?? ""
+        let message = (body?["message"] as? String) ?? (nested?["message"] as? String) ?? ""
+        if let billing = billingError(code: code, message: message, status: http.statusCode) { throw billing }
+        let description: String
+        if code.lowercased() == "modelnotopen" || message.lowercased().contains("not activated") {
+            description = "当前账号尚未开通该模型，请在服务商控制台核对。"
+        } else if message.lowercased().contains("url error") {
+            description = "服务商拒绝了接口地址。请核对模型、地域和 API 地址是否匹配。"
+        } else if http.statusCode == 401 {
+            description = "API Key 校验失败，请核对密钥、服务商和地域。"
+        } else if http.statusCode == 403 {
+            description = "服务商拒绝访问，请核对模型权限和 API 地址。"
+        } else if http.statusCode == 429 {
+            description = "服务商限制了请求频率或调用额度，请稍后再试或查看额度设置。"
+        } else {
+            description = message.isEmpty ? "服务商未提供可读的错误详情。" : String(message.prefix(140))
         }
-        guard (200..<300).contains(http.statusCode) else {
-            let bodyText = String(data: data, encoding: .utf8) ?? "未知错误"
-            let lower = bodyText.lowercased()
-            if lower.contains("modelnotopen") || lower.contains("not activated") {
-                throw AIServiceError.httpError(http.statusCode, "当前账号尚未开通该模型，请前往服务商控制台 → 开通管理 开启后再试。")
-            }
-            throw AIServiceError.httpError(http.statusCode, String(bodyText.prefix(200)))
-        }
+        let context = [code, body?["request_id"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        throw AIServiceError.httpError(http.statusCode, context.isEmpty ? description : "\(description)（\(context)）")
     }
 
     private static func decodeImageFromAPIResponse(data: Data) async throws -> UIImage {

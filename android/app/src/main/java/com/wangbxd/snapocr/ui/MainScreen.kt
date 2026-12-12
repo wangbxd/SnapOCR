@@ -209,6 +209,7 @@ fun MainScreen(
     var retryAI by remember { mutableStateOf(false) }
     var initialEditText by remember { mutableStateOf<String?>(null) }
     var showAISettings by remember { mutableStateOf(false) }
+    var selectedAIModule by remember { mutableStateOf<AISettingsModule?>(null) }
     var guideProvider by remember { mutableStateOf<AIProviderKind?>(null) }
     var showUserCenter by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -380,7 +381,7 @@ fun MainScreen(
                     )
                     NavigationBarItem(
                         selected = bottomTab == 1,
-                        onClick = { bottomTab = 1; showAISettings = true },
+                        onClick = { bottomTab = 1 },
                         icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "AI 中心") },
                         label = { Text("AI 中心") }
                     )
@@ -395,7 +396,12 @@ fun MainScreen(
         }
     ) { innerPadding ->
         val mode = activeStudioMode
-        if (mode == null) {
+        if (mode == null && bottomTab == 1) {
+            AICenterPanel(aiStore, Modifier.padding(innerPadding)) { module ->
+                selectedAIModule = module
+                showAISettings = true
+            }
+        } else if (mode == null) {
             // Categorized 3-Tab Home Dashboard
             Column(
                 modifier = Modifier
@@ -835,7 +841,8 @@ fun MainScreen(
     if (showAISettings) {
         AISettingsDialog(
             store = aiStore,
-            onDismiss = { showAISettings = false; if (bottomTab == 1) bottomTab = 0 },
+            module = selectedAIModule,
+            onDismiss = { showAISettings = false; selectedAIModule = null },
             onOpenGuide = { guideProvider = it }
         )
     }

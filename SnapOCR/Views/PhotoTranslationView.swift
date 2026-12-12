@@ -420,8 +420,9 @@ struct PhotoTranslationView: View {
     private func modelMenu(_ title: String, selected: String, models: [String], image: Bool) -> some View {
         let fallback = aiStore.config(for: provider)
         let saved = image ? fallback.imageEditModel : fallback.chatModel
-        let choices = Array(Set(models.filter { !ModelCategory.isOlderSnapshot($0) } + [saved, selected]))
-            .filter { !$0.isEmpty }.sorted()
+        let choices = image
+            ? ImageModelChoices.recent(models, for: provider, retaining: [selected, saved])
+            : Array(Set(models.filter { !ModelCategory.isOlderSnapshot($0) } + [saved, selected])).filter { !$0.isEmpty }.sorted()
         return Menu {
             ForEach(choices, id: \.self) { model in
                 Button {

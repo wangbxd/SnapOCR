@@ -860,6 +860,12 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
                 )
             } catch {
                 try Task.checkCancellation()
+                if let serviceError = error as? AIServiceError {
+                    switch serviceError {
+                    case .billing, .imageJobTimeout: throw serviceError
+                    default: break
+                    }
+                }
                 if attempt == 0 { continue }
                 if let lastCandidate {
                     await onModelUsed(lastCandidate.config)

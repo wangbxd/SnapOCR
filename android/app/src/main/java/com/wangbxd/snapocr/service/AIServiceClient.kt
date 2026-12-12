@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.net.SocketTimeoutException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.Normalizer
@@ -29,6 +30,60 @@ internal class EditTextMismatch(recognized: String) :
     Exception("重绘后识别为「${recognized.take(80)}」，与输入不符，未应用此次修改。")
 
 internal class CloudPhotoTranslationError(message: String) : Exception(message)
+
+internal class AIBillingFailure(message: String) : Exception(message)
+internal class ImageJobTimeout(task: String?) : Exception(
+    if (task == null) "百炼图像任务提交超时，可能已受理。请先到百炼控制台查看再重试。"
+    else "百炼出图等待超时，任务号：$task。请到百炼控制台查看结果后再重试。"
+)
+private class AIHTTPFailure(val status: Int, message: String) : Exception(message)
+
+data class APIBalance(val available: Boolean, val currencies: List<Pair<String, String>>)
+
+private enum class DashScopeImageRoute(val path: String) {
+    ASYNC("image-generation/generation"),
+    SYNC("multimodal-generation/generation"),
+    LEGACY("image2image/image-synthesis");
+
+    companion object {
+        fun forModel(id: String): DashScopeImageRoute {
+            val model = id.lowercase()
+            return when {
+                model.startsWith("qwen-image-3.") || model.startsWith("qwen-image-2.1") ||
+                    model == "wan2.7-image" || model.startsWith("wan2.7-image-") -> ASYNC
+                model.startsWith("qwen-image") -> SYNC
+                else -> LEGACY
+            }
+        }
+    }
+}
+
+internal fun recentImageModels(catalog: List<String>, provider: AIProviderKind, vararg selected: String): List<String> {
+    val dated = Regex("-(?:20[0-9]{2}-[0-9]{2}-[0-9]{2}|[0-9]{6})$")
+    val old = Regex("-(?:202[0-5](?:-[0-9]{2}){1,2}|2[0-5](?:0[1-9]|1[0-2])[0-3][0-9])$")
+    val generation = Regex("""\d+(?:\.\d+)*""")
+    val recommended = if (provider == AIProviderKind.WANX)
+        listOf("qwen-image-3.0-pro", "qwen-image-3.0", "wan2.7-image-pro", "wan2.7-image") else emptyList()
+    val candidates = (catalog + recommended).distinct().filter { id ->
+        val model = id.lowercase()
+        if (old.containsMatchIn(model)) return@filter false
+        when (provider) {
+            AIProviderKind.WANX -> DashScopeImageRoute.forModel(model) == DashScopeImageRoute.ASYNC
+            AIProviderKind.DOUBAO -> Regex("""seedream-(?:[4-9]|[1-9][0-9])(?:[.-]|$)""").containsMatchIn(model)
+            AIProviderKind.OPENAI -> model.startsWith("gpt-image-2") || model == "chatgpt-image-latest"
+            AIProviderKind.CUSTOM -> !model.contains("t2i") && !model.contains("dall-e") && !model.startsWith("z-image")
+            AIProviderKind.DEEPSEEK -> false
+        }
+    }.sortedWith(compareByDescending<String> {
+        if (provider == AIProviderKind.DOUBAO || !dated.containsMatchIn(it)) 1 else 0
+    }.thenByDescending {
+        val family = dated.replace(it, "")
+        val version = generation.find(family)
+            ?.value?.split('.').orEmpty()
+        version.take(3).fold(0) { total, part -> total * 100 + (part.toIntOrNull()?.coerceAtMost(99) ?: 0) }
+    }.thenByDescending { it })
+    return (selected.toList() + candidates.take(6)).filter { it.isNotBlank() }.distinct()
+}
 
 data class FetchedModelCatalog(
     val chatModels: List<String>,
@@ -77,6 +132,22 @@ class AIProviderStore(context: Context) {
 }
 
 object AIServiceClient {
+    suspend fun fetchDeepSeekBalance(key: String): APIBalance = withContext(Dispatchers.IO) {
+        require(key.isNotBlank()) { "请先保存 DeepSeek API Key" }
+        val connection = (URL("https://api.deepseek.com/user/balance").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 12000
+            readTimeout = 15000
+            setRequestProperty("Authorization", "Bearer $key")
+        }
+        val json = JSONObject(readResponse(connection))
+        val entries = json.getJSONArray("balance_infos")
+        val values = (0 until entries.length()).map { index ->
+            val entry = entries.getJSONObject(index)
+            entry.getString("currency") to entry.getString("total_balance")
+        }
+        APIBalance(json.getBoolean("is_available"), values)
+    }
+
 
     suspend fun fetchAvailableModels(config: AIProviderConfig, apiKey: String): FetchedModelCatalog =
         withContext(Dispatchers.IO) {
@@ -95,7 +166,7 @@ object AIServiceClient {
             val code = conn.responseCode
             val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.readText().orEmpty()
-            if (code !in 200..299) error("HTTP $code: ${body.take(180)}")
+            if (code !in 200..299) throw responseFailure(code, body)
 
             val dataArr = JSONObject(body).optJSONArray("data") ?: JSONArray()
             val ids = (0 until dataArr.length())
@@ -246,6 +317,7 @@ object AIServiceClient {
                 renderImage(reference, editor, instruction, attemptConfig, attemptKey)
             } catch (error: Exception) {
                 currentCoroutineContext().ensureActive()
+                if (error is AIBillingFailure || error is ImageJobTimeout) throw error
                 if (attempt == 0) continue
                 unverified?.let { (candidate, used, notice) ->
                     withContext(Dispatchers.Main) { onModelUsed(used) }
@@ -358,18 +430,15 @@ object AIServiceClient {
             )
             decodeImageResponse(resp)
         } else if (config.provider == AIProviderKind.WANX) {
-            if (config.imageEditModel.startsWith("qwen-image", ignoreCase = true)) {
-                editQwenImage(reference, prompt, config, apiKey)
-            } else {
-                val mask = editor?.requestMask(forWanx = true)
-                    ?: Bitmap.createBitmap(reference.width, reference.height, Bitmap.Config.ARGB_8888).apply {
-                        eraseColor(android.graphics.Color.WHITE)
-                    }
-                try {
-                    editWanx(reference, mask, prompt, config, apiKey)
-                } finally {
-                    if (editor == null) mask.recycle()
-                }
+            val route = DashScopeImageRoute.forModel(config.imageEditModel)
+            val mask = if (route == DashScopeImageRoute.LEGACY) {
+                editor?.requestMask(forWanx = true) ?: Bitmap.createBitmap(reference.width, reference.height,
+                    Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.WHITE) }
+            } else null
+            try {
+                editDashScopeImage(reference, mask, prompt, config, apiKey, route)
+            } finally {
+                mask?.recycle()
             }
         } else {
             val mask = editor?.requestMask(forWanx = false)
@@ -408,11 +477,7 @@ object AIServiceClient {
                 }
                 os.write("--$boundary--\r\n".toByteArray())
             }
-            val code = conn.responseCode
-            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.readText().orEmpty()
-            if (code !in 200..299) error("AI 修图失败 HTTP $code: ${body.take(180)}")
-            decodeImageResponse(body)
+            decodeImageResponse(readResponse(conn))
         }
     }
 
@@ -443,56 +508,94 @@ object AIServiceClient {
         return style
     }
 
-    private fun editQwenImage(image: Bitmap, prompt: String, config: AIProviderConfig, apiKey: String): Bitmap {
-        val root = config.baseURL.trimEnd('/').removeSuffix("/compatible-mode/v1")
-        val content = JSONArray()
-            .put(JSONObject().put("image", imageDataUrl(image, forMask = false)))
-            .put(JSONObject().put("text", prompt.take(780)))
-        val messages = JSONArray().put(JSONObject().put("role", "user").put("content", content))
-        val payload = JSONObject().put("model", config.imageEditModel)
-            .put("input", JSONObject().put("messages", messages))
-            .put("parameters", JSONObject().put("watermark", false))
-        val response = JSONObject(postJson(URL("$root/api/v1/services/aigc/multimodal-generation/generation"),
-            payload.toString(), mapOf("Authorization" to "Bearer $apiKey"), readTimeoutMs = 90000))
-        val result = response.getJSONObject("output").getJSONArray("choices").getJSONObject(0)
-            .getJSONObject("message").getJSONArray("content")
-        for (index in 0 until result.length()) {
-            val url = result.optJSONObject(index)?.optString("image").orEmpty()
-            if (url.isNotBlank()) return downloadImage(url)
+    private suspend fun editDashScopeImage(
+        image: Bitmap, mask: Bitmap?, prompt: String, config: AIProviderConfig,
+        apiKey: String, route: DashScopeImageRoute
+    ): Bitmap {
+        val root = config.baseURL.trim().trimEnd('/').removeSuffix("/compatible-mode/v1")
+        val address = URL(root)
+        require(address.protocol == "https" && address.host.isNotBlank() && address.userInfo == null &&
+            address.query == null && address.ref == null) { "请填写与百炼密钥同地域的 HTTPS 接口地址。" }
+
+        val input: JSONObject
+        val parameters: JSONObject
+        if (route == DashScopeImageRoute.LEGACY) {
+            requireNotNull(mask)
+            input = JSONObject().put("function", "description_edit_with_mask").put("prompt", prompt.take(780))
+                .put("base_image_url", imageDataUrl(image, forMask = false))
+                .put("mask_image_url", imageDataUrl(mask, forMask = true))
+            parameters = JSONObject().put("n", 1)
+        } else {
+            val scale = minOf(1.0, 2048.0 / maxOf(image.width, image.height))
+            val reference = if (scale < 1) Bitmap.createScaledBitmap(image, (image.width * scale).toInt().coerceAtLeast(1),
+                (image.height * scale).toInt().coerceAtLeast(1), true) else image
+            val imageData = try { imageDataUrl(reference, forMask = false) }
+            finally { if (reference !== image) reference.recycle() }
+            val content = JSONArray().put(JSONObject().put("image", imageData)).put(JSONObject().put("text", prompt.take(1800)))
+            input = JSONObject().put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+            parameters = JSONObject().put("watermark", false).put("n", 1)
+            if (route == DashScopeImageRoute.ASYNC) parameters.put("size", "2K")
         }
-        error("通义万相未返回图片")
+        val authorization = mapOf("Authorization" to "Bearer $apiKey")
+        val headers = if (route == DashScopeImageRoute.SYNC) authorization else authorization + ("X-DashScope-Async" to "enable")
+        val payload = JSONObject().put("model", config.imageEditModel).put("input", input).put("parameters", parameters)
+        val created = try {
+            JSONObject(postJson(URL("$root/api/v1/services/aigc/${route.path}"), payload.toString(), headers,
+                readTimeoutMs = if (route == DashScopeImageRoute.SYNC) 120000 else 30000))
+        } catch (_: SocketTimeoutException) {
+            throw ImageJobTimeout(null)
+        }
+        val output = dashScopeOutput(created)
+        if (route == DashScopeImageRoute.SYNC) return downloadImage(dashScopeImageURL(output))
+        val task = output.optString("task_id")
+        require(task.matches(Regex("[A-Za-z0-9_-]+"))) { "百炼未返回图像任务编号" }
+        val deadline = SystemClock.elapsedRealtime() + 300000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            delay(4000)
+            val result = try {
+                val conn = (URL("$root/api/v1/tasks/$task").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15000
+                    readTimeout = 18000
+                    setRequestProperty("Authorization", "Bearer $apiKey")
+                }
+                dashScopeOutput(JSONObject(readResponse(conn)))
+            } catch (_: SocketTimeoutException) {
+                continue
+            } catch (error: AIHTTPFailure) {
+                if (error.status == 429 || error.status in 500..599) continue
+                throw error
+            }
+            when (result.optString("task_status")) {
+                "SUCCEEDED" -> return downloadImage(dashScopeImageURL(result))
+                "PENDING", "RUNNING" -> Unit
+                else -> error("百炼任务失败：${result.optString("message", result.optString("task_status"))}")
+            }
+        }
+        throw ImageJobTimeout(task)
     }
 
-    private suspend fun editWanx(
-        image: Bitmap, mask: Bitmap, prompt: String, config: AIProviderConfig, apiKey: String
-    ): Bitmap {
-        val root = config.baseURL.trimEnd('/').removeSuffix("/compatible-mode/v1")
-        val headers = mapOf("Authorization" to "Bearer $apiKey")
-        val input = JSONObject().put("function", "description_edit_with_mask").put("prompt", prompt.take(780))
-            .put("base_image_url", imageDataUrl(image, forMask = false))
-            .put("mask_image_url", imageDataUrl(mask, forMask = true))
-        val body = JSONObject().put("model", config.imageEditModel).put("input", input)
-            .put("parameters", JSONObject().put("n", 1))
-        val created = JSONObject(postJson(URL("$root/api/v1/services/aigc/image2image/image-synthesis"),
-            body.toString(), headers + ("X-DashScope-Async" to "enable")))
-        val task = created.optJSONObject("output")?.optString("task_id").orEmpty()
-        require(task.matches(Regex("[A-Za-z0-9_-]+"))) { created.optString("message", "缺少通义万相任务编号") }
-        val deadline = SystemClock.elapsedRealtime() + 180000
-        while (SystemClock.elapsedRealtime() < deadline) {
-            delay(3000)
-            val conn = (URL("$root/api/v1/tasks/$task").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15000
-                readTimeout = 15000
-                setRequestProperty("Authorization", "Bearer $apiKey")
-            }
-            val status = JSONObject(readResponse(conn)).getJSONObject("output")
-            when (status.optString("task_status")) {
-                "SUCCEEDED" -> return downloadImage(status.getJSONArray("results").getJSONObject(0).getString("url"))
-                "PENDING", "RUNNING" -> Unit
-                else -> error("通义万相任务失败：${status.optString("message", status.optString("task_status"))}")
+    private fun dashScopeOutput(response: JSONObject): JSONObject {
+        val output = response.optJSONObject("output")
+        val code = (output?.optString("code").orEmpty()).ifEmpty { response.optString("code") }
+        val message = (output?.optString("message").orEmpty()).ifEmpty { response.optString("message") }
+        if (code.isNotEmpty() && !code.equals("success", ignoreCase = true)) {
+            billingFailure(code, message, null)?.let { throw it }
+            error("百炼任务失败：${message.ifEmpty { code }}")
+        }
+        return output ?: error("百炼未返回图像任务结果")
+    }
+
+    private fun dashScopeImageURL(output: JSONObject): String {
+        output.optJSONArray("results")?.optJSONObject(0)?.optString("url")?.takeIf { it.isNotBlank() }?.let { return it }
+        val choices = output.optJSONArray("choices")
+        if (choices != null) for (index in 0 until choices.length()) {
+            val items = choices.optJSONObject(index)?.optJSONObject("message")?.optJSONArray("content") ?: continue
+            for (item in 0 until items.length()) {
+                val url = items.optJSONObject(item)?.optString("image").orEmpty()
+                if (url.isNotBlank()) return url
             }
         }
-        error("等待通义万相结果超时")
+        error("百炼未返回图片地址")
     }
 
     private fun decodeImageResponse(jsonStr: String): Bitmap {
@@ -535,12 +638,43 @@ object AIServiceClient {
         return readResponse(conn)
     }
 
+    private fun billingFailure(code: String, message: String, status: Int?): AIBillingFailure? {
+        val detail = message.lowercase()
+        return when {
+            code.lowercase() in setOf("arrearage", "accountoverdue") || "unpaid fees" in detail || "欠费" in detail ->
+                AIBillingFailure("服务商提示账号欠费，当前调用已暂停。请在官方账单页核对。")
+            status == 402 || code.lowercase() in setOf("insufficient_balance", "credit_balance_exhausted", "billing_hard_limit_reached") ||
+                "insufficient balance" in detail -> AIBillingFailure("API 余额或付费额度不足，请查看服务商账单。")
+            code.equals("allocationquota.freetieronly", true) || "free allocated quota exceeded" in detail ->
+                AIBillingFailure("免费额度已用完，请查看服务商套餐及计费设置。")
+            else -> null
+        }
+    }
+
+    private fun responseFailure(status: Int, body: String): Exception {
+        val payload = runCatching { JSONObject(body) }.getOrNull()
+        val nested = payload?.optJSONObject("error")
+        val code = payload?.optString("code").orEmpty().ifEmpty { nested?.optString("code").orEmpty() }
+        val message = payload?.optString("message").orEmpty().ifEmpty { nested?.optString("message").orEmpty() }
+        billingFailure(code, message, status)?.let { return it }
+        val description = when {
+            code.equals("modelnotopen", true) || "not activated" in message.lowercase() -> "当前账号尚未开通该模型。"
+            "url error" in message.lowercase() -> "服务商拒绝了接口地址，请核对模型、地域和 API 地址。"
+            status == 401 -> "API Key 校验失败，请核对密钥、服务商和地域。"
+            status == 403 -> "服务商拒绝访问，请核对模型权限和 API 地址。"
+            status == 429 -> "服务商限制了请求频率或调用额度。"
+            else -> message.take(140).ifEmpty { "服务商未提供可读的错误详情。" }
+        }
+        val context = listOf(code, payload?.optString("request_id").orEmpty()).filter { it.isNotBlank() }.joinToString(" · ")
+        return AIHTTPFailure(status, if (context.isEmpty()) "HTTP $status：$description" else "HTTP $status：$description（$context）")
+    }
+
     private fun readResponse(conn: HttpURLConnection): String {
         try {
             val code = conn.responseCode
             val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) error("HTTP $code: ${body.take(180)}")
+            if (code !in 200..299) throw responseFailure(code, body)
             return body
         } finally {
             conn.disconnect()

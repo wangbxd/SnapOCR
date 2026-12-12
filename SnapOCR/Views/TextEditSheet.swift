@@ -938,8 +938,7 @@ struct TextEditSheet: View {
 
     private func models(for provider: AIProviderKind, selected: String) -> [String] {
         let saved = aiStore.config(for: provider).imageEditModel
-        return Set((imageModelCatalogs[provider] ?? []).filter { !ModelCategory.isOlderSnapshot($0) } + [saved, selected])
-            .filter { !$0.isEmpty }.sorted()
+        return ImageModelChoices.recent(imageModelCatalogs[provider] ?? [], for: provider, retaining: [selected, saved])
     }
 
     @MainActor
@@ -1040,7 +1039,7 @@ struct TextEditSheet: View {
                     .font(.caption)
                     .foregroundStyle(Color.orange)
             } else {
-                if !wholeImage && activeProvider == .wanx && !activeEditConfig.imageEditModel.lowercased().hasPrefix("qwen-image") {
+                if !wholeImage && activeProvider == .wanx && DashScopeImageRoute(model: activeEditConfig.imageEditModel) == .legacyMasked {
                     Text("提示：通义万相 wanx2.1 对中文笔画重绘易变形，中文改字建议优先使用「豆包（火山引擎）」。")
                         .font(.caption2)
                         .foregroundStyle(Color.orange)

@@ -78,6 +78,7 @@ import com.wangbxd.snapocr.model.ReplacementFontFamily
 import com.wangbxd.snapocr.model.ReplacementTextAlignment
 import com.wangbxd.snapocr.model.TextReplacementStyle
 import com.wangbxd.snapocr.service.AIProviderStore
+import com.wangbxd.snapocr.service.recentImageModels
 import com.wangbxd.snapocr.service.AIServiceClient
 import com.wangbxd.snapocr.service.EditFeedback
 import com.wangbxd.snapocr.service.ImageTextEditor
@@ -249,7 +250,7 @@ internal fun WholeImageEditDialog(
                     }
                 }
                 EditModelMenu("修图模型", config.imageEditModel,
-                    listOf(config.imageEditModel, savedConfig.imageEditModel) + modelOptions, !running,
+                    recentImageModels(modelOptions, provider, config.imageEditModel, savedConfig.imageEditModel), !running,
                     if (key.isNotBlank()) reloadModels else null) { chosenModel = it }
                 TextButton(onClick = { providerOverride = null; chosenModel = null; onConfigure() }, enabled = !running) {
                     Text("管理 API Key")
@@ -558,7 +559,7 @@ fun TextEditDialog(
                                 chosenLocalModel = null
                             }
                             EditModelMenu("修图模型", config.imageEditModel,
-                                listOf(config.imageEditModel, saved.imageEditModel) + modelOptions,
+                                recentImageModels(modelOptions, provider, config.imageEditModel, saved.imageEditModel),
                                 refresh = if (hasKey) refreshModels else null) { chosenLocalModel = it }
                             EditModelMenu("备用服务商", backupProvider?.displayName ?: "重试原模型",
                                 listOf("重试原模型") + configured.map { it.displayName }) { label ->
@@ -569,7 +570,7 @@ fun TextEditDialog(
                                 val (available, reload) = rememberImageModels(aiStore, backup)
                                 val savedBackup = aiStore.getConfig(backup).imageEditModel
                                 EditModelMenu("备用模型", backupModel ?: savedBackup,
-                                    listOf(savedBackup) + available, refresh = reload) { backupModel = it }
+                                    recentImageModels(available, backup, backupModel ?: savedBackup, savedBackup), refresh = reload) { backupModel = it }
                                 Text("首次失败或核验未通过时，局部图会发送到 ${backup.displayName}。", fontSize = 12.sp)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

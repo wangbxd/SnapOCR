@@ -33,7 +33,7 @@ struct ContentView: View {
             }
             .tag(HomeTab.hub)
 
-            AISettingsView(store: aiStore, embeddedInTab: true)
+            AICenterView(store: aiStore)
                 .tabItem {
                     Label("AI 中心", systemImage: "sparkles")
                 }
@@ -59,6 +59,26 @@ private struct HomeDashboardView: View {
     @ObservedObject var authManager: AuthManager
     @ObservedObject var historyStore: HistoryStore
     @State private var showCloudGallery = false
+    @State private var pendingGalleryAction: GalleryCloudAction?
+
+    private enum GalleryCloudAction: Identifiable {
+        case upload(HistoryRecord), delete(HistoryRecord)
+
+        var record: HistoryRecord {
+            switch self {
+            case .upload(let record), .delete(let record): record
+            }
+        }
+
+        var id: UUID { record.id }
+
+        var isDeletion: Bool {
+            if case .delete = self { return true }
+            return false
+        }
+
+        var title: String { isDeletion ? "删除云端副本？" : "上传这项作品？" }
+    }
 
     private var localWorks: [HistoryRecord] { historyStore.localWorks(for: authManager.currentUser?.id) }
 
@@ -110,6 +130,9 @@ private struct HomeDashboardView: View {
                                 .foregroundStyle(Color.accentColor)
                             }
                         }
+                        if let status = historyStore.cloudSyncStatus {
+                            Text(status).font(.caption).foregroundStyle(.secondary)
+                        }
 
                         if localWorks.isEmpty {
                             Text("还没有本地作品。拍照识字或保存改图后，作品会显示在这里。")
@@ -131,6 +154,29 @@ private struct HomeDashboardView: View {
                                         }
                                         .buttonStyle(.plain)
                                         .contextMenu {
+                                            if authManager.currentUser?.isCloudVerified == true {
+                                                if record.isSyncedToCloud {
+                                                    Button(role: .destructive) {
+                                                        pendingGalleryAction = .delete(record)
+                                                    } label: {
+                                                        Label("删除云端副本", systemImage: "icloud.slash")
+                                                    }
+                                                    .disabled(historyStore.isSyncingCloud)
+                                                } else {
+                                                    Button {
+                                                        pendingGalleryAction = .upload(record)
+                                                    } label: {
+                                                        Label("上传到云端", systemImage: "icloud.and.arrow.up")
+                                                    }
+                                                    .disabled(historyStore.isSyncingCloud)
+                                                }
+                                            } else if !record.isSyncedToCloud {
+                                                Button {
+                                                    onSwitchTab(.profile)
+                                                } label: {
+                                                    Label("登录后上传到云端", systemImage: "icloud.and.arrow.up")
+                                                }
+                                            }
                                             Button(role: .destructive) {
                                                 historyStore.deleteLocal(record)
                                             } label: {
@@ -213,6 +259,30 @@ private struct HomeDashboardView: View {
         }
         .sheet(isPresented: $showCloudGallery) {
             CloudGalleryView(store: historyStore, auth: authManager)
+        }
+        .alert(pendingGalleryAction?.title ?? "", isPresented: Binding(
+            get: { pendingGalleryAction != nil },
+            set: { if !$0 { pendingGalleryAction = nil } }
+        ), presenting: pendingGalleryAction) { action in
+            Button(action.isDeletion ? "删除云端副本" : "上传", role: action.isDeletion ? .destructive : nil) {
+                Task {
+                    switch action {
+                    case .upload(let record):
+                        await historyStore.uploadSelected([record.id])
+                    case .delete(let record):
+                        if let path = record.cloudImagePath {
+                            await historyStore.deleteCloudWork(id: record.id, imagePath: path)
+                        }
+                    }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { action in
+            if action.isDeletion {
+                Text("本机作品可以继续使用。")
+            } else {
+                Text("将「\(action.record.summaryTitle)」的图片和识别文字上传到当前账号。")
+            }
         }
 
     }

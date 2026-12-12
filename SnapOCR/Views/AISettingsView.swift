@@ -1,8 +1,115 @@
 import SwiftUI
 
+enum AISettingsModule: String, CaseIterable, Identifiable {
+    case connection = "服务商与密钥"
+    case models = "模型选择"
+    case balance = "余额与账单"
+    case diagnostics = "连通性诊断"
+
+    var id: Self { self }
+
+    var icon: String {
+        switch self {
+        case .connection: "key"
+        case .models: "square.stack.3d.up"
+        case .balance: "creditcard"
+        case .diagnostics: "waveform.path.ecg"
+        }
+    }
+
+    var accent: Color {
+        switch self {
+        case .connection: .indigo
+        case .models: .blue
+        case .balance: .teal
+        case .diagnostics: .orange
+        }
+    }
+}
+
+struct AICenterView: View {
+    @ObservedObject var store: AIProviderStore
+    @State private var module: AISettingsModule?
+    @ScaledMetric(relativeTo: .body) private var cardWidth: CGFloat = 148
+
+    private var config: AIProviderConfig { store.activeConfig }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Button {
+                        module = .connection
+                    } label: {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("当前服务商", systemImage: "sparkles")
+                                .font(.subheadline)
+                            Text(store.selectedProvider.displayName)
+                                .font(.title2.bold())
+                            Label(store.apiKey(for: store.selectedProvider).isEmpty ? "待配置 API Key" : "已保存 API Key",
+                                  systemImage: store.apiKey(for: store.selectedProvider).isEmpty ? "circle" : "checkmark.circle.fill")
+                                .font(.footnote.weight(.medium))
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(18)
+                        .foregroundStyle(Color.white)
+                        .background {
+                            RoundedRectangle(cornerRadius: 20)
+                                .fill(LinearGradient(colors: [Color(red: 0.23, green: 0.22, blue: 0.62),
+                                                              Color(red: 0.31, green: 0.28, blue: 0.76)],
+                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: cardWidth), spacing: 12)], spacing: 12) {
+                        ForEach(AISettingsModule.allCases) { item in
+                            Button {
+                                module = item
+                            } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Image(systemName: item.icon)
+                                        .font(.headline)
+                                        .foregroundStyle(item.accent)
+                                        .padding(9)
+                                        .background(item.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                                    Text(item.rawValue)
+                                        .font(.headline)
+                                    Text(detail(for: item))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(3)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: cardWidth * 0.78, alignment: .topLeading)
+                                .padding(12)
+                                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("AI 中心")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .sheet(item: $module) { item in AISettingsView(store: store, module: item) }
+    }
+
+    private func detail(for module: AISettingsModule) -> String {
+        switch module {
+        case .connection: return "管理密钥和接口地址"
+        case .models: return config.imageEditModel.isEmpty ? config.chatModel : config.chatModel + "\n" + config.imageEditModel
+        case .balance: return "查询 API 余额或打开账单"
+        case .diagnostics: return "测试连接和模型权限"
+        }
+    }
+}
+
 struct AISettingsView: View {
     @ObservedObject var store: AIProviderStore
-    var embeddedInTab: Bool = false
+    var module: AISettingsModule? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var baseURL: String = ""
@@ -31,9 +138,14 @@ struct AISettingsView: View {
     @State private var testResultMessage: String?
     @State private var testSucceeded: Bool = false
     @State private var showAPIKeyGuide: Bool = false
+    @State private var balance: AIAccountBalance?
+    @State private var balanceError: String?
+    @State private var balanceTask: Task<Void, Never>?
 
-    private var isCustomProvider: Bool {
-        store.selectedProvider == .custom
+    private func includes(_ section: AISettingsModule) -> Bool { module == nil || module == section }
+
+    private var allowsCustomAddress: Bool {
+        store.selectedProvider == .custom || store.selectedProvider == .wanx
     }
 
     private func filterModels(_ raw: [String], current: String) -> [String] {
@@ -73,43 +185,45 @@ struct AISettingsView: View {
     }
 
     private var availableImageOptions: [String] {
-        var list = fetchedImageModels
-        if !imageEditModel.isEmpty, !list.contains(imageEditModel) {
-            list.insert(imageEditModel, at: 0)
-        }
-        let def = store.selectedProvider.defaultImageEditModel
-        if !def.isEmpty, !list.contains(def) {
-            list.append(def)
-        }
-        return filterModels(list, current: imageEditModel)
+        ImageModelChoices.recent(fetchedImageModels, for: store.selectedProvider,
+                                 retaining: [imageEditModel, store.selectedProvider.defaultImageEditModel])
     }
 
     var body: some View {
         NavigationStack {
             Form {
+                if module != .connection && module != nil {
+                    Section {
+                        Picker("服务商", selection: $store.selectedProvider) {
+                            ForEach(AIProviderKind.allCases) { Text($0.displayName).tag($0) }
+                        }
+                    }
+                }
+                if includes(.connection) {
                 Section("选择 AI 服务商") {
                     Picker("服务商", selection: $store.selectedProvider) {
                         ForEach(AIProviderKind.allCases) { kind in
                             Text(kind.displayName).tag(kind)
                         }
                     }
-                    .onChange(of: store.selectedProvider) { newProvider in
-                        loadFields(for: newProvider)
-                    }
 
                     Text(store.selectedProvider.capabilitySummary)
                         .font(.caption)
                         .foregroundStyle(store.selectedProvider.supportsImageEditing ? Color.secondary : Color.orange)
 
-                    if isCustomProvider {
+                    if allowsCustomAddress {
                         HStack {
                             Text("接口地址")
                                 .foregroundStyle(.secondary)
-                            TextField("https://api.openai.com/v1", text: $baseURL)
+                            TextField(store.selectedProvider.defaultBaseURL, text: $baseURL)
                                 .keyboardType(.URL)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .multilineTextAlignment(.trailing)
+                        }
+                        if store.selectedProvider == .wanx {
+                            Text("可填百炼控制台中与密钥同地域、同工作空间的 OpenAI 兼容地址。")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     } else {
                         LabeledContent("接口地址（自动匹配）") {
@@ -166,6 +280,9 @@ struct AISettingsView: View {
                     }
                 }
 
+                }
+                if includes(.balance) { balanceSection }
+                if includes(.models) {
                 Section {
                     Button {
                         saveCurrentFields()
@@ -232,7 +349,7 @@ struct AISettingsView: View {
 
                     if store.selectedProvider.supportsImageEditing {
                         if !availableImageOptions.isEmpty {
-                            Picker("修图模型（按次计费不自动盲测）", selection: $imageEditModel) {
+                            Picker("修图模型", selection: $imageEditModel) {
                                 ForEach(availableImageOptions, id: \.self) { model in
                                     Text(model).tag(model)
                                 }
@@ -249,6 +366,8 @@ struct AISettingsView: View {
                     Text("模型选择（仅展示已开通文本模型）")
                 }
 
+                }
+                if includes(.diagnostics) {
                 Section {
                     HStack(spacing: 8) {
                         TextField("输入模型 ID 或接入点（如 ep-...）", text: $queryModelInput)
@@ -380,7 +499,8 @@ struct AISettingsView: View {
                     }
                 }
             }
-            .navigationTitle("AI 模型配置")
+            }
+            .navigationTitle(module?.rawValue ?? "AI 模型配置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
@@ -391,26 +511,76 @@ struct AISettingsView: View {
                     .fontWeight(.semibold)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        saveCurrentFields()
-                        if !embeddedInTab {
-                            dismiss()
-                        }
+                    Button(module == .balance || module == .diagnostics ? "完成" : "保存") {
+                        if module != .balance && module != .diagnostics { saveCurrentFields() }
+                        dismiss()
                     }
                 }
             }
             .sheet(isPresented: $showAPIKeyGuide) {
                 APIKeyGuideView(initialProvider: store.selectedProvider)
             }
-            .onAppear {
-                loadFields(for: store.selectedProvider)
+            .onAppear { loadFields(for: store.selectedProvider) }
+            .onChange(of: store.selectedProvider) { _, provider in loadFields(for: provider) }
+            .onDisappear { balanceTask?.cancel() }
+        }
+    }
+
+    private var balanceSection: some View {
+        Section("API 账户") {
+            if store.selectedProvider == .deepSeek {
+                Button {
+                    refreshBalance()
+                } label: {
+                    Label("查询 DeepSeek 余额", systemImage: "arrow.clockwise")
+                }
+                .disabled(balanceTask != nil || apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if balanceTask != nil { ProgressView("查询中…") }
+                if let balance {
+                    ForEach(balance.balanceInfos, id: \.currency) { item in
+                        LabeledContent(item.currency, value: item.totalBalance)
+                    }
+                    if !balance.isAvailable { Text("DeepSeek 提示余额不足，API 当前不可用。").foregroundStyle(.orange) }
+                }
+                if let balanceError { Text(balanceError).font(.footnote).foregroundStyle(.red) }
+            } else {
+                Text(store.selectedProvider == .custom
+                     ? "余额请在自定义服务商的控制台查询。"
+                     : "此服务商的余额由独立账单账户管理，请在官方控制台查看。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            if let url = store.selectedProvider.billingURL {
+                Link(destination: url) { Label("打开服务商账单", systemImage: "arrow.up.right.square") }
+            }
+        }
+    }
+
+    @MainActor
+    private func refreshBalance() {
+        let key = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard balanceTask == nil, !key.isEmpty else { return }
+        balanceError = nil
+        balance = nil
+        balanceTask = Task {
+            defer { if !Task.isCancelled { balanceTask = nil } }
+            do {
+                let result = try await AIServiceClient.fetchDeepSeekBalance(apiKey: key)
+                try Task.checkCancellation()
+                balance = result
+            } catch {
+                guard !Task.isCancelled else { return }
+                balanceError = error.localizedDescription
             }
         }
     }
 
     private func loadFields(for provider: AIProviderKind) {
         let cfg = store.config(for: provider)
-        baseURL = (provider == .custom) ? cfg.baseURL : provider.defaultBaseURL
+        baseURL = (provider == .custom || provider == .wanx) ? cfg.baseURL : provider.defaultBaseURL
+        balanceTask?.cancel()
+        balanceTask = nil
+        balance = nil
+        balanceError = nil
         chatModel = cfg.chatModel
         imageEditModel = cfg.imageEditModel
         apiKeyInput = store.apiKey(for: provider)
@@ -426,9 +596,8 @@ struct AISettingsView: View {
     }
 
     private func saveCurrentFields() {
-        let effectiveURL = isCustomProvider
-            ? baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            : store.selectedProvider.defaultBaseURL
+        let address = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveURL = allowsCustomAddress && !address.isEmpty ? address : store.selectedProvider.defaultBaseURL
         let updated = AIProviderConfig(
             provider: store.selectedProvider,
             baseURL: effectiveURL,
@@ -476,12 +645,6 @@ struct AISettingsView: View {
                         if !activatedChat.contains(chatModel), let firstChat = activatedChat.first {
                             chatModel = firstChat
                         }
-                    }
-                    if cfg.provider.supportsImageEditing,
-                       !catalog.imageModels.isEmpty,
-                       !catalog.imageModels.contains(imageEditModel),
-                       let firstImg = catalog.imageModels.first {
-                        imageEditModel = firstImg
                     }
                     saveCurrentFields()
                     fetchSucceeded = !activatedChat.isEmpty
