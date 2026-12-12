@@ -11,6 +11,7 @@ struct ImageEditRevision: Identifiable {
 
     var operation: String {
         if feedback.engine == "本地" { return "本地改字" }
+        if feedback.engine == "译图" { return "译图" }
         return replacement == nil ? "整图精修" : "局部 AI"
     }
 }

@@ -126,15 +126,17 @@ internal fun WholeImageEditDialog(
     onGenerated: (ImageEditVersion) -> Unit,
     store: AIProviderStore,
     configuring: Boolean,
+    preferredConfig: AIProviderConfig? = null,
     onDismiss: () -> Unit,
     onConfigure: () -> Unit,
     onApply: (Bitmap, EditFeedback) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
-    var providerOverride by remember { mutableStateOf<AIProviderKind?>(null) }
+    var providerOverride by remember { mutableStateOf(preferredConfig?.provider) }
+    var preservePreferredModel by remember { mutableStateOf(true) }
     val provider = providerOverride ?: store.selectedProvider
-    val config = store.getConfig(provider)
+    val config = if (preservePreferredModel && preferredConfig != null && preferredConfig.provider == provider) preferredConfig else store.getConfig(provider)
     val key = store.getApiKey(provider)
     var instruction by remember { mutableStateOf("") }
     var selected by remember { mutableIntStateOf(-2) }
@@ -164,7 +166,7 @@ internal fun WholeImageEditDialog(
                     }
                 }
                 Text("模型：${config.imageEditModel}")
-                TextButton(onClick = { providerOverride = null; onConfigure() }, enabled = !running) {
+                TextButton(onClick = { providerOverride = null; preservePreferredModel = false; onConfigure() }, enabled = !running) {
                     Text("配置修图模型")
                 }
                 if (provider.supportsImageEditing && key.isNotBlank()) {

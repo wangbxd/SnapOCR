@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Region
 import android.graphics.Paint
 import android.graphics.RectF
 import android.text.Layout
@@ -17,12 +19,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -30,9 +36,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -48,8 +56,11 @@ import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
 import com.wangbxd.snapocr.model.RecognizedTextBlock
+import com.wangbxd.snapocr.model.AIProviderKind
 import com.wangbxd.snapocr.service.AIProviderStore
 import com.wangbxd.snapocr.service.AIServiceClient
+import com.wangbxd.snapocr.service.FetchedModelCatalog
+import com.wangbxd.snapocr.service.EditFeedback
 import com.wangbxd.snapocr.service.ImageTextEditor
 import com.wangbxd.snapocr.service.CloudPhotoTranslationError
 import kotlinx.coroutines.CancellationException
@@ -65,7 +76,7 @@ import kotlin.math.min
 internal fun PhotoTranslationPanel(
     image: Bitmap?, blocks: List<RecognizedTextBlock>, recognizing: Boolean,
     aiStore: AIProviderStore, onCamera: () -> Unit, onGallery: () -> Unit,
-    onAISettings: () -> Unit, cloudConfigured: Boolean
+    onAISettings: () -> Unit, configuring: Boolean
 ) = key(image) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -78,7 +89,42 @@ internal fun PhotoTranslationPanel(
     var translations by remember { mutableStateOf(emptyList<String>()) }
     var usedOfflineModel by remember { mutableStateOf(false) }
     var showTranslationNotice by remember { mutableStateOf(false) }
+    var providerOverride by remember { mutableStateOf<AIProviderKind?>(null) }
+    val provider = providerOverride ?: aiStore.selectedProvider
+    val key = aiStore.getApiKey(provider)
+    val cloudConfigured = key.isNotBlank() && !configuring
+    var textModels by remember { mutableStateOf<Map<AIProviderKind, String>>(emptyMap()) }
+    var imageModels by remember { mutableStateOf<Map<AIProviderKind, String>>(emptyMap()) }
+    var catalogs by remember { mutableStateOf<Map<AIProviderKind, FetchedModelCatalog>>(emptyMap()) }
+    var refreshModels by remember { mutableIntStateOf(0) }
+    val savedConfig = aiStore.getConfig(provider)
+    val config = savedConfig.copy(chatModel = textModels[provider] ?: savedConfig.chatModel,
+        imageEditModel = imageModels[provider] ?: savedConfig.imageEditModel)
+    var replaceAll by remember { mutableStateOf(true) }
+    var selectedSegments by remember { mutableStateOf(emptySet<Int>()) }
+    var versions by remember { mutableStateOf(emptyList<ImageEditVersion>()) }
+    var versionIndex by remember { mutableIntStateOf(-2) }
+    var showHistory by remember { mutableStateOf(false) }
+    var generateConfirmation by remember { mutableStateOf(false) }
+    var editSource by remember { mutableStateOf<Bitmap?>(null) }
+    val usableSegments = blocks.zip(translations).mapIndexedNotNull { index, (block, text) ->
+        index.takeIf { text.isNotBlank() && text.trim() != block.originalText.trim() }
+    }.toSet()
+    val included = if (replaceAll) usableSegments else selectedSegments.intersect(usableSegments)
     val working = busy || recognizing
+    val canEditWithAI = cloudConfigured && provider.supportsImageEditing
+
+    LaunchedEffect(provider, cloudConfigured, refreshModels) {
+        if (cloudConfigured) {
+            try {
+                catalogs = catalogs + (provider to AIServiceClient.fetchAvailableModels(savedConfig, key))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Saved models remain selectable if the catalog endpoint is unavailable.
+            }
+        }
+    }
     val canTranslate = !working && image != null && blocks.isNotEmpty()
 
     fun direction(chinese: Boolean) {
@@ -86,6 +132,9 @@ internal fun PhotoTranslationPanel(
         toChinese = chinese
         result = null
         translations = emptyList()
+        selectedSegments = emptySet()
+        replaceAll = true
+        versionIndex = -2
         message = null
     }
 
@@ -94,8 +143,7 @@ internal fun PhotoTranslationPanel(
         if (working || blocks.isEmpty()) return
         val input = blocks.map { it.originalText }
         val chinese = toChinese
-        val config = aiStore.activeConfig
-        val apiKey = aiStore.activeApiKey
+        val apiKey = key
         busy = true
         message = if (cloud) null else "正在准备本地语言包，首次下载需要 Wi-Fi。"
         scope.launch {
@@ -106,6 +154,10 @@ internal fun PhotoTranslationPanel(
                 val rendered = render(original, blocks, output)
                 result = rendered
                 translations = output
+                replaceAll = true
+                selectedSegments = emptySet()
+                versions = versions + ImageEditVersion(rendered, "本地译图 · 全部段落", EditFeedback("译图"))
+                versionIndex = versions.lastIndex
                 usedOfflineModel = !cloud
                 showOriginal = false
                 message = if (cloud) "AI 翻译完成。标有编号的位置可在下方查看。"
@@ -120,6 +172,66 @@ internal fun PhotoTranslationPanel(
             } finally {
                 busy = false
             }
+        }
+    }
+
+    fun generate(useAI: Boolean) {
+        val original = image ?: return
+        if (working || included.isEmpty()) return
+        val scopeIndices = included
+        val partial = !replaceAll
+        busy = true
+        message = if (useAI) "正在生成 AI 译图…" else "正在写入选中的译文…"
+        scope.launch {
+            try {
+                val imageResult = if (useAI) {
+                    val instructions = scopeIndices.sorted().joinToString("\n") { index ->
+                        "把「${blocks[index].originalText}」替换为「${translations[index]}」"
+                    }
+                    val generated = AIServiceClient.editWholeImage(
+                        original,
+                        "把指定原文换成对应译文，保留其余文字和构图。译文太长时缩小字号或在原位置换行。\n$instructions",
+                        config, key
+                    )
+                    if (partial) {
+                        try { compositeSegments(generated, original, blocks, scopeIndices) }
+                        finally { generated.recycle() }
+                    } else generated
+                } else render(original, blocks, translations.mapIndexed { index, text ->
+                    if (index in scopeIndices) text else blocks[index].originalText
+                })
+                val feedback = if (useAI) EditFeedback("译图", provider = provider.displayName, model = config.imageEditModel)
+                               else EditFeedback("译图")
+                val description = if (useAI) "AI 译图" else "本地译图"
+                versions = versions + ImageEditVersion(imageResult, "$description · ${scopeIndices.size} 段", feedback)
+                result = imageResult
+                versionIndex = versions.lastIndex
+                showOriginal = false
+                message = "译图已生成。"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                message = failure.message ?: "生成译图失败。"
+            } finally { busy = false }
+        }
+    }
+
+    fun saveImage(pair: Boolean) {
+        val original = image ?: return
+        val exported = result ?: return
+        busy = true
+        scope.launch {
+            try {
+                val output = if (pair) comparisonBitmap(original, exported) else exported
+                message = ImageTextEditor.saveBitmapToGallery(context, output).fold(
+                    { if (pair) "原图和译图对照已保存。" else "译图已保存。" },
+                    { it.localizedMessage ?: "保存失败。" }
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                message = failure.message ?: "保存失败。"
+            } finally { busy = false }
         }
     }
 
@@ -150,22 +262,46 @@ internal fun PhotoTranslationPanel(
                 enabled = !working && (!cloudConfigured || canTranslate)
             ) { Text(if (cloudConfigured) "AI 翻译" else "配置 AI 翻译") }
         }
-        if (cloudConfigured) {
-            Text("AI 翻译服务商：${aiStore.selectedProvider.displayName}", style = MaterialTheme.typography.bodySmall)
+        TranslationChoice("AI 服务商", provider.displayName, AIProviderKind.entries.map { it.displayName },
+            enabled = !working) { name -> providerOverride = AIProviderKind.entries.first { it.displayName == name } }
+        TranslationChoice("翻译模型", config.chatModel, listOf(savedConfig.chatModel) + catalogs[provider]?.chatModels.orEmpty(),
+            enabled = !working, refresh = if (cloudConfigured) ({ refreshModels++ }) else null) {
+            textModels = textModels + (provider to it)
+        }
+        if (provider.supportsImageEditing) {
+            TranslationChoice("译图模型", config.imageEditModel, listOf(savedConfig.imageEditModel) + catalogs[provider]?.imageModels.orEmpty(),
+                enabled = !working, refresh = if (cloudConfigured) ({ refreshModels++ }) else null) {
+                imageModels = imageModels + (provider to it)
+            }
+        }
+        if (translations.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(replaceAll, { replaceAll = true }, { Text("全部替换") }, enabled = !working)
+                FilterChip(!replaceAll, { replaceAll = false }, { Text("分段替换") }, enabled = !working)
+            }
+            if (!replaceAll) {
+                Text("在下方勾选段落（已选 ${included.size} 段）")
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton({ generate(false) }, enabled = !working && included.isNotEmpty()) { Text("生成本地译图") }
+                OutlinedButton({ generateConfirmation = true }, enabled = !working && canEditWithAI && included.isNotEmpty()) {
+                    Text("AI 无痕译图")
+                }
+            }
+        }
+        if (versions.isNotEmpty()) {
+            TextButton(onClick = { showHistory = true }, enabled = !working) { Text("译图历史 · ${versions.size} 版") }
         }
         result?.let { exported ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton({ showOriginal = !showOriginal }) { Text(if (showOriginal) "查看译图" else "查看原图") }
-                OutlinedButton(enabled = !working, onClick = {
-                    busy = true
-                    scope.launch {
-                        try {
-                            message = ImageTextEditor.saveBitmapToGallery(context, exported).fold(
-                                { "译图副本已保存。" }, { it.localizedMessage ?: "保存失败。" }
-                            )
-                        } finally { busy = false }
-                    }
-                }) { Text("保存译图副本") }
+                OutlinedButton({ showOriginal = !showOriginal }, enabled = !working) {
+                    Text(if (showOriginal) "查看译图" else "查看原图")
+                }
+                OutlinedButton({ editSource = exported }, enabled = !working && canEditWithAI) { Text("继续修改这版") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton({ saveImage(false) }, enabled = !working) { Text("保存译图") }
+                TextButton({ saveImage(true) }, enabled = !working) { Text("原图与译图合成一张") }
             }
         }
         message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -177,8 +313,17 @@ internal fun PhotoTranslationPanel(
                 message = "已复制整页译文。"
             }) { Text("复制整页译文") }
             blocks.zip(translations).forEachIndexed { index, (block, translation) ->
-                Text("${index + 1}. ${block.originalText}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(translation)
+                Row {
+                    if (!replaceAll && index in usableSegments) {
+                        Checkbox(index in selectedSegments, { checked ->
+                            selectedSegments = if (checked) selectedSegments + index else selectedSegments - index
+                        }, enabled = !working)
+                    }
+                    Column {
+                        Text("${index + 1}. ${block.originalText}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(translation)
+                    }
+                }
                 HorizontalDivider()
             }
         }
@@ -191,11 +336,120 @@ internal fun PhotoTranslationPanel(
     )
     if (confirmCloud) AlertDialog(
         onDismissRequest = { confirmCloud = false },
-        title = { Text("将识别文字发送给${aiStore.selectedProvider.displayName}？") },
+        title = { Text("将识别文字发送给${provider.displayName}？") },
         text = { Text("只发送识别文字和段落编号，图片留在手机上。文字较多时会分批提交，费用由所选服务商计算。") },
         confirmButton = { TextButton({ confirmCloud = false; translate(true) }) { Text("发送并翻译") } },
         dismissButton = { TextButton({ confirmCloud = false }) { Text("取消") } }
     )
+    if (generateConfirmation) AlertDialog(
+        onDismissRequest = { generateConfirmation = false },
+        title = { Text("用 ${config.imageEditModel} 生成译图？") },
+        text = { Text("会把整张原图和所选 ${included.size} 段译文发送给 ${provider.displayName}。") },
+        confirmButton = { TextButton({ generateConfirmation = false; generate(true) }) { Text("生成译图") } },
+        dismissButton = { TextButton({ generateConfirmation = false }) { Text("取消") } }
+    )
+    if (showHistory && image != null) {
+        var previewIndex by remember { mutableIntStateOf(versionIndex) }
+        val canvas = result ?: image
+        val preview = versions.getOrNull(previewIndex)?.image ?: if (previewIndex == -1) image else canvas
+        AlertDialog(
+            onDismissRequest = { showHistory = false },
+            title = { Text("译图历史") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Image(preview.asImageBitmap(), contentDescription = "预览历史译图",
+                        modifier = Modifier.fillMaxWidth().height(180.dp))
+                    ImageVersionStrip(image, canvas, versions, previewIndex) { previewIndex = it }
+                    versions.getOrNull(previewIndex)?.let { Text(it.description) }
+                }
+            },
+            confirmButton = { TextButton({
+                versions.getOrNull(previewIndex)?.let { result = it.image; versionIndex = previewIndex }
+                showOriginal = previewIndex == -1
+                showHistory = false
+            }) { Text("查看此版本") } }
+        )
+    }
+    editSource?.let { source ->
+        WholeImageEditDialog(
+            source = source, original = image ?: source, versions = versions, store = aiStore, configuring = configuring,
+            preferredConfig = config, onGenerated = { versions = versions + it },
+            onDismiss = { editSource = null }, onConfigure = onAISettings,
+            onApply = { edited, _ ->
+                result = edited
+                versionIndex = versions.indexOfLast { it.image === edited }
+                showOriginal = false
+                editSource = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun TranslationChoice(
+    title: String, selected: String, options: List<String>, enabled: Boolean,
+    refresh: (() -> Unit)? = null, onSelect: (String) -> Unit
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }, enabled = enabled) { Text("$title · $selected") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            (listOf(selected) + options).filter { it.isNotBlank() }.distinct().forEach { model ->
+                DropdownMenuItem(text = { Text(model) }, onClick = { onSelect(model); open = false })
+            }
+            if (refresh != null) {
+                DropdownMenuItem(text = { Text("刷新模型列表") }, onClick = { open = false; refresh() })
+            }
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+private suspend fun compositeSegments(
+    edited: Bitmap, original: Bitmap, blocks: List<RecognizedTextBlock>, selected: Set<Int>
+): Bitmap = withContext(Dispatchers.Default) {
+    val ratio = edited.width.toDouble() * original.height / (edited.height.toDouble() * original.width)
+    require(abs(ratio - 1) < 0.05) { "模型返回的比例与原图不同，无法对齐选中段落。请选择其他模型。" }
+    val output = original.copy(Bitmap.Config.ARGB_8888, true) ?: error("无法创建译图副本。")
+    val canvas = Canvas(output)
+    val bounds = RectF(0f, 0f, original.width.toFloat(), original.height.toFloat())
+    val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    selected.forEach { index ->
+        val rect = RectF(blocks[index].boundingBox)
+        rect.inset(-rect.height() * 0.45f, -rect.height() * 0.24f)
+        if (!rect.intersect(bounds)) return@forEach
+        canvas.save()
+        canvas.clipRect(rect)
+        blocks.forEachIndexed { otherIndex, block ->
+            if (otherIndex !in selected && RectF.intersects(rect, block.boundingBox)) {
+                canvas.clipRect(block.boundingBox, Region.Op.DIFFERENCE)
+            }
+        }
+        canvas.drawBitmap(edited, null, bounds, paint)
+        canvas.restore()
+    }
+    output
+}
+
+private suspend fun comparisonBitmap(original: Bitmap, result: Bitmap): Bitmap = withContext(Dispatchers.Default) {
+    val images = listOf("原图" to original, "译图" to result)
+    val ratios = images.map { (_, bitmap) -> bitmap.height.toDouble() / bitmap.width }
+    val width = minOf(maxOf(original.width, result.width), 2200, (6000 / ratios.sum()).toInt()).coerceAtLeast(1)
+    val heights = ratios.map { (width * it).toInt().coerceAtLeast(1) }
+    val header = (width * 0.036f).toInt().coerceAtLeast(28)
+    val output = Bitmap.createBitmap(width, heights.sum() + header * 2, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(output)
+    canvas.drawColor(android.graphics.Color.WHITE)
+    val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = header * 0.57f; color = android.graphics.Color.BLACK }
+    val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    var top = 0f
+    images.forEachIndexed { index, (title, bitmap) ->
+        canvas.drawText(title, header * 0.32f, top + header * 0.72f, label)
+        val imageTop = top + header
+        top = imageTop + heights[index]
+        canvas.drawBitmap(bitmap, null, RectF(0f, imageTop, width.toFloat(), top), paint)
+    }
+    output
 }
 
 @Composable

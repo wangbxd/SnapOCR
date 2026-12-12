@@ -64,14 +64,23 @@ struct PhotoTranslationView: View {
     @State private var sourceLanguage: TranslationLanguage? = nil // nil = 自动检测
     @State private var targetLanguage: TranslationLanguage = .zhHans
     @State private var displayMode: PhotoTranslationDisplayMode = .cleanList
-    @State private var softOverlayResult: UIImage?
-    @State private var aiInpaintedResult: UIImage?
+    @State private var versions: [ImageEditRevision] = []
+    @State private var selectedVersionID: UUID?
+    @State private var showVersions = false
+    @State private var editingVersion: ImageEditRevision?
+    @State private var replaceAll = true
+    @State private var includedSegments: Set<UUID> = []
+    @State private var providerOverride: AIProviderKind?
+    @State private var textModels: [AIProviderKind: String] = [:]
+    @State private var imageModels: [AIProviderKind: String] = [:]
+    @State private var modelCatalogs: [AIProviderKind: FetchedModelCatalog] = [:]
+    @State private var fetchingProviders: Set<AIProviderKind> = []
+    @State private var confirmedTextProviders: Set<AIProviderKind> = []
+    @State private var confirmedImageProviders: Set<AIProviderKind> = []
     @State private var translations: [String] = []
     @State private var showingOriginal = false
     @State private var confirmCloud = false
     @State private var confirmAIInpaint = false
-    @State private var hasConfirmedCloudInSession = false
-    @State private var hasConfirmedInpaintInSession = false
     @State private var message: String?
     @State private var task: Task<Void, Never>?
     @State private var aiInpaintTask: Task<Void, Never>?
@@ -82,22 +91,30 @@ struct PhotoTranslationView: View {
     private var target: String { targetLanguage.displayName }
     private var working: Bool { task != nil || aiInpaintTask != nil || isOfflineTranslating || recognizing || saving }
     private var canTranslate: Bool { !working && image != nil && !blocks.isEmpty }
-    private var cloudConfigured: Bool { !aiStore.apiKey(for: aiStore.selectedProvider).isEmpty }
-    private var canAIInpaint: Bool { aiStore.selectedProvider.supportsImageEditing && cloudConfigured }
-
+    private var provider: AIProviderKind { providerOverride ?? aiStore.selectedProvider }
+    private var configuration: AIProviderConfig {
+        var config = aiStore.config(for: provider)
+        config.chatModel = textModels[provider] ?? config.chatModel
+        config.imageEditModel = imageModels[provider] ?? config.imageEditModel
+        return config
+    }
+    private var cloudConfigured: Bool { !aiStore.apiKey(for: provider).isEmpty }
+    private var canAIInpaint: Bool { provider.supportsImageEditing && cloudConfigured }
+    private var currentVersion: ImageEditRevision? { versions.first { $0.id == selectedVersionID } }
     private var displayedImage: UIImage? {
-        guard let image else { return nil }
-        if showingOriginal { return image }
-        switch displayMode {
-        case .cleanList:
-            return image
-        case .aiInpainted:
-            return aiInpaintedResult ?? image
+        showingOriginal || displayMode == .cleanList ? image : (currentVersion?.image ?? image)
+    }
+
+    private var translatedSegments: [(block: RecognizedTextBlock, text: String)] {
+        zip(blocks, translations).compactMap { block, translation in
+            let text = translation.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text != block.originalText.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+            return (block, text)
         }
     }
 
-    private var exportableResultImage: UIImage? {
-        aiInpaintedResult
+    private var replacementSegments: [(block: RecognizedTextBlock, text: String)] {
+        replaceAll ? translatedSegments : translatedSegments.filter { includedSegments.contains($0.block.id) }
     }
 
     var body: some View {
@@ -131,19 +148,12 @@ struct PhotoTranslationView: View {
                             .controlSize(.small)
                         }
 
-                        if !translations.isEmpty || hasConfirmedCloudInSession {
+                        if !translations.isEmpty || !versions.isEmpty {
                             Button {
-                                task?.cancel()
-                                task = nil
-                                aiInpaintTask?.cancel()
-                                aiInpaintTask = nil
-                                isOfflineTranslating = false
-                                translationConfig = nil
-                                softOverlayResult = nil
-                                aiInpaintedResult = nil
-                                translations = []
-                                hasConfirmedCloudInSession = false
-                                hasConfirmedInpaintInSession = false
+                                resetTranslation()
+                                versions = []
+                                confirmedTextProviders = []
+                                confirmedImageProviders = []
                                 message = "已开启新会话，请重新选择翻译方式。"
                             } label: {
                                 Label("新会话", systemImage: "arrow.counterclockwise")
@@ -220,18 +230,8 @@ struct PhotoTranslationView: View {
                     }
                     .disabled(working)
                 }
-                .onChange(of: sourceLanguage) { _, _ in
-                    softOverlayResult = nil
-                    aiInpaintedResult = nil
-                    translations = []
-                    message = nil
-                }
-                .onChange(of: targetLanguage) { _, _ in
-                    softOverlayResult = nil
-                    aiInpaintedResult = nil
-                    translations = []
-                    message = nil
-                }
+                .onChange(of: sourceLanguage) { _, _ in resetTranslation() }
+                .onChange(of: targetLanguage) { _, _ in resetTranslation() }
 
                 Text("支持中/英/日/韩/法/德/西/俄等 14 种语言，首次由系统下载离线语言包后可断网运行。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -246,7 +246,7 @@ struct PhotoTranslationView: View {
                     Button(cloudConfigured ? "AI 翻译" : "配置 AI 翻译") {
                         if !cloudConfigured {
                             openAISettings()
-                        } else if hasConfirmedCloudInSession {
+                        } else if confirmedTextProviders.contains(provider) {
                             translateWithCloudAI()
                         } else {
                             confirmCloud = true
@@ -255,73 +255,16 @@ struct PhotoTranslationView: View {
                     .buttonStyle(.bordered)
                     .disabled(working || (cloudConfigured && !canTranslate))
                 }
-                // Inline AI Provider & Model Selector
-                HStack(spacing: 8) {
-                    Text("AI 服务商:")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    Menu {
-                        ForEach(AIProviderKind.allCases) { kind in
-                            Button {
-                                aiStore.selectedProvider = kind
-                            } label: {
-                                let hasKey = !aiStore.apiKey(for: kind).isEmpty
-                                Label(
-                                    hasKey ? kind.displayName : "\(kind.displayName)（未配 Key）",
-                                    systemImage: aiStore.selectedProvider == kind ? "checkmark" : ""
-                                )
-                            }
-                        }
-                        Divider()
-                        Button("前往 AI 详细配置…") { openAISettings() }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(aiStore.selectedProvider.displayName)
-                                .font(.caption)
-                                .fontWeight(.medium)
-                                .lineLimit(1)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.caption2)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
-                    }
-                    .disabled(working)
-
-                    Button {
-                        openAISettings()
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(aiStore.activeConfig.chatModel)
-                                .font(.caption2)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.caption2)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
-                    .disabled(working)
-
-                    Spacer(minLength: 0)
-                }
+                modelControls
                 if task != nil || aiInpaintTask != nil || isOfflineTranslating {
                     AIProgressBarView(
                         title: aiInpaintTask != nil
-                            ? "正在用 \(aiStore.selectedProvider.displayName) 将译文无痕写入图片…"
-                            : (isOfflineTranslating ? "正在执行系统离线翻译…" : "正在调用 \(aiStore.selectedProvider.displayName) 翻译文字…"),
+                            ? "正在用 \(provider.displayName) 将译文无痕写入图片…"
+                            : (isOfflineTranslating ? "正在执行系统离线翻译…" : "正在调用 \(provider.displayName) 翻译文字…"),
                         estimatedSeconds: aiInpaintTask != nil ? 22 : (isOfflineTranslating ? 6 : 12),
                         onCancel: {
                             task?.cancel()
-                            task = nil
                             aiInpaintTask?.cancel()
-                            aiInpaintTask = nil
                             isOfflineTranslating = false
                             translationConfig = nil
                             message = "已取消当前操作。"
@@ -338,70 +281,28 @@ struct PhotoTranslationView: View {
                     .disabled(working)
 
                     if displayMode == .aiInpainted {
-                        if aiStore.selectedProvider == .wanx {
-                            Text("提示：通义万相 wanx2.1 对多字中文重绘易出现笔画变形，建议切至「豆包（火山引擎）」效果更佳。")
-                                .font(.caption2)
-                                .foregroundStyle(Color.orange)
-                        }
-                        if aiInpaintedResult == nil {
-                            Button {
-                                if !canAIInpaint {
-                                    openAISettings()
-                                } else if hasConfirmedInpaintInSession {
-                                    generateAIInpaintedImage()
-                                } else {
-                                    confirmAIInpaint = true
-                                }
-                            } label: {
-                                Label(
-                                    canAIInpaint ? "用 AI 把译文无痕替换到原图" : "配置支持修图的 AI 服务商",
-                                    systemImage: "wand.and.stars"
-                                )
-                                .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.indigo)
-                            .disabled(working)
-                        } else {
-                            Button {
-                                if hasConfirmedInpaintInSession {
-                                    generateAIInpaintedImage()
-                                } else {
-                                    confirmAIInpaint = true
-                                }
-                            } label: {
-                                Label("重新生成 AI 译图", systemImage: "arrow.clockwise")
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(working)
-                        }
-                    }
-
-                    if displayMode != .cleanList, exportableResultImage != nil {
-                        Toggle("查看原图", isOn: $showingOriginal)
-                    }
-                    if let saveTarget = exportableResultImage {
-                        Button("保存译图副本") {
-                            saving = true
-                            PhotoLibrarySaver.save(saveTarget) { status in
-                                DispatchQueue.main.async {
-                                    saving = false
-                                    switch status {
-                                    case .success: message = "译图副本已保存。"
-                                    case .failure(let error): message = error.localizedDescription
-                                    }
-                                }
-                            }
-                        }
-                        .disabled(working)
+                        replacementControls
                     }
                 }
+                if !versions.isEmpty { versionControls }
                 if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
                 if !translations.isEmpty {
                     ShareLink(item: translations.joined(separator: "\n")) { Label("分享整页译文", systemImage: "square.and.arrow.up") }
                     ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
                         if translations.indices.contains(index) {
                             HStack(alignment: .top, spacing: 8) {
+                                if displayMode == .aiInpainted && !replaceAll &&
+                                    translatedSegments.contains(where: { $0.block.id == block.id }) {
+                                    Button {
+                                        if !includedSegments.insert(block.id).inserted { includedSegments.remove(block.id) }
+                                    } label: {
+                                        Image(systemName: includedSegments.contains(block.id) ? "checkmark.circle.fill" : "circle")
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(Color.accentColor)
+                                    .accessibilityLabel(includedSegments.contains(block.id) ? "取消第 \(index + 1) 段" : "选择第 \(index + 1) 段")
+                                    .disabled(working)
+                                }
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text("\(index + 1). \(block.originalText)")
                                         .font(.caption)
@@ -430,23 +331,53 @@ struct PhotoTranslationView: View {
             }
             .padding(.horizontal)
         }
-        .confirmationDialog("将识别文字发送给\(aiStore.selectedProvider.displayName)？", isPresented: $confirmCloud, titleVisibility: .visible) {
+        .confirmationDialog("将识别文字发送给\(provider.displayName)？", isPresented: $confirmCloud, titleVisibility: .visible) {
             Button("发送并翻译（本图不再重复提示）") {
-                hasConfirmedCloudInSession = true
+                confirmedTextProviders.insert(provider)
                 translateWithCloudAI()
             }
             Button("取消", role: .cancel) {}
         } message: {
             Text("只发送识别文字和段落编号，图片留在手机上。同一张图后续点击将直接翻译，如需重新确认可点顶部「新会话」。")
         }
-        .confirmationDialog("使用\(aiStore.selectedProvider.displayName)把译文无痕替换到图片？", isPresented: $confirmAIInpaint, titleVisibility: .visible) {
+        .confirmationDialog("使用\(provider.displayName)把译文无痕替换到图片？", isPresented: $confirmAIInpaint, titleVisibility: .visible) {
             Button("开始 AI 无痕译图") {
-                hasConfirmedInpaintInSession = true
+                confirmedImageProviders.insert(provider)
                 generateAIInpaintedImage()
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("会将当前图片和对照译文发送给\(aiStore.selectedProvider.displayName)图像编辑模型，直接把原图文字自然重绘为\(targetLanguage.displayName)。")
+            Text("会将原图和所选段落的译文发送给\(provider.displayName)的\(configuration.imageEditModel)，共 \(replacementSegments.count) 段。")
+        }
+        .sheet(isPresented: $showVersions) {
+            if let image {
+                ImageEditVersionGallery(original: image, canvas: currentVersion?.image ?? image, revisions: versions) { choice in
+                    switch choice {
+                    case .original:
+                        showingOriginal = true
+                    case .canvas:
+                        showingOriginal = currentVersion == nil
+                    case .revision(let id):
+                        selectedVersionID = id
+                        showingOriginal = false
+                    }
+                    displayMode = .aiInpainted
+                }
+            }
+        }
+        .sheet(item: $editingVersion) { version in
+            TextEditSheet(
+                sourceImage: version.image, sessionOriginal: image ?? version.image,
+                revisions: $versions,
+                block: RecognizedTextBlock(originalText: "", boundingBox: CGRect(x: 0, y: 0, width: 1, height: 1)),
+                aiStore: aiStore,
+                preferences: PersonalEditPreferences(provider: provider, model: configuration.imageEditModel),
+                wholeImageOnly: true
+            ) { _, edited, _ in
+                selectedVersionID = versions.last(where: { $0.image === edited })?.id
+                displayMode = .aiInpainted
+                showingOriginal = false
+            }
         }
         .translationTask(translationConfig) { session in
             await runOfflineTranslation(using: session)
@@ -455,6 +386,170 @@ struct PhotoTranslationView: View {
             task?.cancel()
             aiInpaintTask?.cancel()
             isOfflineTranslating = false
+        }
+    }
+
+    private var modelControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("AI 服务商", selection: Binding(get: { provider }, set: { providerOverride = $0 })) {
+                ForEach(AIProviderKind.allCases) { kind in
+                    Text(aiStore.apiKey(for: kind).isEmpty ? "\(kind.displayName)（未配 Key）" : kind.displayName).tag(kind)
+                }
+            }
+            .pickerStyle(.menu)
+            modelMenu("翻译模型", selected: configuration.chatModel,
+                      models: modelCatalogs[provider]?.chatModels.filter {
+                          let category = ModelCategory.classify($0)
+                          return category == .language || category == .vision
+                      } ?? [], image: false)
+            if provider.supportsImageEditing {
+                modelMenu("译图模型", selected: configuration.imageEditModel,
+                          models: modelCatalogs[provider]?.imageModels ?? [], image: true)
+            }
+            if fetchingProviders.contains(provider) {
+                ProgressView("正在读取模型列表…").font(.caption)
+            }
+        }
+        .font(.subheadline)
+        .disabled(working)
+        .task(id: "\(provider.rawValue)|\(cloudConfigured)|\(configuration.baseURL)") {
+            if modelCatalogs[provider] == nil && cloudConfigured { await fetchModels() }
+        }
+    }
+
+    private func modelMenu(_ title: String, selected: String, models: [String], image: Bool) -> some View {
+        let fallback = aiStore.config(for: provider)
+        let saved = image ? fallback.imageEditModel : fallback.chatModel
+        let choices = Array(Set(models.filter { !ModelCategory.isOlderSnapshot($0) } + [saved, selected]))
+            .filter { !$0.isEmpty }.sorted()
+        return Menu {
+            ForEach(choices, id: \.self) { model in
+                Button {
+                    if image { imageModels[provider] = model } else { textModels[provider] = model }
+                } label: {
+                    if model == selected {
+                        Label(model, systemImage: "checkmark")
+                    } else {
+                        Text(model)
+                    }
+                }
+            }
+            if cloudConfigured {
+                Button("刷新模型列表", systemImage: "arrow.clockwise") { Task { await fetchModels() } }
+            }
+        } label: {
+            HStack {
+                Text(title).foregroundStyle(.secondary)
+                Spacer()
+                Text(selected).lineLimit(2).multilineTextAlignment(.trailing)
+                Image(systemName: "chevron.up.chevron.down").font(.caption2)
+            }
+            .padding(.vertical, 5)
+        }
+    }
+
+    @MainActor
+    private func fetchModels() async {
+        let config = configuration
+        let key = aiStore.apiKey(for: config.provider)
+        guard !key.isEmpty else { return }
+        guard fetchingProviders.insert(config.provider).inserted else { return }
+        defer { fetchingProviders.remove(config.provider) }
+        do {
+            let catalog = try await AIServiceClient.fetchAvailableModels(config: config, apiKey: key)
+            try Task.checkCancellation()
+            modelCatalogs[config.provider] = catalog
+        } catch {
+            guard !Task.isCancelled, provider == config.provider else { return }
+            message = "暂未读取到模型列表，仍可使用已配置的模型。"
+        }
+    }
+
+    private var replacementControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("替换范围", selection: $replaceAll) {
+                Text("全部替换").tag(true)
+                Text("分段替换").tag(false)
+            }
+            .pickerStyle(.segmented)
+            if !replaceAll {
+                HStack {
+                    Text("在下方勾选段落（已选 \(replacementSegments.count) 段）")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("全选") { includedSegments = Set(translatedSegments.map { $0.block.id }) }
+                    Button("清空") { includedSegments = [] }
+                }
+                .font(.caption)
+            }
+            Button {
+                if !canAIInpaint {
+                    if !cloudConfigured { openAISettings() }
+                    else { message = "请选择已配置的图像编辑服务商。" }
+                } else if confirmedImageProviders.contains(provider) {
+                    generateAIInpaintedImage()
+                } else {
+                    confirmAIInpaint = true
+                }
+            } label: {
+                Label(canAIInpaint ? "生成译图（\(replacementSegments.count) 段）" : "设置译图服务商", systemImage: "wand.and.stars")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.indigo)
+            .disabled(canAIInpaint && replacementSegments.isEmpty)
+        }
+        .disabled(working)
+    }
+
+    private var versionControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button("译图历史 · \(versions.count) 版", systemImage: "clock.arrow.circlepath") {
+                    showVersions = true
+                }
+                if let version = currentVersion {
+                    Button("继续修改这版", systemImage: "wand.and.stars") { editingVersion = version }
+                        .disabled(!canAIInpaint)
+                }
+            }
+            .buttonStyle(.bordered)
+            if displayMode == .aiInpainted, currentVersion != nil {
+                Toggle("查看原图", isOn: $showingOriginal)
+            }
+            if let original = image, let version = currentVersion {
+                Menu("保存到相册", systemImage: "square.and.arrow.down") {
+                    Button("保存译图") { save(version.image, message: "译图已保存。") }
+                    Button("保存原图") { save(original, message: "原图已保存。") }
+                    Button("原图与译图合成一张") {
+                        save(Self.comparisonImage(original: original, result: version.image), message: "原图和译图对照已保存。")
+                    }
+                }
+            }
+        }
+        .disabled(working)
+    }
+
+    private func resetTranslation() {
+        translations = []
+        includedSegments = []
+        replaceAll = true
+        selectedVersionID = nil
+        displayMode = .cleanList
+        showingOriginal = false
+        message = nil
+    }
+
+    private func save(_ image: UIImage, message success: String) {
+        saving = true
+        PhotoLibrarySaver.save(image) { status in
+            DispatchQueue.main.async {
+                saving = false
+                switch status {
+                case .success: message = success
+                case .failure(let error): message = error.localizedDescription
+                }
+            }
         }
     }
 
@@ -486,7 +581,7 @@ struct PhotoTranslationView: View {
 
     @MainActor
     private func runOfflineTranslation(using session: TranslationSession) async {
-        guard isOfflineTranslating, let currentImage = image, !blocks.isEmpty else {
+        guard isOfflineTranslating, image != nil, !blocks.isEmpty else {
             isOfflineTranslating = false
             return
         }
@@ -514,11 +609,8 @@ struct PhotoTranslationView: View {
             }
 
             try Task.checkCancellation()
-            softOverlayResult = Self.render(currentImage, blocks: snapshotBlocks, translations: output)
-            aiInpaintedResult = nil
+            resetTranslation()
             translations = output
-            displayMode = .cleanList
-            showingOriginal = false
             message = "系统离线翻译完成（目标：\(targetLanguage.displayName)）。可切换上方「AI 无痕译图」直接把译文写入原图。"
         } catch is CancellationError {
             return
@@ -530,23 +622,19 @@ struct PhotoTranslationView: View {
 
     @MainActor
     private func translateWithCloudAI() {
-        guard let image, !blocks.isEmpty, !working else { return }
+        guard image != nil, !blocks.isEmpty, !working else { return }
         let input = blocks.map(\.originalText)
         let target = self.target
-        let provider = aiStore.selectedProvider
-        let key = aiStore.apiKey(for: provider)
-        let config = aiStore.config(for: provider)
+        let config = configuration
+        let key = aiStore.apiKey(for: config.provider)
         message = nil
         task = Task { @MainActor in
             defer { task = nil }
             do {
                 let translated = try await AIServiceClient.translatePhoto(texts: input, target: target, config: config, apiKey: key)
                 try Task.checkCancellation()
-                softOverlayResult = Self.render(image, blocks: blocks, translations: translated)
-                aiInpaintedResult = nil
+                resetTranslation()
                 translations = translated
-                displayMode = .cleanList
-                showingOriginal = false
                 message = "AI 翻译完成。可切换上方「AI 无痕译图」直接把译文写入原图。"
             } catch is CancellationError {
                 return
@@ -559,136 +647,132 @@ struct PhotoTranslationView: View {
 
     @MainActor
     private func generateAIInpaintedImage() {
-        guard let image, !blocks.isEmpty, !translations.isEmpty, !working else { return }
-        let provider = aiStore.selectedProvider
-        guard provider.supportsImageEditing else {
-            message = "\(provider.displayName) 暂不支持图像编辑，请切换至豆包或 ChatGPT。"
-            return
-        }
-        let key = aiStore.apiKey(for: provider)
-        guard !key.isEmpty else {
-            message = "请先配置 \(provider.displayName) 的 API Key。"
-            return
-        }
-        let config = aiStore.config(for: provider)
-        let pairs = zip(blocks, translations).enumerated().compactMap { idx, pair -> String? in
-            let src = pair.0.originalText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let dst = pair.1.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !src.isEmpty, !dst.isEmpty, src != dst else { return nil }
-            return "\(idx + 1). 将「\(src)」自然替换为「\(dst)」"
-        }
-        guard !pairs.isEmpty else {
-            message = "没有需要替换的译文内容。"
-            return
-        }
-
+        guard let image, canAIInpaint, !working else { return }
+        let selected = replacementSegments
+        guard !selected.isEmpty else { return }
+        let config = configuration
+        let key = aiStore.apiKey(for: config.provider)
+        let selectedBlocks = selected.map(\.block)
+        let selectedIDs = Set(selectedBlocks.map(\.id))
+        let protected = blocks.filter { !selectedIDs.contains($0.id) }
+        let partial = !replaceAll
+        let language = targetLanguage.displayName
+        let changes = selected.map { "把「\($0.block.originalText)」替换为「\($0.text)」" }.joined(separator: "\n")
         let prompt = """
-        请保持原图的背景、材质、光影、透视与构图完全不变，仅将图中的原有文字自然无痕地替换为以下\(targetLanguage.displayName)译文，尽量匹配原字的字体风格、颜色与排版位置：
-        \(pairs.joined(separator: "\n"))
+        保持照片构图、画布宽高比（\(Int(image.size.width)):\(Int(image.size.height))）、材质、光影和标识。只替换以下文字，其余文字保持原样。译文太长时缩小字号或换行，尽量留在原字所在位置。
+        \(changes)
         """
-
-        let maskImage: UIImage? = (provider == .doubao) ? nil : Self.buildAllBlocksMask(for: image, blocks: blocks, forWanx: provider == .wanx)
+        let rects = Self.editRegions(selectedBlocks, within: image.size)
+        guard !rects.isEmpty else {
+            message = "所选段落的位置不在图片内，请重新识别。"
+            return
+        }
+        let mask = config.provider == .doubao ? nil : Self.buildMask(for: image, rects: rects, forWanx: config.provider == .wanx)
         message = nil
-
         aiInpaintTask = Task { @MainActor in
             defer { aiInpaintTask = nil }
             do {
-                let edited = try await AIServiceClient.editImage(
-                    image: image,
-                    mask: maskImage,
-                    prompt: prompt,
-                    config: config,
-                    apiKey: key
+                let generated = try await AIServiceClient.editImage(
+                    image: image, mask: mask, prompt: prompt, config: config, apiKey: key, wholeImage: true
                 )
                 try Task.checkCancellation()
-                aiInpaintedResult = edited
+                let result: UIImage
+                if partial {
+                    let originalRatio = image.size.width / image.size.height
+                    let generatedRatio = generated.size.width / generated.size.height
+                    guard abs(generatedRatio / originalRatio - 1) < 0.05 else {
+                        message = "模型返回的图片比例与原图不同，无法对齐选中的段落。请换一个译图模型重试。"
+                        return
+                    }
+                    result = Self.composite(generated, onto: image, rects: rects, protecting: protected)
+                } else {
+                    result = generated
+                }
+                var feedback = EditFeedbackRecord(engine: "译图")
+                feedback.provider = config.provider.displayName
+                feedback.model = config.imageEditModel
+                let version = ImageEditRevision(image: result, replacement: nil,
+                                                instruction: "\(language) · \(partial ? "所选" : "全部") \(selected.count) 段",
+                                                feedback: feedback, notice: nil)
+                versions.append(version)
+                selectedVersionID = version.id
                 displayMode = .aiInpainted
                 showingOriginal = false
-                message = "AI 无痕译图生成完成，可切换「查看原图」对比或保存副本。"
+                message = "译图已生成，可继续修改或保存。"
                 HapticFeedback.success()
-            } catch is CancellationError {
-                return
             } catch {
                 guard !Task.isCancelled else { return }
-                message = "AI 无痕译图失败：\(error.localizedDescription)"
+                message = "AI 译图失败：\(error.localizedDescription)"
             }
         }
     }
 
-    private static func buildAllBlocksMask(for image: UIImage, blocks: [RecognizedTextBlock], forWanx: Bool) -> UIImage {
-        let size = image.size
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1.0
-        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
-            let cg = ctx.cgContext
-            if forWanx {
-                UIColor.black.setFill()
-                cg.fill(CGRect(origin: .zero, size: size))
-                UIColor.white.setFill()
-                for block in blocks {
-                    let r = block.rect(in: size).insetBy(dx: -8, dy: -6)
-                    cg.fill(r)
-                }
-            } else {
-                UIColor.black.setFill()
-                cg.fill(CGRect(origin: .zero, size: size))
-                cg.setBlendMode(.clear)
-                for block in blocks {
-                    let r = block.rect(in: size).insetBy(dx: -8, dy: -6)
-                    cg.fill(r)
-                }
-            }
-        }
-    }
-
-    private static func render(_ image: UIImage, blocks: [RecognizedTextBlock], translations: [String]) -> UIImage {
-        let size = image.size
-        let minFont = max(8, min(size.width, size.height) * 0.015)
+    private static func editRegions(_ blocks: [RecognizedTextBlock], within size: CGSize) -> [CGRect] {
         let bounds = CGRect(origin: .zero, size: size)
+        return blocks.map {
+            let rect = $0.rect(in: size)
+            return rect.insetBy(dx: -max(2, rect.height * 0.45), dy: -max(2, rect.height * 0.24)).intersection(bounds)
+        }.filter { !$0.isEmpty }
+    }
+
+    private static func buildMask(for image: UIImage, rects: [CGRect], forWanx: Bool) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = image.scale
-        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            image.draw(in: bounds)
-            var occupied: [CGRect] = []
-            for (index, pair) in zip(blocks, translations).enumerated() {
-                let (block, translation) = pair
-                guard translation.trimmingCharacters(in: .whitespacesAndNewlines) !=
-                        block.originalText.trimmingCharacters(in: .whitespacesAndNewlines) else { continue }
-                let rect = block.rect(in: size).intersection(bounds)
-                guard !rect.isNull, !rect.isEmpty else { continue }
-                let inner = rect.insetBy(dx: 4, dy: 2)
-                let text = translation as NSString
-                let font = min(28, max(minFont, rect.height * 0.48))
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: font, weight: .semibold),
-                    .foregroundColor: UIColor.white
-                ]
-                let textBounds = text.boundingRect(
-                    with: CGSize(width: max(1, inner.width), height: .greatestFiniteMagnitude),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs, context: nil
-                )
-                let fits = !inner.isEmpty && textBounds.height <= inner.height
-                UIColor(white: 0.08, alpha: 0.72).setFill()
-                if fits && !occupied.contains(where: { $0.intersects(rect) }) && abs(block.rotationAngle) < 0.18 {
-                    let pill = CGRect(
-                        x: rect.minX,
-                        y: rect.minY,
-                        width: min(rect.width, textBounds.width + 10),
-                        height: min(rect.height, textBounds.height + 6)
-                    )
-                    UIBezierPath(roundedRect: pill, cornerRadius: 6).fill()
-                    text.draw(with: pill.insetBy(dx: 4, dy: 2), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs, context: nil)
-                    occupied.append(pill)
-                } else {
-                    let marker = String(index + 1) as NSString
-                    let measure = marker.size(withAttributes: attrs)
-                    let badge = CGRect(x: min(rect.minX, max(0, size.width - measure.width - 8)),
-                                       y: min(rect.minY, max(0, size.height - measure.height - 6)),
-                                       width: measure.width + 8, height: measure.height + 6)
-                    UIBezierPath(roundedRect: badge, cornerRadius: 6).fill()
-                    marker.draw(at: CGPoint(x: badge.minX + 4, y: badge.minY + 3), withAttributes: attrs)
-                    occupied.append(badge)
-                }
+        return UIGraphicsImageRenderer(size: image.size, format: format).image { context in
+            let cg = context.cgContext
+            cg.setFillColor(UIColor.black.cgColor)
+            cg.fill(CGRect(origin: .zero, size: image.size))
+            cg.setFillColor(UIColor.white.cgColor)
+            if !forWanx { cg.setBlendMode(.clear) }
+            cg.fill(rects)
+        }
+    }
+
+    private static func composite(
+        _ generated: UIImage, onto original: UIImage, rects: [CGRect], protecting blocks: [RecognizedTextBlock]
+    ) -> UIImage {
+        let bounds = CGRect(origin: .zero, size: original.size)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = original.scale
+        return UIGraphicsImageRenderer(size: original.size, format: format).image { context in
+            original.draw(in: bounds)
+            let cg = context.cgContext
+            cg.clip(to: rects)
+            // Restore unselected text even when OCR rectangles overlap.
+            for block in blocks {
+                let exclusion = block.rect(in: original.size).intersection(bounds)
+                guard !exclusion.isEmpty, rects.contains(where: { $0.intersects(exclusion) }) else { continue }
+                let remaining = CGMutablePath()
+                remaining.addRect(bounds)
+                remaining.addRect(exclusion)
+                cg.addPath(remaining)
+                cg.clip(using: .evenOdd)
+            }
+            generated.draw(in: bounds)
+        }
+    }
+
+    private static func comparisonImage(original: UIImage, result: UIImage) -> UIImage {
+        let originals = [("原图", original), ("译图", result)]
+        let ratios = originals.map { $0.1.size.height / $0.1.size.width }
+        let naturalWidth = max(original.size.width * original.scale, result.size.width * result.scale)
+        let width = max(1, min(2200, naturalWidth, 6000 / ratios.reduce(0, +)))
+        let heights = ratios.map { width * $0 }
+        let header = max(28, width * 0.036)
+        let size = CGSize(width: width, height: heights.reduce(0, +) + header * 2)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            context.cgContext.setFillColor(UIColor.white.cgColor)
+            context.cgContext.fill(CGRect(origin: .zero, size: size))
+            var y: CGFloat = 0
+            for (index, entry) in originals.enumerated() {
+                (entry.0 as NSString).draw(at: CGPoint(x: header * 0.32, y: y + header * 0.12), withAttributes: [
+                    .font: UIFont.boldSystemFont(ofSize: header * 0.55), .foregroundColor: UIColor.black
+                ])
+                entry.1.draw(in: CGRect(x: 0, y: y + header, width: width, height: heights[index]))
+                y += heights[index] + header
             }
         }
     }
