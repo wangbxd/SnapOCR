@@ -12,6 +12,8 @@ private enum AuthPageMode: String, CaseIterable, Identifiable {
 
 struct UserCenterView: View {
     @ObservedObject var authManager: AuthManager
+    @ObservedObject private var documentStore = DocumentVaultStore.shared
+    @ObservedObject private var biometricLock = BiometricLockManager.shared
     var embeddedInTab: Bool = false
     @Environment(\.dismiss) private var dismiss
 
@@ -666,6 +668,40 @@ struct UserCenterView: View {
 
             // Profile & Preference Settings Card
             VStack(spacing: 0) {
+                NavigationLink {
+                    DocumentVaultView()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "doc.viewfinder")
+                            .foregroundStyle(Color.orange)
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("我的文档")
+                                .foregroundStyle(.primary)
+                            Text("扫描件归档、证件 1:1 拼版与防盗用水印")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        HStack(spacing: 4) {
+                            if biometricLock.isLockEnabled {
+                                Image(systemName: "lock.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.orange)
+                            }
+                            Text("\(documentStore.visibleDocuments(for: user.id).count) 份")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(16)
+                }
+
+                Divider().padding(.leading, 48)
+
                 NavigationLink {
                     UserProfileDetailView(
                         authManager: authManager,

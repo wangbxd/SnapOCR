@@ -90,6 +90,7 @@ final class AuthManager: ObservableObject {
             Task { @MainActor in
                 await self.refreshAvatarFromCloud()
                 HistoryStore.shared.handleAccountChange(user: decoded)
+                DocumentVaultStore.shared.handleAccountChange(user: decoded)
             }
         }
     }
@@ -610,6 +611,7 @@ final class AuthManager: ObservableObject {
             self.lastDemoCodeHint = nil
             Task { @MainActor in
                 HistoryStore.shared.handleAccountChange(user: nil)
+                DocumentVaultStore.shared.handleAccountChange(user: nil)
                 EvalSampleService.shared.resetState()
                 await AgentPolicyStore.shared.refreshIfNeeded(force: true)
             }
@@ -636,6 +638,7 @@ final class AuthManager: ObservableObject {
             UserDefaults.standard.removeObject(forKey: prefKey + ".offered")
             let avatarURL = avatarCacheDirectory.appendingPathComponent("\(user.id.lowercased()).jpg")
             try? FileManager.default.removeItem(at: avatarURL)
+            DocumentVaultStore.shared.clearCloudReferences(for: user.id)
         }
         deleteAccount()
     }
@@ -650,6 +653,7 @@ final class AuthManager: ObservableObject {
             self.lastDemoCodeHint = nil
             Task { @MainActor in
                 HistoryStore.shared.handleAccountChange(user: nil)
+                DocumentVaultStore.shared.handleAccountChange(user: nil)
                 EvalSampleService.shared.resetState()
             }
         }
@@ -711,6 +715,7 @@ final class AuthManager: ObservableObject {
                 Task { @MainActor in
                     await self.refreshAvatarFromCloud()
                     HistoryStore.shared.handleAccountChange(user: profile)
+                    DocumentVaultStore.shared.handleAccountChange(user: profile)
                     await EvalSampleService.shared.refreshInviteStatus()
                     await AgentPolicyStore.shared.refreshIfNeeded(force: true)
                 }

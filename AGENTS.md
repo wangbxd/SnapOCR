@@ -85,8 +85,11 @@ d:\app\
 │   ├── V0.5.8-handoff.md                  # V0.5.8 开发交接
 │   ├── V0.6.0-plan.md                     # V0.6.0 预置方案：轻量编排 Agent 数据闭环（样本贡献/批量评测/远程策略）
 │   ├── V0.6.0-handoff.md                  # V0.6.0 开工指南与新会话指令
+│   ├── V0.7.0-plan.md                     # V0.7.0 技术方案：我的文档与证件扫描（多页 PDF/1:1 拼版/防盗用水印/隐私锁）
+│   ├── V0.7.0-handoff.md                  # V0.7.0 开发交接与分阶段开工指南
 │   ├── V0.5.1-plan.md                     # V0.5.1 样本贡献、批量评测、全局策略与个人偏好
 │   ├── V0.5.1-handoff.md                  # V0.5.1 开发入口、已知问题、验收和新对话指令
+│   ├── releases/v0.7.0.md                 # V0.7.0 双端共用 Release 说明（我的文档与证件扫描）
 │   ├── releases/v0.6.1.md                 # V0.6.1 双端共用 Release 说明（会话历史 + 百炼 qwen-vl-max 图文复盘）
 │   ├── releases/v0.6.0.md                 # V0.6.0 双端共用 Release 说明（轻量编排 Agent 数据闭环 + 管理员控制台）
 │   ├── releases/v0.5.7.md                 # V0.5.7 双端共用 Release 说明
@@ -118,7 +121,8 @@ d:\app\
     ├── Models/
     │   ├── RecognizedTextBlock.swift      # 识别文字块模型（Vision 坐标、倾角、逐字 charBoxes）、8 种艺术字与特效样式
     │   ├── AIProviderConfig.swift         # DeepSeek / 豆包 / ChatGPT / 自定义配置与 AIProviderStore
-    │   └── UserAccount.swift              # 用户模型、手机号/邮箱登录方式、会员等级占位、后端模式
+    │   ├── UserAccount.swift              # 用户模型、手机号/邮箱登录方式、会员等级占位、后端模式
+    │   └── ScannedDocument.swift          # 文档/证件模型、4 种滤镜、6 种证件物理尺寸模板与水印配置
     ├── Services/
     │   ├── TextRecognizer.swift           # Vision OCR 服务（方向标准化、倾角计算、逐字 boundingBox 采集）
     │   ├── ImageTextEditor.swift          # 双引擎协议 + LocalImageTextEditor（双线性背景+噪点+局部差异替换+艺术字）+ AIImageTextEditor
@@ -127,6 +131,9 @@ d:\app\
     │   ├── AgentPolicyStore.swift         # 轻量编排策略远程热更新（白名单校验、灰度、公开接口降级与本地缓存）
     │   ├── EvalSampleService.swift        # 受邀脱敏样本贡献、会话历史上传、撤回、贡献申请与管理员控制台 RPC
     │   ├── HistoryStore.swift             # 本地最近识字/修图作品历史持久化（最多 24 条）
+    │   ├── DocumentImageProcessor.swift   # 边缘检测、透视矫正、滤镜、证件 A4 1:1 拼版、水印与多页 PDF
+    │   ├── DocumentVaultStore.swift       # 我的文档本机库、后台 OCR 索引与可选 Supabase 手动备份
+    │   ├── BiometricLockManager.swift     # Face ID / Touch ID / 锁屏密码证件隐私锁
     │   └── KeychainStore.swift            # iOS Keychain 加密读写工具
     ├── Views/
     │   ├── ImagePicker.swift              # 系统相机 / 相册选择器封装
@@ -140,6 +147,11 @@ d:\app\
     │   ├── InAppWebView.swift             # SFSafariViewController 封装
     │   ├── UserCenterView.swift           # 用户中心（VIP 徽章、个人资料详情、修改头像/昵称云端同步、贡献/管理员入口）
     │   ├── EvalContributionView.swift     # 脱敏案例贡献（原图/修改后双图同步涂抹 + 会话历史）、我的贡献与申请、管理员控制台
+    │   ├── DocumentCameraPicker.swift     # VisionKit 文档相机、相册多选与系统分享面板封装
+    │   ├── DocumentQuadCropView.swift     # 四角拖拽透视矫正与局部放大镜
+    │   ├── DocumentCaptureFlowView.swift  # 文档/证件分面采集引导流程
+    │   ├── DocumentDetailView.swift       # 文档/证件详情（A4 拼版、滤镜、水印、导出 PDF 与改字/翻译联动）
+    │   ├── DocumentVaultView.swift        # 我的文档主列表（分类、OCR 搜索、隐私锁与云端备份管理）
     │   └── SplashScreenView.swift         # 3 秒全屏品牌开屏页（SplashHero + BrandLogo + 倒计时跳过）
     ├── Resources/                         # 4 个 720p H.264 离线教程 MP4（tutorial_doubao/wanx/deepseek/openai.mp4）
     └── Assets.xcassets/                   # AppIcon (1024x1024)、BrandLogo、SplashHero、AccentColor
@@ -236,6 +248,8 @@ d:\app\
 - **`v0.6.1`（`1.5.1` / `21`）**：贡献脱敏案例支持附带「本次多轮修改会话历史」（纯文字指令/模型/OCR 提醒，撤回同步清空）；后台自动巡检升级为优先调用阿里云百炼 `qwen-vl-max` 进行脱敏局部双图 + 会话历史图文联合复盘（异常时自动回退 DeepSeek 纯文本与规则引擎）。详见[双端发布说明](docs/releases/v0.6.1.md)。
 
 ## 7. 待处理事项与下一阶段交接（Pending / Next）
+
+**当前开发分支 `V0.7.0`（三阶段双端代码已完成，目标 `1.6.0` / `22`，待 CI 与数据库迁移验收）**：我的文档与证件扫描，详见 [V0.7.0 技术方案](docs/V0.7.0-plan.md)、[V0.7.0 交接指南](docs/V0.7.0-handoff.md) 与 [v0.7.0 发布说明](docs/releases/v0.7.0.md)。
 
 **正式发布基线 `v0.6.1`（`1.5.1` / `21`）**。后续维护或新需求请从远端 `main` 切独立分支，开工先读 [V0.6.0 方案](docs/V0.6.0-plan.md) 与 [V0.6.0/V0.6.1 交接](docs/V0.6.0-handoff.md)。
 

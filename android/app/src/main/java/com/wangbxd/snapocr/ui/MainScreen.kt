@@ -46,6 +46,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Person
@@ -212,6 +213,7 @@ fun MainScreen(
     var selectedAIModule by remember { mutableStateOf<AISettingsModule?>(null) }
     var guideProvider by remember { mutableStateOf<AIProviderKind?>(null) }
     var showUserCenter by remember { mutableStateOf(false) }
+    var showDocumentVault by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -293,6 +295,29 @@ fun MainScreen(
             } finally {
                 isProcessing = false
             }
+        }
+    }
+
+    fun processBitmap(bmp: Bitmap, targetMode: Int) {
+        activeStudioMode = targetMode
+        isProcessing = true
+        processingHint = "正在激光扫描文字与位置..."
+        scope.launch {
+            runCatching {
+                TextRecognizerService.recognize(bmp)
+            }.onSuccess { result ->
+                originalBitmap = result.normalizedBitmap
+                currentBitmap = result.normalizedBitmap
+                editHistory = emptyList()
+                sessionVersions = emptyList()
+                originalBlocks = result.blocks
+                textBlocks = result.blocks
+                recognizedText = result.fullText
+                if (result.blocks.isEmpty()) toast("未在图片中识别到文字")
+            }.onFailure { err ->
+                toast("识别失败：${err.message}")
+            }
+            isProcessing = false
         }
     }
 
@@ -491,6 +516,15 @@ fun MainScreen(
                         colors = listOf(Color(0xFF6B4CF2), Color(0xFF9E61FA)),
                         modifier = Modifier.weight(1f),
                         onClick = { activeStudioMode = 0 }
+                    )
+                    HubToolCard(
+                        title = "文档与证件扫描",
+                        subtitle = "四角矫正 · 多页 PDF\n1:1 拼版与防盗水印",
+                        badge = "新功能",
+                        icon = Icons.Default.Description,
+                        colors = listOf(Color(0xFFF28529), Color(0xFFFAAD3D)),
+                        modifier = Modifier.weight(1f),
+                        onClick = { showDocumentVault = true }
                     )
                 }
 
@@ -861,7 +895,27 @@ fun MainScreen(
             authManager = authManager,
             currentUser = currentUser,
             onUserChanged = { currentUser = it },
+            onOpenDocuments = {
+                showUserCenter = false
+                if (bottomTab == 2) bottomTab = 0
+                showDocumentVault = true
+            },
             onDismiss = { showUserCenter = false; if (bottomTab == 2) bottomTab = 0 }
+        )
+    }
+
+    if (showDocumentVault) {
+        DocumentVaultScreen(
+            authManager = authManager,
+            onClose = { showDocumentVault = false },
+            onForwardToEdit = { bmp ->
+                showDocumentVault = false
+                processBitmap(bmp, targetMode = 0)
+            },
+            onForwardToTranslate = { bmp ->
+                showDocumentVault = false
+                processBitmap(bmp, targetMode = 2)
+            }
         )
     }
 }

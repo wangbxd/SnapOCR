@@ -83,6 +83,7 @@ fun UserCenterDialog(
     authManager: AuthManager,
     currentUser: UserProfile?,
     onUserChanged: (UserProfile?) -> Unit,
+    onOpenDocuments: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -700,6 +701,13 @@ fun UserCenterDialog(
                             policyStore = policyStore,
                             onDismiss = { showAdminConsole = false }
                         )
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenDocuments,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("我的文档（扫描归档与证件 1:1 拼版）")
                     }
 
                     OutlinedButton(

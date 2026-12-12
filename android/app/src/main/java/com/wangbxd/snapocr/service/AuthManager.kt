@@ -33,7 +33,8 @@ class AuthManager(context: Context) {
         const val DEFAULT_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_73WV748nYjK3oQ7ty1N6aw_04H-DKPu"
     }
 
-    private val prefs = context.getSharedPreferences("snapocr_auth_prefs", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("snapocr_auth_prefs", Context.MODE_PRIVATE)
     private val preferenceSyncLock = Mutex()
     private val preferenceChanges = MutableStateFlow(0L)
     val preferenceUpdates = preferenceChanges.asStateFlow()
@@ -299,6 +300,7 @@ class AuthManager(context: Context) {
             prefs.edit().remove("user_profile_json").remove("access_token").remove("refresh_token").apply()
         }
         EvalSampleService.resetState()
+        DocumentVaultStore.getInstance(appContext).handleAccountChange(null)
     }
 
     suspend fun deleteAccountAndCloudData() = withContext(Dispatchers.IO) {
@@ -317,6 +319,7 @@ class AuthManager(context: Context) {
                     .remove("${preferenceKey(user.id)}.offered")
                     .apply()
             }
+            DocumentVaultStore.getInstance(appContext).clearCloudReferences(user.id)
         }
         signOut()
     }
@@ -390,6 +393,27 @@ class AuthManager(context: Context) {
             }
         }
         status to respBody
+    }
+
+    suspend fun authorizedSupabaseDownloadBytes(path: String): Pair<Int, ByteArray> = withContext(Dispatchers.IO) {
+        val user = loadCurrentUser() ?: error("请先登录云端账号。")
+        require(user.isCloudVerified) { "请先登录云端账号。" }
+        val token = prefs.getString("access_token", null)
+        require(token != null && tokenSubject(token) == user.id) { "登录凭证无效，请重新登录。" }
+        val conn = (URL(DEFAULT_SUPABASE_URL + path).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15000
+            readTimeout = 45000
+            setRequestProperty("apikey", DEFAULT_SUPABASE_PUBLISHABLE_KEY)
+            setRequestProperty("Authorization", "Bearer $token")
+        }
+        try {
+            val code = conn.responseCode
+            val bytes = if (code in 200..299) conn.inputStream.use { it.readBytes() } else ByteArray(0)
+            code to bytes
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun preferenceKey(userID: String) = "account_preference_sync.$userID"

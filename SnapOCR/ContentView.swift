@@ -85,9 +85,6 @@ private struct HomeDashboardView: View {
 
     let onSwitchTab: (HomeTab) -> Void
 
-    @State private var showComingSoonAlert: Bool = false
-    @State private var comingSoonTitle: String = ""
-
     private let columns = [
         GridItem(.flexible(), spacing: 14),
         GridItem(.flexible(), spacing: 14)
@@ -132,16 +129,15 @@ private struct HomeDashboardView: View {
                         }
                         .buttonStyle(.plain)
 
-                        Button {
-                            comingSoonTitle = "批量文档扫描与证件整理"
-                            showComingSoonAlert = true
+                        NavigationLink {
+                            DocumentVaultView()
                         } label: {
                             toolCard(
                                 title: "文档与证件扫描",
-                                subtitle: "自动切边矫正\n多页 PDF 导出",
+                                subtitle: "自动切边 · 多页 PDF\n1:1 拼版与防盗水印",
                                 icon: "doc.viewfinder",
                                 gradient: [Color(red: 0.95, green: 0.52, blue: 0.16), Color(red: 0.98, green: 0.68, blue: 0.24)],
-                                badge: "即将上线"
+                                badge: "新功能"
                             )
                         }
                         .buttonStyle(.plain)
@@ -290,11 +286,6 @@ private struct HomeDashboardView: View {
             }
             .background(Color(.systemGroupedBackground))
             .navigationBarTitleDisplayMode(.inline)
-            .alert(comingSoonTitle, isPresented: $showComingSoonAlert) {
-                Button("知道了", role: .cancel) {}
-            } message: {
-                Text("该功能模块已纳入后续版本规划，敬请期待更新！")
-            }
         }
         .sheet(isPresented: $showCloudGallery) {
             CloudGalleryView(store: historyStore, auth: authManager)

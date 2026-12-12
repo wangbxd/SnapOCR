@@ -41,6 +41,8 @@
 	<string>需要访问相册以选择图片进行文字识别</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>需要将修图后的图片保存到系统相册</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>用于解锁“我的文档”中的隐私证件</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>googlechrome</string>
