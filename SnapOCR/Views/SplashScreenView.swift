@@ -34,29 +34,8 @@ struct SplashScreenView: View {
                         .frame(width: geometry.size.width, height: heroHeight)
 
                         VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Spacer()
-                                Button {
-                                    finishNow()
-                                } label: {
-                                    Text("跳过 \(remainingSeconds)s")
-                                        .font(.caption)
-                                        .fontWeight(.medium)
-                                        .foregroundStyle(Color.white)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 6)
-                                        .background(Color.black.opacity(0.38), in: Capsule())
-                                        .overlay(
-                                            Capsule()
-                                                .stroke(Color.white.opacity(0.25), lineWidth: 0.8)
-                                        )
-                                }
-                            }
-                            .padding(.top, geometry.safeAreaInsets.top + 12)
-                            .padding(.horizontal, 20)
-
                             Spacer()
-                                .frame(height: 36)
+                                .frame(height: max(geometry.safeAreaInsets.top, 52) + 28)
 
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("定格灵感，探索智能视界")
@@ -74,6 +53,34 @@ struct SplashScreenView: View {
                             .opacity(textOpacity)
 
                             Spacer()
+
+                            HStack {
+                                Spacer()
+                                Button {
+                                    finishNow()
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Text("跳过")
+                                            .font(.subheadline.weight(.semibold))
+                                        Text("\(remainingSeconds)s")
+                                            .font(.subheadline.monospacedDigit().weight(.medium))
+                                            .foregroundStyle(Color.white.opacity(0.85))
+                                    }
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 20)
+                                    .padding(.vertical, 10)
+                                    .background(Color.black.opacity(0.52), in: Capsule())
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(Color.white.opacity(0.42), lineWidth: 1)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.3), radius: 8, x: 0, y: 4)
+                                    .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 22)
+                            .padding(.bottom, 22)
                         }
                         .frame(width: geometry.size.width, height: heroHeight)
                     }

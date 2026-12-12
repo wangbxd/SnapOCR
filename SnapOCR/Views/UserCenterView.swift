@@ -1,3 +1,5 @@
+import AVFoundation
+import Combine
 import PhotosUI
 import SwiftUI
 
@@ -38,10 +40,10 @@ struct UserCenterView: View {
     @State private var showDeleteConfirm: Bool = false
     @State private var showLogoutConfirm: Bool = false
     @State private var showVIPDetailSheet: Bool = false
-    @State private var showMoodPickerSheet: Bool = false
-    @State private var showSongEditorSheet: Bool = false
+    @State private var showMoodMusicSheet: Bool = false
     @State private var currentMood: UserMoodTag?
     @State private var sharedSong: SharedSongItem?
+    @StateObject private var musicPlayer = InlineMusicPlayer.shared
 
     private let brandGradient = LinearGradient(
         colors: [Color(red: 0.36, green: 0.28, blue: 0.96), Color(red: 0.14, green: 0.56, blue: 0.98)],
@@ -105,21 +107,28 @@ struct UserCenterView: View {
             .sheet(isPresented: $showVIPDetailSheet) {
                 VIPMembershipDetailSheet(currentTier: authManager.currentUser?.tier ?? .free)
             }
-            .sheet(isPresented: $showMoodPickerSheet) {
-                MoodPickerSheet(selectedMood: currentMood) { picked in
-                    currentMood = picked
-                    if let uid = authManager.currentUser?.id {
-                        ProfileSocialStore.saveMood(picked, for: uid)
+            .sheet(isPresented: $showMoodMusicSheet) {
+                MoodAndMusicSheet(
+                    nickname: authManager.currentUser?.nickname ?? "SnapOCR 用户",
+                    selectedMood: currentMood,
+                    selectedSong: sharedSong,
+                    player: musicPlayer,
+                    onSaveMood: { picked in
+                        currentMood = picked
+                        if let uid = authManager.currentUser?.id {
+                            ProfileSocialStore.saveMood(picked, for: uid)
+                        }
+                    },
+                    onSaveSong: { updated in
+                        sharedSong = updated
+                        if updated == nil {
+                            musicPlayer.stop()
+                        }
+                        if let uid = authManager.currentUser?.id {
+                            ProfileSocialStore.saveSong(updated, for: uid)
+                        }
                     }
-                }
-            }
-            .sheet(isPresented: $showSongEditorSheet) {
-                SongShareEditorSheet(initialSong: sharedSong) { updated in
-                    sharedSong = updated
-                    if let uid = authManager.currentUser?.id {
-                        ProfileSocialStore.saveSong(updated, for: uid)
-                    }
-                }
+                )
             }
             .onAppear {
                 loadSocialState(for: authManager.currentUser?.id)
@@ -560,16 +569,17 @@ struct UserCenterView: View {
 
                     Divider().background(Color.white.opacity(0.15))
 
-                    HStack {
+                    HStack(spacing: 8) {
                         Button {
-                            showMoodPickerSheet = true
+                            showMoodMusicSheet = true
                         } label: {
                             HStack(spacing: 6) {
                                 Text(currentMood?.emoji ?? "✨")
                                     .font(.caption)
-                                Text(currentMood?.label ?? "选一个此刻心情")
+                                Text(moodAndSongCapsuleTitle)
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(Color.white)
+                                    .lineLimit(1)
                                 Image(systemName: "chevron.down")
                                     .font(.system(size: 9, weight: .semibold))
                                     .foregroundStyle(Color.white.opacity(0.75))
@@ -579,6 +589,38 @@ struct UserCenterView: View {
                             .background(Color.white.opacity(0.14), in: Capsule())
                         }
                         .buttonStyle(.plain)
+
+                        if let song = sharedSong, let previewURL = song.validPreviewURL {
+                            let isPlayingThis = musicPlayer.isPlaying && musicPlayer.currentURL == previewURL
+                            Button {
+                                musicPlayer.toggle(url: previewURL, title: song.title)
+                                HapticFeedback.light()
+                            } label: {
+                                Image(systemName: isPlayingThis ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(isPlayingThis ? Color(red: 0.16, green: 0.11, blue: 0.02) : Color.white)
+                                    .frame(width: 26, height: 26)
+                                    .background(
+                                        isPlayingThis
+                                            ? Color(red: 1.0, green: 0.86, blue: 0.42)
+                                            : Color.white.opacity(0.18),
+                                        in: Circle()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(isPlayingThis ? "暂停音乐" : "播放音乐")
+                        }
+
+                        if let song = sharedSong {
+                            ShareLink(item: song.shareMessage(mood: currentMood, nickname: user.nickname)) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(Color.white)
+                                    .frame(width: 26, height: 26)
+                                    .background(Color.white.opacity(0.16), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
 
                         Spacer()
                         Button {
@@ -686,9 +728,6 @@ struct UserCenterView: View {
             }
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-            // Mood Tag & Song Sharing Card
-            moodAndSongCard(user: user)
-
             // Account Security Card
             VStack(spacing: 0) {
                 Button {
@@ -731,173 +770,28 @@ struct UserCenterView: View {
         .padding(.vertical, 14)
     }
 
+    private var moodAndSongCapsuleTitle: String {
+        switch (currentMood, sharedSong) {
+        case (let mood?, let song?):
+            return "\(mood.label) · 🎵 \(song.title)"
+        case (let mood?, nil):
+            return mood.label
+        case (nil, let song?):
+            return "🎵 \(song.title)"
+        case (nil, nil):
+            return "选心情与音乐"
+        }
+    }
+
     private func loadSocialState(for userID: String?) {
         guard let userID, !userID.isEmpty else {
             currentMood = nil
             sharedSong = nil
+            musicPlayer.stop()
             return
         }
         currentMood = ProfileSocialStore.loadMood(for: userID)
         sharedSong = ProfileSocialStore.loadSong(for: userID)
-    }
-
-    private func moodAndSongCard(user: UserProfile) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Label("今日心情与音乐", systemImage: "music.note.list")
-                    .font(.headline)
-                Spacer()
-                Button {
-                    showMoodPickerSheet = true
-                } label: {
-                    Text(currentMood == nil ? "选心情" : "更换心情")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Color.indigo)
-                }
-                .buttonStyle(.plain)
-            }
-
-            // Quick horizontal mood pills
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(UserMoodTag.presets) { preset in
-                        let selected = currentMood == preset
-                        Button {
-                            let next: UserMoodTag? = selected ? nil : preset
-                            currentMood = next
-                            ProfileSocialStore.saveMood(next, for: user.id)
-                            HapticFeedback.light()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(preset.emoji)
-                                Text(preset.label)
-                                    .font(.caption.weight(selected ? .semibold : .regular))
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .foregroundStyle(selected ? Color.white : Color.primary)
-                            .background(
-                                Capsule().fill(selected ? Color.indigo : Color(.tertiarySystemGroupedBackground))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    Button {
-                        showMoodPickerSheet = true
-                    } label: {
-                        Label("自定义", systemImage: "plus")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .foregroundStyle(Color.indigo)
-                            .background(Color.indigo.opacity(0.10), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            Divider()
-
-            // Shared Song Mini Card
-            if let song = sharedSong {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            Circle()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [Color(red: 0.16, green: 0.16, blue: 0.22), Color(red: 0.36, green: 0.24, blue: 0.72)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .frame(width: 44, height: 44)
-                            Image(systemName: "music.note")
-                                .font(.headline)
-                                .foregroundStyle(Color.white)
-                        }
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(song.title)
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                            Text(song.artist.isEmpty ? "正在单曲循环" : song.artist)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            if !song.note.isEmpty {
-                                Text("“\(song.note)”")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                            }
-                        }
-                        Spacer()
-
-                        Button {
-                            showSongEditorSheet = true
-                        } label: {
-                            Image(systemName: "pencil.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(Color.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    HStack(spacing: 10) {
-                        ShareLink(item: song.shareMessage(mood: currentMood, nickname: user.nickname)) {
-                            Label("分享歌曲", systemImage: "square.and.arrow.up")
-                                .font(.caption.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.indigo)
-
-                        if let url = song.validURL {
-                            Link(destination: url) {
-                                Label("去听歌", systemImage: "play.circle.fill")
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.vertical, 8)
-                                    .padding(.horizontal, 12)
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                }
-                .padding(12)
-                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            } else {
-                Button {
-                    showSongEditorSheet = true
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "music.note.house.fill")
-                            .font(.title3)
-                            .foregroundStyle(Color.pink)
-                            .frame(width: 36, height: 36)
-                            .background(Color.pink.opacity(0.12), in: Circle())
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("分享一首此刻在听的歌")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Text("记录歌名、歌手与链接，一键分享给好友")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Image(systemName: "plus.circle.fill")
-                            .foregroundStyle(Color.indigo)
-                    }
-                    .padding(12)
-                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(16)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     // MARK: - Styled Input Helpers
@@ -1271,10 +1165,30 @@ private struct SharedSongItem: Codable, Equatable {
     var artist: String
     var link: String
     var note: String
+    var previewURL: String? = nil
+    var artworkURL: String? = nil
 
     var validURL: URL? {
         let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
+            return nil
+        }
+        return url
+    }
+
+    var validPreviewURL: URL? {
+        guard let raw = previewURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty, let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
+            return nil
+        }
+        return url
+    }
+
+    var validArtworkURL: URL? {
+        guard let raw = artworkURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty, let url = URL(string: raw),
               let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
             return nil
         }
@@ -1297,6 +1211,108 @@ private struct SharedSongItem: Codable, Equatable {
             lines.append("🔗 \(trimmedLink)")
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+private struct MusicTrackResult: Decodable, Identifiable, Equatable {
+    let trackId: Int
+    let trackName: String
+    let artistName: String
+    let previewUrl: String?
+    let artworkUrl100: String?
+    let trackViewUrl: String?
+
+    var id: Int { trackId }
+}
+
+private enum MusicSearchService {
+    private struct SearchResponse: Decodable {
+        let results: [MusicTrackResult]
+    }
+
+    static func search(term: String) async throws -> [MusicTrackResult] {
+        let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var components = URLComponents(string: "https://itunes.apple.com/search")
+        components?.queryItems = [
+            URLQueryItem(name: "term", value: trimmed),
+            URLQueryItem(name: "media", value: "music"),
+            URLQueryItem(name: "entity", value: "song"),
+            URLQueryItem(name: "country", value: "cn"),
+            URLQueryItem(name: "lang", value: "zh_cn"),
+            URLQueryItem(name: "limit", value: "12")
+        ]
+        guard let url = components?.url else { return [] }
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.httpMethod = "GET"
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            return []
+        }
+        let decoded = try JSONDecoder().decode(SearchResponse.self, from: data)
+        return decoded.results.filter { $0.previewUrl != nil }
+    }
+}
+
+@MainActor
+private final class InlineMusicPlayer: ObservableObject {
+    static let shared = InlineMusicPlayer()
+
+    @Published private(set) var currentURL: URL?
+    @Published private(set) var currentTitle: String?
+    @Published private(set) var isPlaying: Bool = false
+
+    private var player: AVPlayer?
+    private var endObserver: NSObjectProtocol?
+
+    private init() {}
+
+    func toggle(url: URL, title: String) {
+        if currentURL == url, let player {
+            if isPlaying {
+                player.pause()
+                isPlaying = false
+            } else {
+                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+                try? AVAudioSession.sharedInstance().setActive(true)
+                player.play()
+                isPlaying = true
+            }
+            return
+        }
+
+        stop()
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let item = AVPlayerItem(url: url)
+        let avPlayer = AVPlayer(playerItem: item)
+        self.player = avPlayer
+        self.currentURL = url
+        self.currentTitle = title
+        self.isPlaying = true
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.isPlaying = false
+                self?.player?.seek(to: .zero)
+            }
+        }
+        avPlayer.play()
+    }
+
+    func stop() {
+        player?.pause()
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        player = nil
+        currentURL = nil
+        currentTitle = nil
+        isPlaying = false
     }
 }
 
@@ -1401,143 +1417,345 @@ private struct VIPMembershipDetailSheet: View {
     }
 }
 
-private struct MoodPickerSheet: View {
+private struct MoodAndMusicSheet: View {
+    let nickname: String
     let selectedMood: UserMoodTag?
-    let onSelect: (UserMoodTag?) -> Void
+    let selectedSong: SharedSongItem?
+    @ObservedObject var player: InlineMusicPlayer
+    let onSaveMood: (UserMoodTag?) -> Void
+    let onSaveSong: (SharedSongItem?) -> Void
+
     @Environment(\.dismiss) private var dismiss
+    @State private var moodDraft: UserMoodTag?
     @State private var customEmoji: String = "🌟"
     @State private var customLabel: String = ""
+
+    @State private var songDraft: SharedSongItem?
+    @State private var searchQuery: String = ""
+    @State private var searchResults: [MusicTrackResult] = []
+    @State private var isSearching: Bool = false
+    @State private var searchError: String?
+    @State private var showManualEntry: Bool = false
+    @State private var manualTitle: String = ""
+    @State private var manualArtist: String = ""
+    @State private var manualLink: String = ""
+    @State private var noteDraft: String = ""
+
+    private let quickArtists = ["周杰伦", "陈奕迅", "林俊杰", "陶喆", "邓紫棋"]
+
+    init(
+        nickname: String,
+        selectedMood: UserMoodTag?,
+        selectedSong: SharedSongItem?,
+        player: InlineMusicPlayer,
+        onSaveMood: @escaping (UserMoodTag?) -> Void,
+        onSaveSong: @escaping (SharedSongItem?) -> Void
+    ) {
+        self.nickname = nickname
+        self.selectedMood = selectedMood
+        self.selectedSong = selectedSong
+        self.player = player
+        self.onSaveMood = onSaveMood
+        self.onSaveSong = onSaveSong
+        _moodDraft = State(initialValue: selectedMood)
+        _songDraft = State(initialValue: selectedSong)
+        _noteDraft = State(initialValue: selectedSong?.note ?? "")
+        _manualTitle = State(initialValue: selectedSong?.title ?? "")
+        _manualArtist = State(initialValue: selectedSong?.artist ?? "")
+        _manualLink = State(initialValue: selectedSong?.link ?? "")
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("快捷心情标签") {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], spacing: 10) {
+                Section("此刻心情") {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 8)], spacing: 8) {
                         ForEach(UserMoodTag.presets) { preset in
-                            let selected = selectedMood == preset
+                            let selected = moodDraft == preset
                             Button {
-                                onSelect(preset)
-                                dismiss()
+                                let next: UserMoodTag? = selected ? nil : preset
+                                moodDraft = next
+                                onSaveMood(next)
+                                HapticFeedback.light()
                             } label: {
                                 HStack(spacing: 4) {
                                     Text(preset.emoji)
                                     Text(preset.label)
-                                        .font(.subheadline.weight(selected ? .semibold : .regular))
+                                        .font(.caption.weight(selected ? .semibold : .regular))
                                 }
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 8)
                                 .foregroundStyle(selected ? Color.white : Color.primary)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .fill(selected ? Color.indigo : Color(.tertiarySystemGroupedBackground))
                                 )
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.vertical, 4)
-                }
+                    .padding(.vertical, 2)
 
-                Section("自定义心情") {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         TextField("表情", text: $customEmoji)
-                            .frame(width: 48)
+                            .frame(width: 44)
                             .multilineTextAlignment(.center)
                             .padding(6)
                             .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
-                        TextField("输入此刻心情（如：下班啦）", text: $customLabel)
+                        TextField("自定义心情（如：下班听歌）", text: $customLabel)
                             .submitLabel(.done)
+                        Button("选用") {
+                            let label = customLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let emoji = customEmoji.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !label.isEmpty else { return }
+                            let tag = UserMoodTag(emoji: emoji.isEmpty ? "✨" : String(emoji.prefix(2)), label: String(label.prefix(12)))
+                            moodDraft = tag
+                            onSaveMood(tag)
+                            customLabel = ""
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(customLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    Button("使用自定义心情") {
-                        let label = customLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let emoji = customEmoji.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !label.isEmpty else { return }
-                        onSelect(UserMoodTag(emoji: emoji.isEmpty ? "✨" : String(emoji.prefix(2)), label: String(label.prefix(12))))
-                        dismiss()
-                    }
-                    .disabled(customLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
-                if selectedMood != nil {
-                    Section {
-                        Button("清除当前心情", role: .destructive) {
-                            onSelect(nil)
-                            dismiss()
+                if let song = songDraft {
+                    Section("当前分享的歌曲") {
+                        HStack(spacing: 12) {
+                            if let artURL = song.validArtworkURL {
+                                AsyncImage(url: artURL) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: {
+                                    Color(.tertiarySystemFill)
+                                }
+                                .frame(width: 48, height: 48)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            } else {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(Color.indigo.opacity(0.16))
+                                    Image(systemName: "music.note")
+                                        .foregroundStyle(Color.indigo)
+                                }
+                                .frame(width: 48, height: 48)
+                            }
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(song.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Text(song.artist.isEmpty ? "单曲循环中" : song.artist)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+
+                            if let previewURL = song.validPreviewURL {
+                                let isPlayingThis = player.isPlaying && player.currentURL == previewURL
+                                Button {
+                                    player.toggle(url: previewURL, title: song.title)
+                                } label: {
+                                    Image(systemName: isPlayingThis ? "pause.circle.fill" : "play.circle.fill")
+                                        .font(.title2)
+                                        .foregroundStyle(Color.indigo)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        TextField("加一句此刻的听歌心情（选填）", text: $noteDraft)
+                            .onChange(of: noteDraft) { _, newValue in
+                                var updated = song
+                                updated.note = newValue
+                                songDraft = updated
+                                onSaveSong(updated)
+                            }
+
+                        HStack(spacing: 10) {
+                            ShareLink(item: song.shareMessage(mood: moodDraft, nickname: nickname)) {
+                                Label("分享给好友", systemImage: "square.and.arrow.up")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.indigo)
+
+                            if let url = song.validURL {
+                                Link(destination: url) {
+                                    Label("音乐 App 打开", systemImage: "arrow.up.right.square")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                            }
+
+                            Button(role: .destructive) {
+                                songDraft = nil
+                                noteDraft = ""
+                                onSaveSong(nil)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.bordered)
                         }
                     }
                 }
+
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                        TextField("搜歌名或歌手（支持在线试听播放）", text: $searchQuery)
+                            .submitLabel(.search)
+                            .onSubmit { runMusicSearch() }
+                        if isSearching {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Button("搜索") { runMusicSearch() }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(quickArtists, id: \.self) { artist in
+                                Button(artist) {
+                                    searchQuery = artist
+                                    runMusicSearch()
+                                }
+                                .font(.caption)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    if let searchError {
+                        Text(searchError)
+                            .font(.caption)
+                            .foregroundStyle(Color.orange)
+                    }
+
+                    ForEach(searchResults) { track in
+                        let previewURL = track.previewUrl.flatMap(URL.init(string:))
+                        let isPlayingTrack = previewURL != nil && player.isPlaying && player.currentURL == previewURL
+                        let isPicked = songDraft?.title == track.trackName && songDraft?.artist == track.artistName
+                        HStack(spacing: 10) {
+                            if let art = track.artworkUrl100.flatMap(URL.init(string:)) {
+                                AsyncImage(url: art) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: {
+                                    Color(.tertiarySystemFill)
+                                }
+                                .frame(width: 42, height: 42)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.trackName)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                Text(track.artistName)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+
+                            if let previewURL {
+                                Button {
+                                    player.toggle(url: previewURL, title: track.trackName)
+                                } label: {
+                                    Image(systemName: isPlayingTrack ? "pause.circle.fill" : "play.circle")
+                                        .font(.title3)
+                                        .foregroundStyle(Color.indigo)
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            Button(isPicked ? "已选" : "选用") {
+                                let picked = SharedSongItem(
+                                    title: track.trackName,
+                                    artist: track.artistName,
+                                    link: track.trackViewUrl ?? "",
+                                    note: noteDraft,
+                                    previewURL: track.previewUrl,
+                                    artworkURL: track.artworkUrl100
+                                )
+                                songDraft = picked
+                                onSaveSong(picked)
+                                HapticFeedback.success()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.borderedProminent)
+                            .tint(isPicked ? Color.green : Color.indigo)
+                            .controlSize(.small)
+                        }
+                    }
+                } header: {
+                    Text("在线曲库搜歌 & App 内播放")
+                } footer: {
+                    Text("接入 Apple 官方音乐曲库，支持实时搜歌、在 App 内直接播放试听，选定后回到「我的」卡片也可一键播放和分享。")
+                }
+
+                Section {
+                    DisclosureGroup("手动填写歌名或粘贴网易云 / QQ音乐链接", isExpanded: $showManualEntry) {
+                        TextField("歌名（如：晴天）", text: $manualTitle)
+                        TextField("歌手（如：周杰伦）", text: $manualArtist)
+                        TextField("歌曲链接（可选）", text: $manualLink)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button("保存手动填写的歌曲") {
+                            let title = manualTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !title.isEmpty else { return }
+                            let item = SharedSongItem(
+                                title: title,
+                                artist: manualArtist.trimmingCharacters(in: .whitespacesAndNewlines),
+                                link: manualLink.trimmingCharacters(in: .whitespacesAndNewlines),
+                                note: noteDraft
+                            )
+                            songDraft = item
+                            onSaveSong(item)
+                            showManualEntry = false
+                        }
+                        .disabled(manualTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
             }
-            .navigationTitle("选择当前心情")
+            .navigationTitle("心情与音乐")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
                 }
             }
         }
     }
-}
 
-private struct SongShareEditorSheet: View {
-    let initialSong: SharedSongItem?
-    let onSave: (SharedSongItem?) -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var title: String
-    @State private var artist: String
-    @State private var link: String
-    @State private var note: String
-
-    init(initialSong: SharedSongItem?, onSave: @escaping (SharedSongItem?) -> Void) {
-        self.initialSong = initialSong
-        self.onSave = onSave
-        _title = State(initialValue: initialSong?.title ?? "")
-        _artist = State(initialValue: initialSong?.artist ?? "")
-        _link = State(initialValue: initialSong?.link ?? "")
-        _note = State(initialValue: initialSong?.note ?? "")
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("歌曲信息") {
-                    TextField("歌名（必填，如：晴天）", text: $title)
-                    TextField("歌手（选填，如：周杰伦）", text: $artist)
-                    TextField("歌曲链接（选填，网易云 / QQ音乐 / Apple Music）", text: $link)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("分享语（选填，如：单曲循环了一整天）", text: $note)
-                }
-
-                if initialSong != nil {
-                    Section {
-                        Button("移除当前分享的歌曲", role: .destructive) {
-                            onSave(nil)
-                            dismiss()
-                        }
+    private func runMusicSearch() {
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, !isSearching else { return }
+        isSearching = true
+        searchError = nil
+        Task {
+            defer { Task { @MainActor in isSearching = false } }
+            do {
+                let items = try await MusicSearchService.search(term: query)
+                await MainActor.run {
+                    searchResults = items
+                    if items.isEmpty {
+                        searchError = "未搜到可播放的歌曲，可换个关键词试试。"
                     }
                 }
-            }
-            .navigationTitle("分享一首歌")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmedTitle.isEmpty else { return }
-                        onSave(SharedSongItem(
-                            title: trimmedTitle,
-                            artist: artist.trimmingCharacters(in: .whitespacesAndNewlines),
-                            link: link.trimmingCharacters(in: .whitespacesAndNewlines),
-                            note: note.trimmingCharacters(in: .whitespacesAndNewlines)
-                        ))
-                        dismiss()
-                    }
-                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } catch {
+                await MainActor.run {
+                    searchError = "搜歌失败：\(error.localizedDescription)"
                 }
             }
         }

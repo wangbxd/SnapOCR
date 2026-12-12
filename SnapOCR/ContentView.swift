@@ -59,6 +59,7 @@ private struct HomeDashboardView: View {
     @ObservedObject var authManager: AuthManager
     @ObservedObject var historyStore: HistoryStore
     @State private var showCloudGallery = false
+    @State private var showRecentGallery = false
     @State private var pendingGalleryAction: GalleryCloudAction?
 
     private enum GalleryCloudAction: Identifiable {
@@ -116,84 +117,6 @@ private struct HomeDashboardView: View {
 
                     }
 
-                    if !localWorks.isEmpty || authManager.currentUser?.isCloudVerified == true {
-                        HStack {
-                            sectionHeader(title: "最近作品画廊", subtitle: "\(localWorks.count) 项本地作品")
-                            if historyStore.isSyncingCloud {
-                                ProgressView()
-                                    .scaleEffect(0.75)
-                            }
-                            if authManager.currentUser?.isCloudVerified == true {
-                                Button {
-                                    showCloudGallery = true
-                                } label: {
-                                    Label("云端管理", systemImage: "icloud")
-                                        .font(.subheadline)
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(Color.accentColor)
-                            }
-                        }
-                        if let status = historyStore.cloudSyncStatus {
-                            Text(status).font(.caption).foregroundStyle(.secondary)
-                        }
-
-                        if localWorks.isEmpty {
-                            Text("还没有本地作品。拍照识字或保存改图后，作品会显示在这里。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 12) {
-                                    ForEach(localWorks) { record in
-                                        NavigationLink {
-                                            OCRWorkspaceView(
-                                                initialMode: .imageEdit,
-                                                aiStore: aiStore,
-                                                historyStore: historyStore,
-                                                preloadImage: historyStore.loadImage(for: record)
-                                            )
-                                        } label: {
-                                            historyCard(record: record)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .contextMenu {
-                                            if authManager.currentUser?.isCloudVerified == true {
-                                                if record.isSyncedToCloud {
-                                                    Button(role: .destructive) {
-                                                        pendingGalleryAction = .delete(record)
-                                                    } label: {
-                                                        Label("删除云端副本", systemImage: "icloud.slash")
-                                                    }
-                                                    .disabled(historyStore.isSyncingCloud)
-                                                } else {
-                                                    Button {
-                                                        pendingGalleryAction = .upload(record)
-                                                    } label: {
-                                                        Label("上传到云端", systemImage: "icloud.and.arrow.up")
-                                                    }
-                                                    .disabled(historyStore.isSyncingCloud)
-                                                }
-                                            } else if !record.isSyncedToCloud {
-                                                Button {
-                                                    onSwitchTab(.profile)
-                                                } label: {
-                                                    Label("登录后上传到云端", systemImage: "icloud.and.arrow.up")
-                                                }
-                                            }
-                                            Button(role: .destructive) {
-                                                historyStore.deleteLocal(record)
-                                            } label: {
-                                                Label("删除本地作品", systemImage: "trash")
-                                            }
-                                            .disabled(historyStore.isSyncingCloud)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     sectionHeader(title: "AI 与效率扩展", subtitle: "持续迭代更多智能场景")
                     LazyVGrid(columns: columns, spacing: 14) {
                         Button {
@@ -248,6 +171,118 @@ private struct HomeDashboardView: View {
                             )
                         }
                         .buttonStyle(.plain)
+                    }
+
+                    if !localWorks.isEmpty || authManager.currentUser?.isCloudVerified == true {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 10) {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.22)) {
+                                        showRecentGallery.toggle()
+                                    }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: showRecentGallery ? "chevron.down.circle.fill" : "chevron.right.circle.fill")
+                                            .font(.subheadline)
+                                            .foregroundStyle(Color.indigo)
+                                        Text("最近作品画廊")
+                                            .font(.headline)
+                                            .foregroundStyle(.primary)
+                                        Text("\(localWorks.count) 项")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text(showRecentGallery ? "收起" : "展开")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(Color.indigo)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if historyStore.isSyncingCloud {
+                                    ProgressView()
+                                        .scaleEffect(0.75)
+                                }
+
+                                if authManager.currentUser?.isCloudVerified == true {
+                                    Button {
+                                        showCloudGallery = true
+                                    } label: {
+                                        Label("云端管理", systemImage: "icloud")
+                                            .font(.caption.weight(.medium))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                            if let status = historyStore.cloudSyncStatus {
+                                Text(status).font(.caption).foregroundStyle(.secondary)
+                            }
+
+                            if showRecentGallery {
+                                if localWorks.isEmpty {
+                                    Text("还没有本地作品。拍照识字或保存改图后，作品会显示在这里。")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 4)
+                                } else {
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 12) {
+                                            ForEach(localWorks) { record in
+                                                NavigationLink {
+                                                    OCRWorkspaceView(
+                                                        initialMode: .imageEdit,
+                                                        aiStore: aiStore,
+                                                        historyStore: historyStore,
+                                                        preloadImage: historyStore.loadImage(for: record)
+                                                    )
+                                                } label: {
+                                                    historyCard(record: record)
+                                                }
+                                                .buttonStyle(.plain)
+                                                .contextMenu {
+                                                    if authManager.currentUser?.isCloudVerified == true {
+                                                        if record.isSyncedToCloud {
+                                                            Button(role: .destructive) {
+                                                                pendingGalleryAction = .delete(record)
+                                                            } label: {
+                                                                Label("删除云端副本", systemImage: "icloud.slash")
+                                                            }
+                                                            .disabled(historyStore.isSyncingCloud)
+                                                        } else {
+                                                            Button {
+                                                                pendingGalleryAction = .upload(record)
+                                                            } label: {
+                                                                Label("上传到云端", systemImage: "icloud.and.arrow.up")
+                                                            }
+                                                            .disabled(historyStore.isSyncingCloud)
+                                                        }
+                                                    } else if !record.isSyncedToCloud {
+                                                        Button {
+                                                            onSwitchTab(.profile)
+                                                        } label: {
+                                                            Label("登录后上传到云端", systemImage: "icloud.and.arrow.up")
+                                                        }
+                                                    }
+                                                    Button(role: .destructive) {
+                                                        historyStore.deleteLocal(record)
+                                                    } label: {
+                                                        Label("删除本地作品", systemImage: "trash")
+                                                    }
+                                                    .disabled(historyStore.isSyncingCloud)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                                }
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
