@@ -62,6 +62,10 @@ private struct HomeDashboardView: View {
     @ObservedObject var aiStore: AIProviderStore
     @ObservedObject var authManager: AuthManager
     @ObservedObject var historyStore: HistoryStore
+    @State private var showCloudGallery = false
+
+    private var localWorks: [HistoryRecord] { historyStore.localWorks(for: authManager.currentUser?.id) }
+
     let onSwitchTab: (HomeTab) -> Void
 
     @State private var showComingSoonAlert: Bool = false
@@ -86,7 +90,7 @@ private struct HomeDashboardView: View {
                         } label: {
                             toolCard(
                                 title: "图片原位改字",
-                                subtitle: "原位文字编辑\n艺术字与滑动对比",
+                                subtitle: "原位改字、整图精修\n文字提取与 AI 助手",
                                 icon: "wand.and.stars",
                                 gradient: [Color(red: 0.42, green: 0.30, blue: 0.95), Color(red: 0.62, green: 0.38, blue: 0.98)],
                                 badge: "热门"
@@ -94,59 +98,31 @@ private struct HomeDashboardView: View {
                         }
                         .buttonStyle(.plain)
 
-                        NavigationLink {
-                            OCRWorkspaceView(initialMode: .textExtract, aiStore: aiStore, historyStore: historyStore)
-                        } label: {
-                            toolCard(
-                                title: "拍照提取文字",
-                                subtitle: "中英高精度 OCR\nAI 纠错、翻译、总结",
-                                icon: "doc.text.viewfinder",
-                                gradient: [Color(red: 0.08, green: 0.48, blue: 0.96), Color(red: 0.14, green: 0.72, blue: 0.95)],
-                                badge: "离线"
-                            )
-                        }
-                        .buttonStyle(.plain)
                     }
 
-                    // Recent Works Gallery (Local + Supabase Cloud Sync)
-                    if !historyStore.records.isEmpty || authManager.isLoggedIn {
-                        HStack(alignment: .center) {
-                            sectionHeader(
-                                title: "最近作品画廊",
-                                subtitle: authManager.isLoggedIn
-                                    ? "云端已同步 · 共 \(historyStore.records.count) 条"
-                                    : "共 \(historyStore.records.count) 条本地记录"
-                            )
-                            if authManager.isLoggedIn {
+                    if !localWorks.isEmpty || authManager.currentUser?.isCloudVerified == true {
+                        HStack {
+                            sectionHeader(title: "最近作品画廊", subtitle: "\(localWorks.count) 项本地作品")
+                            if authManager.currentUser?.isCloudVerified == true {
                                 Button {
-                                    HapticFeedback.light()
-                                    Task { await historyStore.syncWithCloud() }
+                                    showCloudGallery = true
                                 } label: {
-                                    if historyStore.isSyncingCloud {
-                                        ProgressView().controlSize(.small)
-                                    } else {
-                                        Image(systemName: "arrow.clockwise.icloud")
-                                            .font(.subheadline)
-                                            .foregroundStyle(Color.accentColor)
-                                    }
+                                    Label("云端管理", systemImage: "icloud")
+                                        .font(.subheadline)
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(historyStore.isSyncingCloud)
-                                .accessibilityLabel("同步云端作品")
+                                .foregroundStyle(Color.accentColor)
                             }
                         }
 
-                        if historyStore.records.isEmpty {
-                            Text(historyStore.isSyncingCloud ? "正在从云端同步作品…" : "暂无云端或本地作品，拍照识字或改字后会自动同步到当前账号。")
+                        if localWorks.isEmpty {
+                            Text("还没有本地作品。拍照识字或保存改图后，作品会显示在这里。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(14)
-                                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         } else {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 12) {
-                                    ForEach(historyStore.records) { record in
+                                    ForEach(localWorks) { record in
                                         NavigationLink {
                                             OCRWorkspaceView(
                                                 initialMode: .imageEdit,
@@ -160,10 +136,11 @@ private struct HomeDashboardView: View {
                                         .buttonStyle(.plain)
                                         .contextMenu {
                                             Button(role: .destructive) {
-                                                historyStore.delete(record)
+                                                historyStore.deleteLocal(record)
                                             } label: {
-                                                Label(record.isSyncedToCloud ? "删除本地与云端记录" : "删除记录", systemImage: "trash")
+                                                Label("删除本地作品", systemImage: "trash")
                                             }
+                                            .disabled(historyStore.isSyncingCloud)
                                         }
                                     }
                                 }
@@ -205,10 +182,10 @@ private struct HomeDashboardView: View {
                         } label: {
                             toolCard(
                                 title: "拍照全图翻译",
-                                subtitle: "外文菜单、路牌\n原位中英互译",
+                                subtitle: "支持系统离线与 AI 翻译\n可生成 AI 无痕译图",
                                 icon: "character.bubble.fill",
                                 gradient: [Color(red: 0.88, green: 0.25, blue: 0.45), Color(red: 0.96, green: 0.42, blue: 0.55)],
-                                badge: "离线"
+                                badge: "离线 / AI"
                             )
                         }
                         .buttonStyle(.plain)
@@ -238,6 +215,10 @@ private struct HomeDashboardView: View {
                 Text("该功能模块已纳入后续版本规划，敬请期待更新！")
             }
         }
+        .sheet(isPresented: $showCloudGallery) {
+            CloudGalleryView(store: historyStore, auth: authManager)
+        }
+
     }
 
     private func historyCard(record: HistoryRecord) -> some View {
@@ -441,6 +422,113 @@ private struct HomeDashboardView: View {
 
 // MARK: - Immersive Darkroom Studio (OCR + In-Place Text Edit + Compare Slider + Laser Scan)
 
+private struct CloudGalleryView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var store: HistoryStore
+    @ObservedObject var auth: AuthManager
+    @State private var selected: Set<UUID> = []
+    @State private var pendingDeletion: CloudWorkRow?
+
+    private var localWorks: [HistoryRecord] { store.localWorks(for: auth.currentUser?.id) }
+    private var available: [HistoryRecord] { localWorks.filter { !$0.isSyncedToCloud } }
+    private var selectedIDs: Set<UUID> { selected.intersection(available.map(\.id)) }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if let status = store.cloudSyncStatus {
+                        Text(status).font(.footnote)
+                    }
+                    if store.isSyncingCloud { ProgressView("正在处理…") }
+                }
+                Section {
+                    ForEach(available) { work in
+                        Button {
+                            if !selected.insert(work.id).inserted { selected.remove(work.id) }
+                        } label: {
+                            HStack {
+                                if let image = store.loadImage(for: work) {
+                                    Image(uiImage: image)
+                                        .resizable().scaledToFill()
+                                        .frame(width: 44, height: 40).clipped()
+                                        .accessibilityHidden(true)
+                                }
+                                VStack(alignment: .leading) {
+                                    Text(work.summaryTitle)
+                                    Text(work.relativeDateText).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: selected.contains(work.id) ? "checkmark.circle.fill" : "circle")
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected.contains(work.id) ? .isSelected : [])
+                    }
+                    if available.isEmpty {
+                        Text("没有待同步的本地作品。").foregroundStyle(.secondary)
+                    } else {
+                        Button(selectedIDs.count == available.count ? "取消全选" : "全选") {
+                            selected = selectedIDs.count == available.count ? [] : Set(available.map(\.id))
+                        }
+                        Button("一键同步所选（\(selectedIDs.count)）") {
+                            let ids = selectedIDs
+                            Task { await store.uploadSelected(ids) }
+                        }
+                        .disabled(selectedIDs.isEmpty)
+                    }
+                } header: {
+                    Text("选择要上传的本地作品")
+                } footer: {
+                    Text("上传所选作品的图片、识别文字和时间。未选作品留在本机。")
+                }
+                Section {
+                    Button("查看／刷新云端作品") {
+                        Task { await store.refreshCloudWorks() }
+                    }
+                    ForEach(store.remoteWorks(for: auth.currentUser?.id)) { work in
+                        HStack {
+                            Text(work.title)
+                            Spacer()
+                            Menu {
+                                if !localWorks.contains(where: { $0.id == work.id }) {
+                                    Button("下载到本机") { Task { await store.download(work) } }
+                                }
+                                Button("删除云端副本", role: .destructive) { pendingDeletion = work }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .accessibilityLabel("管理\(work.title)")
+                            }
+                        }
+                    }
+                } header: {
+                    Text("云端作品")
+                } footer: {
+                    Text("删除云端副本会保留本机已有的作品。")
+                }
+            }
+            .disabled(store.isSyncingCloud)
+            .navigationTitle("作品云端管理")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+            .onChange(of: auth.currentUser?.id) { _, _ in dismiss() }
+            .alert("删除云端副本？", isPresented: Binding(
+                get: { pendingDeletion != nil },
+                set: { if !$0 { pendingDeletion = nil } }
+            ), presenting: pendingDeletion) { work in
+                Button("删除云端副本", role: .destructive) {
+                    Task { await store.deleteCloudWork(id: work.id, imagePath: work.image_path) }
+                }
+                Button("取消", role: .cancel) {}
+            } message: { work in
+                Text("将从当前账号的云端画廊移除「\(work.title)」。")
+            }
+        }
+    }
+}
+
 struct OCRWorkspaceView: View {
     @ObservedObject var aiStore: AIProviderStore
     @ObservedObject var historyStore: HistoryStore
@@ -451,11 +539,13 @@ struct OCRWorkspaceView: View {
     @State private var originalImage: UIImage?
     @State private var currentImage: UIImage?
     @State private var editHistory: [(image: UIImage, blocks: [RecognizedTextBlock], feedback: EditFeedbackRecord)] = []
+    @State private var originalBlocks: [RecognizedTextBlock] = []
     @State private var textBlocks: [RecognizedTextBlock] = []
     @State private var recognizedText: String = ""
 
     @State private var showTextOverlays: Bool = true
     @State private var showCompareSlider: Bool = false
+    @State private var wholeImageEditor = false
     @State private var editingBlock: RecognizedTextBlock?
     @State private var editorSheetVisible = false
     @State private var pendingEditReview: TextEditReview?
@@ -504,7 +594,7 @@ struct OCRWorkspaceView: View {
                 darkroomImageEditSection
             } else if workspaceMode == .imageTranslation {
                 PhotoTranslationView(
-                    image: originalImage, blocks: textBlocks, recognizing: isProcessing,
+                    image: originalImage, blocks: originalBlocks, recognizing: isProcessing,
                     aiStore: aiStore, openCamera: openCamera, openGallery: openGallery,
                     openCrop: { showCropSheet = true },
                     openAISettings: { showAISettings = true }
@@ -567,6 +657,7 @@ struct OCRWorkspaceView: View {
         }
         .sheet(item: $editingBlock, onDismiss: {
             editorSheetVisible = false
+            wholeImageEditor = false
             initialEditText = nil
             if let review = pendingEditReview {
                 pendingEditReview = nil
@@ -584,15 +675,10 @@ struct OCRWorkspaceView: View {
                     block: block,
                     aiStore: aiStore,
                     initialText: initialEditText,
-                    preferences: AuthManager.shared.availableEditPreferences
+                    preferences: AuthManager.shared.availableEditPreferences,
+                    wholeImageOnly: wholeImageEditor
                 ) { newText, editedImage, feedback in
-                    if let index = textBlocks.firstIndex(where: { $0.id == block.id }) {
-                        editHistory.append((activeImg, textBlocks, feedback))
-                        currentImage = editedImage
-                        textBlocks[index].currentText = newText
-                        recognizedText = textBlocks.map(\.currentText).joined(separator: "\n")
-                        showToast("已应用修改")
-                    }
+                    applySheetResult(newText, image: editedImage, source: activeImg, block: block, feedback: feedback)
                 }
                 .onAppear { editorSheetVisible = true }
             }
@@ -769,6 +855,17 @@ struct OCRWorkspaceView: View {
             // Floating Frosted Glass Pro Toolbar (only when image is loaded)
             if currentImage != nil {
                 VStack(spacing: 6) {
+                    Button {
+                        initialEditText = nil
+                        wholeImageEditor = true
+                        editingBlock = RecognizedTextBlock(originalText: "", boundingBox: CGRect(x: 0, y: 0, width: 1, height: 1))
+                    } label: {
+                        Label("整图 AI 精修", systemImage: "wand.and.stars")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isProcessing)
+
                     if !isProcessing {
                         Text(showCompareSlider ? "左右拖动发光竖线对比原图与修后效果" : (textBlocks.isEmpty ? "未检测到可编辑文字" : "已识别 \(textBlocks.count) 处文字 · 点选蓝框改字"))
                             .font(.caption2)
@@ -786,7 +883,7 @@ struct OCRWorkspaceView: View {
                             HapticFeedback.light()
                             showCropSheet = true
                         }
-                        studioBarButton(icon: "arrow.uturn.backward", title: "撤销", enabled: !editHistory.isEmpty) {
+                        studioBarButton(icon: "arrow.uturn.backward", title: "撤销", enabled: !isProcessing && !editHistory.isEmpty) {
                             undoLastEdit()
                         }
                         studioBarButton(
@@ -809,7 +906,7 @@ struct OCRWorkspaceView: View {
                             HapticFeedback.light()
                             showTextOverlays.toggle()
                         }
-                        studioBarButton(icon: "arrow.counterclockwise", title: "还原", enabled: !editHistory.isEmpty) {
+                        studioBarButton(icon: "arrow.counterclockwise", title: "还原", enabled: !isProcessing && !editHistory.isEmpty) {
                             restoreOriginalImage()
                         }
                         studioBarButton(icon: "square.and.arrow.down.fill", title: "保存", accent: true, enabled: true) {
@@ -991,6 +1088,7 @@ struct OCRWorkspaceView: View {
     private func runOCR(on image: UIImage) {
         isProcessing = true
         processingHint = "正在激光扫描文字与位置..."
+        originalBlocks = []
         textBlocks = []
         recognizedText = ""
         editHistory = []
@@ -1002,6 +1100,7 @@ struct OCRWorkspaceView: View {
                 await MainActor.run {
                     originalImage = result.normalizedImage
                     currentImage = result.normalizedImage
+                    originalBlocks = result.blocks
                     textBlocks = result.blocks
                     recognizedText = result.fullText
                     isProcessing = false
@@ -1165,6 +1264,35 @@ struct OCRWorkspaceView: View {
     }
 
     @MainActor
+    private func applySheetResult(
+        _ replacement: String?, image: UIImage, source: UIImage,
+        block: RecognizedTextBlock, feedback: EditFeedbackRecord
+    ) {
+        editHistory.append((source, textBlocks, feedback))
+        currentImage = image
+        showToast("已应用修改")
+        if let replacement {
+            if let index = textBlocks.firstIndex(where: { $0.id == block.id }) {
+                textBlocks[index].currentText = replacement
+            }
+            recognizedText = textBlocks.map(\.currentText).joined(separator: "\n")
+            return
+        }
+
+        textBlocks = []
+        recognizedText = ""
+        isProcessing = true
+        processingHint = "正在识别精修结果中的文字…"
+        Task { @MainActor in
+            let result = try? await TextRecognizer.recognize(from: image)
+            guard currentImage === image else { return }
+            textBlocks = result?.blocks ?? []
+            recognizedText = result?.fullText ?? ""
+            isProcessing = false
+        }
+    }
+
+    @MainActor
     private func undoLastEdit() {
         guard let previous = editHistory.popLast() else { return }
         EditFeedbackLog.record(previous.feedback, as: .undone)
@@ -1180,6 +1308,7 @@ struct OCRWorkspaceView: View {
     private func restoreOriginalImage() {
         guard let original = originalImage else { return }
         currentImage = original
+        textBlocks = originalBlocks
         for edit in editHistory { EditFeedbackLog.record(edit.feedback, as: .undone) }
         editHistory.removeAll()
         showCompareSlider = false

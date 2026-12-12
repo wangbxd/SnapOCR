@@ -120,9 +120,9 @@ enum class AIProviderKind(
         displayName = "ChatGPT（OpenAI）",
         defaultBaseURL = "https://api.openai.com/v1",
         defaultChatModel = "gpt-4o-mini",
-        defaultImageEditModel = "gpt-image-1",
+        defaultImageEditModel = "gpt-image-2.5-sunburst",
         supportsImageEditing = true,
-        capabilitySummary = "支持文本增强与 gpt-image-1 蒙版无痕改字"
+        capabilitySummary = "支持文本增强、局部改字与整图精修"
     ),
     WANX(
         key = "wanx",

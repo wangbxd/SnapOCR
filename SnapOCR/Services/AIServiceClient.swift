@@ -531,12 +531,36 @@ struct AIServiceClient {
         return style
     }
 
+    static func editWholeImage(
+        image: UIImage, instruction: String, config: AIProviderConfig, apiKey: String
+    ) async throws -> UIImage {
+        let image = image.normalizedUpImage()
+        let prompt = """
+        按用户要求编辑整张输入图像。保持构图、宽高比（\(Int(image.size.width)):\(Int(image.size.height))）及用户没有要求修改的内容，包括文字和标识。
+        用户的修改要求：\(instruction)
+        """
+        let mask: UIImage?
+        if config.provider == .wanx && !config.imageEditModel.lowercased().hasPrefix("qwen-image") {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = image.scale
+            format.opaque = true
+            mask = UIGraphicsImageRenderer(size: image.size, format: format).image { context in
+                context.cgContext.setFillColor(UIColor.white.cgColor)
+                context.cgContext.fill(CGRect(origin: .zero, size: image.size))
+            }
+        } else {
+            mask = nil
+        }
+        return try await editImage(image: image, mask: mask, prompt: prompt, config: config, apiKey: apiKey, wholeImage: true)
+    }
+
     static func editImage(
         image: UIImage,
         mask: UIImage?,
         prompt: String,
         config: AIProviderConfig,
-        apiKey: String
+        apiKey: String,
+        wholeImage: Bool = false
     ) async throws -> UIImage {
         guard !apiKey.isEmpty else {
             throw AIServiceError.missingAPIKey(config.provider.displayName)
@@ -544,20 +568,18 @@ struct AIServiceClient {
 
         switch config.provider {
         case .doubao:
-            return try await editImageWithDoubao(image: image, prompt: prompt, config: config, apiKey: apiKey)
+            return try await editImageWithDoubao(image: image, prompt: prompt, config: config, apiKey: apiKey, wholeImage: wholeImage)
         case .wanx:
-            guard let mask else { throw AIServiceError.imageEncodingFailed }
             return try await editImageWithWanx(image: image, mask: mask, prompt: prompt, config: config, apiKey: apiKey)
         case .openAI, .custom:
-            guard let mask else { throw AIServiceError.imageEncodingFailed }
-            return try await editImageWithOpenAI(image: image, mask: mask, prompt: prompt, config: config, apiKey: apiKey)
+            return try await editImageWithOpenAI(image: image, mask: mask, prompt: prompt, config: config, apiKey: apiKey, wholeImage: wholeImage)
         case .deepSeek:
             throw ImageTextEditError.aiUnsupportedProvider(config.provider.displayName)
         }
     }
 
     private static func editImageWithWanx(
-        image: UIImage, mask: UIImage, prompt: String, config: AIProviderConfig, apiKey: String
+        image: UIImage, mask: UIImage?, prompt: String, config: AIProviderConfig, apiKey: String
     ) async throws -> UIImage {
         let base = config.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         let root = base.hasSuffix("/compatible-mode/v1") ? String(base.dropLast("/compatible-mode/v1".count)) : base
@@ -598,7 +620,7 @@ struct AIServiceClient {
         }
 
         // Legacy Wanx2.1 mask-based async editing endpoint
-        guard let maskPNG = mask.pngData() else { throw AIServiceError.imageEncodingFailed }
+        guard let maskPNG = mask?.pngData() else { throw AIServiceError.imageEncodingFailed }
         let input: [String: Any] = [
             "function": "description_edit_with_mask",
             "prompt": String(prompt.prefix(780)),
@@ -672,7 +694,8 @@ struct AIServiceClient {
         image: UIImage,
         prompt: String,
         config: AIProviderConfig,
-        apiKey: String
+        apiKey: String,
+        wholeImage: Bool
     ) async throws -> UIImage {
         let trimmedBase = config.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         guard let url = URL(string: "\(trimmedBase)/images/generations") else {
@@ -686,7 +709,7 @@ struct AIServiceClient {
             "watermark": false
         ]
         if config.imageEditModel.contains("seedream") {
-            payload["size"] = "2048x2048"
+            payload["size"] = wholeImage ? "2K" : "2048x2048"
         }
 
         var request = URLRequest(url: url)
@@ -704,16 +727,17 @@ struct AIServiceClient {
     /// OpenAI /v1/images/edits (multipart/form-data with image + mask)
     private static func editImageWithOpenAI(
         image: UIImage,
-        mask: UIImage,
+        mask: UIImage?,
         prompt: String,
         config: AIProviderConfig,
-        apiKey: String
+        apiKey: String,
+        wholeImage: Bool
     ) async throws -> UIImage {
         let trimmedBase = config.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         guard let url = URL(string: "\(trimmedBase)/images/edits") else {
             throw AIServiceError.invalidURL
         }
-        guard let imagePNG = image.pngData(), let maskPNG = mask.pngData() else {
+        guard let imagePNG = image.pngData() else {
             throw AIServiceError.imageEncodingFailed
         }
 
@@ -737,13 +761,16 @@ struct AIServiceClient {
         appendField(name: "model", value: config.imageEditModel)
         appendField(name: "prompt", value: prompt)
         if config.provider == .openAI {
-            appendField(name: "size", value: "1024x1024")
+            appendField(name: "size", value: wholeImage ? "auto" : "1024x1024")
             if config.imageEditModel == "gpt-image-1" {
                 appendField(name: "input_fidelity", value: "high")
             }
         }
         appendFile(name: "image", filename: "image.png", mimeType: "image/png", fileData: imagePNG)
-        appendFile(name: "mask", filename: "mask.png", mimeType: "image/png", fileData: maskPNG)
+        if let mask {
+            guard let maskPNG = mask.pngData() else { throw AIServiceError.imageEncodingFailed }
+            appendFile(name: "mask", filename: "mask.png", mimeType: "image/png", fileData: maskPNG)
+        }
         body.append("--\(boundary)--\r\n".data(using: .utf8)!)
 
         var request = URLRequest(url: url)

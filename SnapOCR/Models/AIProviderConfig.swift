@@ -44,7 +44,7 @@ enum AIProviderKind: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .deepSeek: return ""
         case .doubao: return "doubao-seedream-5-0-pro-260628"
-        case .openAI: return "gpt-image-1"
+        case .openAI: return "gpt-image-2.5-sunburst"
         case .wanx: return "wanx2.1-imageedit"
         case .custom: return "gpt-image-1"
         }
@@ -66,7 +66,7 @@ enum AIProviderKind: String, CaseIterable, Identifiable, Codable {
         case .wanx:
             return "支持千问视觉诊断与通义万相蒙版重绘"
         case .openAI:
-            return "支持文本增强与 gpt-image-1 蒙版无痕改字"
+            return "支持文本增强、局部改字与整图精修"
         case .custom:
             return "兼容 OpenAI 协议的任意自定义接口"
         }
@@ -168,7 +168,8 @@ final class AIProviderStore: ObservableObject {
 
     func config(for provider: AIProviderKind) -> AIProviderConfig {
         var config = configs[provider] ?? AIProviderConfig.defaultConfig(for: provider)
-        if provider == .doubao, config.imageEditModel == "doubao-seededit-3-0-i2i-250628" {
+        if (provider == .doubao && config.imageEditModel == "doubao-seededit-3-0-i2i-250628") ||
+            (provider == .openAI && config.imageEditModel == "gpt-image-1") {
             config.imageEditModel = provider.defaultImageEditModel
         }
         return config

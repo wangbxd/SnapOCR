@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,6 +53,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +63,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,8 +78,12 @@ import com.wangbxd.snapocr.model.ReplacementFontFamily
 import com.wangbxd.snapocr.model.ReplacementTextAlignment
 import com.wangbxd.snapocr.model.TextReplacementStyle
 import com.wangbxd.snapocr.service.AIProviderStore
+import com.wangbxd.snapocr.service.AIServiceClient
+import com.wangbxd.snapocr.service.EditFeedback
 import com.wangbxd.snapocr.service.ImageTextEditor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.min
 
@@ -88,6 +95,122 @@ private val swatchColors = listOf(
     AndroidColor.rgb(37, 99, 235),
     AndroidColor.rgb(16, 185, 129)
 )
+
+private data class WholeImageRevision(val image: Bitmap, val prompt: String, val feedback: EditFeedback)
+
+@Composable
+internal fun WholeImageEditDialog(
+    source: Bitmap,
+    store: AIProviderStore,
+    onDismiss: () -> Unit,
+    onConfigure: () -> Unit,
+    onApply: (Bitmap, EditFeedback) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    var providerOverride by remember { mutableStateOf<AIProviderKind?>(null) }
+    val provider = providerOverride ?: store.selectedProvider
+    val config = store.getConfig(provider)
+    val key = store.getApiKey(provider)
+    var instruction by remember { mutableStateOf("") }
+    var versions by remember { mutableStateOf<List<WholeImageRevision>>(emptyList()) }
+    var selected by remember { mutableIntStateOf(-1) }
+    var running by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var showProviders by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    val revision = versions.getOrNull(selected)
+
+    androidx.compose.material3.AlertDialog(
+        modifier = Modifier.imePadding(),
+        onDismissRequest = onDismiss,
+        title = { Text("整图 AI 精修") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box {
+                    TextButton(onClick = { showProviders = true }, enabled = !running) {
+                        Text("服务商：${provider.displayName}")
+                    }
+                    DropdownMenu(expanded = showProviders, onDismissRequest = { showProviders = false }) {
+                        AIProviderKind.entries.filter { it.supportsImageEditing }.forEach { item ->
+                            DropdownMenuItem(text = { Text(item.displayName) }, onClick = {
+                                providerOverride = item
+                                showProviders = false
+                            })
+                        }
+                    }
+                }
+                Text("模型：${config.imageEditModel}")
+                if (!provider.supportsImageEditing || key.isBlank()) {
+                    TextButton(onClick = { providerOverride = null; onConfigure() }) { Text("配置修图模型") }
+                } else {
+                    Text("整张图和要求将发送给当前服务商。")
+                }
+                OutlinedTextField(
+                    value = instruction,
+                    onValueChange = { instruction = it },
+                    label = { Text("整图修改要求") },
+                    placeholder = { Text("例如：把背景改成天蓝色") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                    maxLines = 4,
+                    enabled = !running
+                )
+                Box {
+                    TextButton(onClick = { showHistory = true }, enabled = !running && versions.isNotEmpty()) {
+                        Text(if (revision == null) "会话历史 · 原图" else "会话历史 · 第 ${selected + 1} 版")
+                    }
+                    DropdownMenu(expanded = showHistory, onDismissRequest = { showHistory = false }) {
+                        DropdownMenuItem(text = { Text("原图") }, onClick = { selected = -1; showHistory = false })
+                        versions.forEachIndexed { index, version ->
+                            DropdownMenuItem(text = { Text("第 ${index + 1} 版 · ${version.prompt}", maxLines = 2) },
+                                onClick = { selected = index; showHistory = false })
+                        }
+                    }
+                }
+                Image((revision?.image ?: source).asImageBitmap(), contentDescription = "整图预览",
+                    modifier = Modifier.fillMaxWidth().height(150.dp), contentScale = ContentScale.Fit)
+                if (revision != null) Text("预览由 ${revision.feedback.provider} · ${revision.feedback.model} 生成")
+                if (running) Text("正在生成整图预览…")
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val prompt = instruction.trim()
+                    focus.clearFocus()
+                    running = true
+                    error = null
+                    scope.launch {
+                        try {
+                            val image = AIServiceClient.editWholeImage(revision?.image ?: source, prompt, config, key)
+                            versions = versions + WholeImageRevision(image, prompt, EditFeedback(
+                                engine = "AI", provider = provider.displayName, model = config.imageEditModel, ocr = "not_applicable"
+                            ))
+                            selected = versions.lastIndex
+                            instruction = ""
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            error = failure.message ?: "整图精修失败"
+                        } finally {
+                            running = false
+                        }
+                    }
+                },
+                enabled = !running && instruction.isNotBlank() && provider.supportsImageEditing && key.isNotBlank()
+            ) { Text(if (revision == null) "开始精修" else "继续修改") }
+        },
+        dismissButton = {
+            if (revision == null) {
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            } else {
+                TextButton(onClick = { onApply(revision.image, revision.feedback) }, enabled = !running) { Text("确认应用") }
+            }
+        }
+    )
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -105,7 +228,7 @@ fun TextEditDialog(
     val provider = preferences?.provider ?: aiStore.selectedProvider
     val config = aiStore.getConfig(provider).let {
         val model = preferences?.model.orEmpty()
-        if (model.isBlank()) it else it.copy(imageEditModel = model)
+        if (model.isBlank() || (provider == AIProviderKind.OPENAI && model == "gpt-image-1")) it else it.copy(imageEditModel = model)
     }
     val hasKey = aiStore.getApiKey(provider).isNotBlank()
     var newText by remember(block.id, initialText) { mutableStateOf(initialText ?: block.currentText) }
@@ -164,6 +287,7 @@ fun TextEditDialog(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .imePadding()
             ) {
                 // Top Split Live Preview Canvas
                 val activeFull = if (showOriginal) sourceBitmap else (previewBitmap ?: sourceBitmap)
@@ -295,7 +419,7 @@ fun TextEditDialog(
                                 text = when {
                                     !provider.supportsImageEditing -> "请选择支持图像编辑的服务商。"
                                     !hasKey -> "尚未填写 API Key，请先配置。"
-                                    else -> "点击「预览结果」会调用当前服务商重绘局部图。"
+                                    else -> "模型：${config.imageEditModel}，用于局部改字。整图修改请从工作台进入「整图 AI 精修」。"
                                 },
                                 fontSize = 12.sp,
                                 color = if (provider.supportsImageEditing && hasKey) Color.Gray else Color(0xFFD97706)

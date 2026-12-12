@@ -88,19 +88,33 @@ struct HistoryRecord: Identifiable, Codable, Equatable {
     }
 }
 
-private struct CloudWorkRow: Codable {
+struct CloudWorkRow: Decodable, Identifiable {
     let id: UUID
     let user_id: String
     let recognized_text: String
     let edited_count: Int
     let image_path: String
     let created_at: String
+
+    var title: String {
+        let firstLine = recognized_text.split(whereSeparator: { $0.isNewline }).first.map(String.init) ?? "图片记录"
+        return String(firstLine.prefix(24))
+    }
 }
 
 final class HistoryStore: ObservableObject {
     static let shared = HistoryStore()
 
-    @Published var records: [HistoryRecord] = []
+    @Published private var records: [HistoryRecord] = []
+    @Published private var cloudWorks: [CloudWorkRow] = []
+
+    func localWorks(for accountID: String?) -> [HistoryRecord] {
+        records.filter { $0.ownerUserID == nil || $0.ownerUserID?.lowercased() == accountID?.lowercased() }
+    }
+
+    func remoteWorks(for accountID: String?) -> [CloudWorkRow] {
+        cloudWorks.filter { $0.user_id.lowercased() == accountID?.lowercased() }
+    }
     @Published var isSyncingCloud: Bool = false
     @Published var cloudSyncStatus: String?
 
@@ -125,46 +139,22 @@ final class HistoryStore: ObservableObject {
         loadIndex()
     }
 
+    @MainActor
     func save(image: UIImage, recognizedText: String, editedCount: Int) {
         let id = UUID()
         let filename = "\(id.uuidString).jpg"
         let fileURL = directoryURL.appendingPathComponent(filename)
-
         let prepared = Self.downscaleIfNeeded(image, maxDimension: 1800)
-        let jpegData = prepared.jpegData(compressionQuality: 0.82)
-        if let data = jpegData {
-            try? data.write(to: fileURL, options: .atomic)
-        }
-
-        let activeUser = AuthManager.shared.currentUser
-        let record = HistoryRecord(
-            id: id,
-            createdAt: Date(),
-            recognizedText: recognizedText,
-            editedCount: editedCount,
-            imageFilename: filename,
-            ownerUserID: activeUser?.id,
-            cloudImagePath: nil
-        )
-
-        DispatchQueue.main.async {
-            self.records.insert(record, at: 0)
-            if self.records.count > self.maxRecords {
-                let overflow = self.records.suffix(from: self.maxRecords)
-                for old in overflow {
-                    let oldURL = self.directoryURL.appendingPathComponent(old.imageFilename)
-                    try? FileManager.default.removeItem(at: oldURL)
-                }
-                self.records = Array(self.records.prefix(self.maxRecords))
-            }
-            self.persistIndex()
-
-            if let user = activeUser, user.isCloudVerified, AuthManager.shared.backendMode == .supabaseCloud, let data = jpegData {
-                Task { @MainActor in
-                    await self.uploadRecordToCloud(record, imageData: data, user: user)
-                }
-            }
-        }
+        guard let data = prepared.jpegData(compressionQuality: 0.82),
+              (try? data.write(to: fileURL, options: .atomic)) != nil else { return }
+        let accountID = AuthManager.shared.currentUser?.id
+        records.insert(HistoryRecord(
+            id: id, createdAt: Date(), recognizedText: recognizedText, editedCount: editedCount,
+            imageFilename: filename, ownerUserID: accountID, cloudImagePath: nil
+        ), at: 0)
+        let overflow = Array(records.filter { $0.ownerUserID?.lowercased() == accountID?.lowercased() }.dropFirst(maxRecords))
+        for record in overflow { removeLocalFile(record) }
+        persistIndex()
     }
 
     func loadImage(for record: HistoryRecord) -> UIImage? {
@@ -173,188 +163,181 @@ final class HistoryStore: ObservableObject {
         return UIImage(data: data)
     }
 
-    func delete(_ record: HistoryRecord) {
-        let url = directoryURL.appendingPathComponent(record.imageFilename)
-        try? FileManager.default.removeItem(at: url)
-        DispatchQueue.main.async {
-            self.records.removeAll { $0.id == record.id }
-            self.persistIndex()
-        }
-        if let cloudPath = record.cloudImagePath,
-           let user = AuthManager.shared.currentUser,
-           user.isCloudVerified,
-           AuthManager.shared.backendMode == .supabaseCloud {
-            Task { @MainActor in
-                await self.deleteRecordFromCloud(id: record.id, imagePath: cloudPath)
-            }
-        }
-    }
-
-    func clearAll() {
-        for rec in records {
-            let url = directoryURL.appendingPathComponent(rec.imageFilename)
-            try? FileManager.default.removeItem(at: url)
-        }
-        DispatchQueue.main.async {
-            self.records.removeAll()
-            self.persistIndex()
-        }
-    }
-
     @MainActor
-    func handleAccountChange(user: UserProfile?) async {
-        guard let user, user.isCloudVerified, AuthManager.shared.backendMode == .supabaseCloud else {
-            // Remove cloud-owned records on sign-out, keeping pure guest local records
-            let toRemove = records.filter { $0.ownerUserID != nil }
-            for rec in toRemove {
-                let url = directoryURL.appendingPathComponent(rec.imageFilename)
-                try? FileManager.default.removeItem(at: url)
-            }
-            records.removeAll { $0.ownerUserID != nil }
-            cloudSyncStatus = nil
-            persistIndex()
-            return
-        }
-        await syncWithCloud()
-    }
-
-    @MainActor
-    func syncWithCloud() async {
+    func deleteLocal(_ record: HistoryRecord) {
         guard !isSyncingCloud else { return }
-        guard let user = AuthManager.shared.currentUser,
-              user.isCloudVerified,
-              AuthManager.shared.backendMode == .supabaseCloud else {
-            return
-        }
+        removeLocalFile(record)
+        persistIndex()
+    }
 
-        isSyncingCloud = true
-        defer { isSyncingCloud = false }
+    private func removeLocalFile(_ record: HistoryRecord) {
+        try? FileManager.default.removeItem(at: directoryURL.appendingPathComponent(record.imageFilename))
+        records.removeAll { $0.id == record.id }
+    }
 
-        // 1. Push any local unsynced records belonging to this user or guest session
-        let unsynced = records.filter { !$0.isSyncedToCloud && ($0.ownerUserID == nil || $0.ownerUserID == user.id) }
-        for rec in unsynced {
-            let url = directoryURL.appendingPathComponent(rec.imageFilename)
-            if let data = try? Data(contentsOf: url) {
-                await uploadRecordToCloud(rec, imageData: data, user: user)
-            }
-        }
+    @MainActor
+    func handleAccountChange(user: UserProfile?) {
+        cloudWorks.removeAll { $0.user_id.lowercased() != user?.id.lowercased() }
+        cloudSyncStatus = nil
+    }
 
-        // 2. Fetch latest cloud works for this user
-        do {
-            let (data, status) = try await AuthManager.shared.authorizedSupabaseRequest(
-                path: "/rest/v1/snapocr_user_works?select=id,user_id,recognized_text,edited_count,image_path,created_at&order=created_at.desc&limit=\(maxRecords)",
-                method: "GET",
-                timeout: 25
-            )
-            guard (200..<300).contains(status) else {
-                cloudSyncStatus = "云端画廊暂不可用（HTTP \(status)）"
-                return
-            }
-
-            let rows = try JSONDecoder().decode([CloudWorkRow].self, from: data)
-            let isoFormatter = ISO8601DateFormatter()
-            isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let isoFallback = ISO8601DateFormatter()
-
-            var mergedByID: [UUID: HistoryRecord] = [:]
-            for existing in records where existing.ownerUserID == nil || existing.ownerUserID == user.id {
-                mergedByID[existing.id] = existing
-            }
-
-            for row in rows {
-                let filename = "\(row.id.uuidString).jpg"
-                let localURL = directoryURL.appendingPathComponent(filename)
-                if !FileManager.default.fileExists(atPath: localURL.path) {
-                    if let (imgData, imgStatus) = try? await AuthManager.shared.authorizedSupabaseRequest(
-                        path: "/storage/v1/object/authenticated/user-media/\(row.image_path)",
-                        method: "GET",
-                        timeout: 25
-                    ), (200..<300).contains(imgStatus), !imgData.isEmpty {
-                        try? imgData.write(to: localURL, options: .atomic)
-                    }
+    @MainActor
+    func uploadSelected(_ selection: Set<UUID>) async {
+        await performCloudAction { userID in
+            let selected = self.localWorks(for: userID).filter { selection.contains($0.id) && !$0.isSyncedToCloud }
+            var uploaded = 0
+            for record in selected {
+                guard AuthManager.shared.currentUser?.id.lowercased() == userID else { return "" }
+                do {
+                    try await self.upload(record, userID: userID)
+                    uploaded += 1
+                } catch {
+                    continue
                 }
-                let created = isoFormatter.date(from: row.created_at) ?? isoFallback.date(from: row.created_at) ?? Date()
-                mergedByID[row.id] = HistoryRecord(
-                    id: row.id,
-                    createdAt: created,
-                    recognizedText: row.recognized_text,
-                    editedCount: row.edited_count,
-                    imageFilename: filename,
-                    ownerUserID: row.user_id,
-                    cloudImagePath: row.image_path
-                )
             }
-
-            let sorted = mergedByID.values.sorted { $0.createdAt > $1.createdAt }
-            records = Array(sorted.prefix(maxRecords))
-            persistIndex()
-            cloudSyncStatus = nil
-        } catch {
-            cloudSyncStatus = "云端同步失败，已保留本地记录。"
+            return uploaded == selected.count ? "已同步 \(uploaded) 项作品。" :
+                "已同步 \(uploaded) 项，\(selected.count - uploaded) 项失败，本地作品仍可重试。"
         }
     }
 
     @MainActor
-    private func uploadRecordToCloud(_ record: HistoryRecord, imageData: Data, user: UserProfile) async {
-        let uidLower = user.id.lowercased()
-        let idLower = record.id.uuidString.lowercased()
-        let imagePath = "works/\(uidLower)/\(idLower).jpg"
+    func refreshCloudWorks() async {
+        await performCloudAction { userID in
+            let pageSize = 100
+            var works: [CloudWorkRow] = []
+            while true {
+                let offset = works.count
+                let data = try await self.request(
+                    "/rest/v1/snapocr_user_works?select=id,user_id,recognized_text,edited_count,image_path,created_at&user_id=eq.\(userID)&order=created_at.desc,id.asc&limit=\(pageSize)&offset=\(offset)",
+                    userID: userID
+                )
+                let page = try JSONDecoder().decode([CloudWorkRow].self, from: data)
+                works.append(contentsOf: page)
+                if page.count < pageSize { break }
+            }
+            self.cloudWorks = works
+            let synced = Dictionary(works.map { ($0.id, $0.image_path) }, uniquingKeysWith: { first, _ in first })
+            for index in self.records.indices where self.records[index].ownerUserID?.lowercased() == userID {
+                self.records[index].cloudImagePath = synced[self.records[index].id]
+            }
+            self.persistIndex()
+            return "云端共 \(works.count) 项作品。"
+        }
+    }
 
-        do {
-            let (_, uploadStatus) = try await AuthManager.shared.authorizedSupabaseRequest(
-                path: "/storage/v1/object/user-media/\(imagePath)",
-                method: "POST",
-                body: imageData,
-                contentType: "image/jpeg",
-                extraHeaders: ["x-upsert": "true"],
-                timeout: 35
-            )
-            guard (200..<300).contains(uploadStatus) else { return }
-
+    @MainActor
+    func download(_ work: CloudWorkRow) async {
+        await performCloudAction { userID in
+            guard work.user_id.lowercased() == userID else { throw GalleryCloudError.accountChanged }
+            let data = try await self.request("/storage/v1/object/authenticated/user-media/\(work.image_path)", userID: userID)
+            guard UIImage(data: data) != nil else { throw GalleryCloudError.invalidImage }
+            let filename = "\(work.id.uuidString).jpg"
+            try data.write(to: self.directoryURL.appendingPathComponent(filename), options: .atomic)
             let iso = ISO8601DateFormatter()
             iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let payload: [String: Any] = [
-                "id": idLower,
-                "user_id": uidLower,
-                "recognized_text": record.recognizedText,
-                "edited_count": record.editedCount,
-                "image_path": imagePath,
-                "created_at": iso.string(from: record.createdAt)
-            ]
-            let body = try JSONSerialization.data(withJSONObject: payload)
-            let (_, insertStatus) = try await AuthManager.shared.authorizedSupabaseRequest(
-                path: "/rest/v1/snapocr_user_works",
-                method: "POST",
-                body: body,
-                contentType: "application/json",
-                extraHeaders: ["Prefer": "resolution=merge-duplicates,return=minimal"],
-                timeout: 20
-            )
-            guard (200..<300).contains(insertStatus) else { return }
-
-            if let idx = records.firstIndex(where: { $0.id == record.id }) {
-                records[idx].ownerUserID = user.id
-                records[idx].cloudImagePath = imagePath
-                persistIndex()
-            }
-        } catch {
-            // Keep local copy; will retry on next sync
+            self.records.removeAll { $0.id == work.id }
+            self.records.insert(HistoryRecord(
+                id: work.id, createdAt: iso.date(from: work.created_at) ?? ISO8601DateFormatter().date(from: work.created_at) ?? Date(),
+                recognizedText: work.recognized_text, editedCount: work.edited_count, imageFilename: filename,
+                ownerUserID: userID, cloudImagePath: work.image_path
+            ), at: 0)
+            self.persistIndex()
+            return "作品已下载到本机。"
         }
     }
 
     @MainActor
-    private func deleteRecordFromCloud(id: UUID, imagePath: String) async {
-        let idLower = id.uuidString.lowercased()
-        _ = try? await AuthManager.shared.authorizedSupabaseRequest(
-            path: "/rest/v1/snapocr_user_works?id=eq.\(idLower)",
-            method: "DELETE",
-            timeout: 20
+    func deleteCloudWork(id: UUID, imagePath: String) async {
+        await performCloudAction { userID in
+            guard imagePath.hasPrefix("works/\(userID)/") else { throw GalleryCloudError.accountChanged }
+            let body = try JSONSerialization.data(withJSONObject: ["prefixes": [imagePath]])
+            _ = try await self.request("/storage/v1/object/user-media", userID: userID, method: "DELETE", body: body)
+            _ = try await self.request(
+                "/rest/v1/snapocr_user_works?id=eq.\(id.uuidString.lowercased())&user_id=eq.\(userID)",
+                userID: userID, method: "DELETE"
+            )
+            self.cloudWorks.removeAll { $0.id == id }
+            if let index = self.records.firstIndex(where: { $0.id == id }) {
+                self.records[index].cloudImagePath = nil
+                self.persistIndex()
+            }
+            return "已删除云端副本。"
+        }
+    }
+
+    @MainActor
+    private func performCloudAction(_ action: (String) async throws -> String) async {
+        guard !isSyncingCloud, let user = AuthManager.shared.currentUser, user.isCloudVerified else { return }
+        let userID = user.id.lowercased()
+        isSyncingCloud = true
+        cloudSyncStatus = nil
+        defer { isSyncingCloud = false }
+        do {
+            let message = try await action(userID)
+            if AuthManager.shared.currentUser?.id.lowercased() == userID { cloudSyncStatus = message }
+        } catch {
+            if AuthManager.shared.currentUser?.id.lowercased() == userID {
+                cloudSyncStatus = "操作失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    @MainActor
+    private func upload(_ record: HistoryRecord, userID: String) async throws {
+        let id = record.id.uuidString.lowercased()
+        let imagePath = "works/\(userID)/\(id).jpg"
+        let data = try Data(contentsOf: directoryURL.appendingPathComponent(record.imageFilename))
+        _ = try await request(
+            "/storage/v1/object/user-media/\(imagePath)", userID: userID, method: "POST",
+            body: data, contentType: "image/jpeg", headers: ["x-upsert": "true"]
         )
-        _ = try? await AuthManager.shared.authorizedSupabaseRequest(
-            path: "/storage/v1/object/user-media/\(imagePath)",
-            method: "DELETE",
-            timeout: 20
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let created = iso.string(from: record.createdAt)
+        let payload: [String: Any] = [
+            "id": id, "user_id": userID, "recognized_text": record.recognizedText,
+            "edited_count": record.editedCount, "image_path": imagePath, "created_at": created
+        ]
+        _ = try await request(
+            "/rest/v1/snapocr_user_works", userID: userID, method: "POST",
+            body: JSONSerialization.data(withJSONObject: payload),
+            headers: ["Prefer": "resolution=merge-duplicates,return=minimal"]
         )
+        if let index = records.firstIndex(where: { $0.id == record.id }) {
+            records[index].ownerUserID = userID
+            records[index].cloudImagePath = imagePath
+            persistIndex()
+        }
+        cloudWorks.removeAll { $0.id == record.id }
+        cloudWorks.insert(CloudWorkRow(id: record.id, user_id: userID, recognized_text: record.recognizedText,
+                                       edited_count: record.editedCount, image_path: imagePath, created_at: created), at: 0)
+    }
+
+    private enum GalleryCloudError: LocalizedError {
+        case accountChanged, invalidImage, http(Int)
+
+        var errorDescription: String? {
+            switch self {
+            case .accountChanged: return "账号已切换，请重试。"
+            case .invalidImage: return "云端图片无效。"
+            case .http(let status): return "云端请求返回 HTTP \(status)。"
+            }
+        }
+    }
+
+    @MainActor
+    private func request(
+        _ path: String, userID: String, method: String = "GET", body: Data? = nil,
+        contentType: String = "application/json", headers: [String: String] = [:]
+    ) async throws -> Data {
+        let (data, status) = try await AuthManager.shared.authorizedSupabaseRequest(
+            path: path, method: method, body: body,
+            contentType: body == nil ? nil : contentType, extraHeaders: headers,
+            timeout: 35, expectedUserID: userID
+        )
+        guard AuthManager.shared.currentUser?.id.lowercased() == userID else { throw GalleryCloudError.accountChanged }
+        guard (200..<300).contains(status) else { throw GalleryCloudError.http(status) }
+        return data
     }
 
     private static func downscaleIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {

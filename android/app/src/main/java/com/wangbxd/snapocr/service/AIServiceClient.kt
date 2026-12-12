@@ -49,7 +49,8 @@ class AIProviderStore(context: Context) {
             provider = provider,
             baseURL = prefs.getString("url_${provider.key}", def.baseURL) ?: def.baseURL,
             chatModel = prefs.getString("chat_${provider.key}", def.chatModel) ?: def.chatModel,
-            imageEditModel = if (provider == AIProviderKind.DOUBAO && storedModel == "doubao-seededit-3-0-i2i-250628") {
+            imageEditModel = if ((provider == AIProviderKind.DOUBAO && storedModel == "doubao-seededit-3-0-i2i-250628") ||
+                (provider == AIProviderKind.OPENAI && storedModel == "gpt-image-1")) {
                 def.imageEditModel
             } else storedModel ?: def.imageEditModel
         )
@@ -279,9 +280,17 @@ object AIServiceClient {
         throw EditTextMismatch(recognized)
     }
 
+    suspend fun editWholeImage(
+        source: Bitmap, instruction: String, config: AIProviderConfig, apiKey: String
+    ): Bitmap = withContext(Dispatchers.IO) {
+        require(config.provider.supportsImageEditing && apiKey.isNotBlank()) { "请配置支持修图的 AI 服务商" }
+        val prompt = "按用户要求编辑整张输入图像。保持构图、宽高比（${source.width}:${source.height}）及用户未要求修改的文字与内容。\n用户的修改要求：$instruction"
+        renderImage(source, null, prompt, config, apiKey)
+    }
+
     private suspend fun renderImage(
         reference: Bitmap,
-        editor: AIImageTextEditor,
+        editor: AIImageTextEditor?,
         prompt: String,
         config: AIProviderConfig,
         apiKey: String
@@ -294,7 +303,7 @@ object AIServiceClient {
                 put("response_format", "b64_json")
                 put("watermark", false)
                 if (config.imageEditModel.contains("seedream")) {
-                    put("size", "2048x2048")
+                    put("size", if (editor == null) "2K" else "2048x2048")
                     put("sequential_image_generation", "disabled")
                 }
             }
@@ -306,12 +315,22 @@ object AIServiceClient {
             )
             decodeImageResponse(resp)
         } else if (config.provider == AIProviderKind.WANX) {
-            val mask = editor.requestMask(forWanx = true)
-            editWanx(reference, mask, prompt, config, apiKey)
+            if (config.imageEditModel.startsWith("qwen-image", ignoreCase = true)) {
+                editQwenImage(reference, prompt, config, apiKey)
+            } else {
+                val mask = editor?.requestMask(forWanx = true)
+                    ?: Bitmap.createBitmap(reference.width, reference.height, Bitmap.Config.ARGB_8888).apply {
+                        eraseColor(android.graphics.Color.WHITE)
+                    }
+                try {
+                    editWanx(reference, mask, prompt, config, apiKey)
+                } finally {
+                    if (editor == null) mask.recycle()
+                }
+            }
         } else {
-            val mask = editor.requestMask(forWanx = false)
+            val mask = editor?.requestMask(forWanx = false)
             val imgBytes = ByteArrayOutputStream().also { reference.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-            val maskBytes = ByteArrayOutputStream().also { mask.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
             val boundary = "Boundary-${UUID.randomUUID()}"
             val url = URL("${config.baseURL.trimEnd('/')}/images/edits")
             val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -334,11 +353,16 @@ object AIServiceClient {
                 writeField("model", config.imageEditModel)
                 writeField("prompt", prompt)
                 if (config.provider == AIProviderKind.OPENAI) {
-                    writeField("size", "1024x1024")
+                    writeField("size", if (editor == null) "auto" else "1024x1024")
                     if (config.imageEditModel == "gpt-image-1") writeField("input_fidelity", "high")
                 }
                 writeFile("image", "image.png", imgBytes)
-                writeFile("mask", "mask.png", maskBytes)
+                mask?.let {
+                    val bytes = ByteArrayOutputStream().also { output ->
+                        it.compress(Bitmap.CompressFormat.PNG, 100, output)
+                    }.toByteArray()
+                    writeFile("mask", "mask.png", bytes)
+                }
                 os.write("--$boundary--\r\n".toByteArray())
             }
             val code = conn.responseCode
@@ -370,6 +394,26 @@ object AIServiceClient {
         val style = json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content").trim()
         require(style.isNotEmpty()) { "无法解析风格说明" }
         return style
+    }
+
+    private fun editQwenImage(image: Bitmap, prompt: String, config: AIProviderConfig, apiKey: String): Bitmap {
+        val root = config.baseURL.trimEnd('/').removeSuffix("/compatible-mode/v1")
+        val content = JSONArray()
+            .put(JSONObject().put("image", imageDataUrl(image, forMask = false)))
+            .put(JSONObject().put("text", prompt.take(780)))
+        val messages = JSONArray().put(JSONObject().put("role", "user").put("content", content))
+        val payload = JSONObject().put("model", config.imageEditModel)
+            .put("input", JSONObject().put("messages", messages))
+            .put("parameters", JSONObject().put("watermark", false))
+        val response = JSONObject(postJson(URL("$root/api/v1/services/aigc/multimodal-generation/generation"),
+            payload.toString(), mapOf("Authorization" to "Bearer $apiKey"), readTimeoutMs = 90000))
+        val result = response.getJSONObject("output").getJSONArray("choices").getJSONObject(0)
+            .getJSONObject("message").getJSONArray("content")
+        for (index in 0 until result.length()) {
+            val url = result.optJSONObject(index)?.optString("image").orEmpty()
+            if (url.isNotBlank()) return downloadImage(url)
+        }
+        error("通义万相未返回图片")
     }
 
     private suspend fun editWanx(

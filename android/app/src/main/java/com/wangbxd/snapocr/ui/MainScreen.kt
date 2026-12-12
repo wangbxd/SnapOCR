@@ -45,7 +45,6 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Person
@@ -192,6 +191,7 @@ fun MainScreen(
     var editHistory by remember { mutableStateOf<List<WorkspaceEditHistory>>(emptyList()) }
     var editReview by remember { mutableStateOf<WorkspaceEditReview?>(null) }
     var feedbackSummary by remember { mutableStateOf<String?>(null) }
+    var originalBlocks by remember { mutableStateOf<List<RecognizedTextBlock>>(emptyList()) }
     var textBlocks by remember { mutableStateOf<List<RecognizedTextBlock>>(emptyList()) }
     var recognizedText by remember { mutableStateOf("") }
     var showOverlays by remember { mutableStateOf(true) }
@@ -199,6 +199,7 @@ fun MainScreen(
     var isProcessing by remember { mutableStateOf(false) }
     var processingHint by remember { mutableStateOf("正在激光扫描文字...") }
 
+    var wholeImageSource by remember { mutableStateOf<Bitmap?>(null) }
     var editingBlock by remember { mutableStateOf<RecognizedTextBlock?>(null) }
     var initialEditText by remember { mutableStateOf<String?>(null) }
     var showAISettings by remember { mutableStateOf(false) }
@@ -271,6 +272,7 @@ fun MainScreen(
                 originalBitmap = result.normalizedBitmap
                 currentBitmap = result.normalizedBitmap
                 editHistory = emptyList()
+                originalBlocks = result.blocks
                 textBlocks = result.blocks
                 recognizedText = result.fullText
                 if (result.blocks.isEmpty()) toast("未在图片中识别到文字")
@@ -441,21 +443,12 @@ fun MainScreen(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     HubToolCard(
                         title = "图片原位改字",
-                        subtitle = "原位文字编辑\n艺术字与自然融合",
+                        subtitle = "原位改字、整图精修\n文字提取与 AI 助手",
                         badge = "热门",
                         icon = Icons.Default.AutoAwesome,
                         colors = listOf(Color(0xFF6B4CF2), Color(0xFF9E61FA)),
                         modifier = Modifier.weight(1f),
                         onClick = { activeStudioMode = 0 }
-                    )
-                    HubToolCard(
-                        title = "拍照提取文字",
-                        subtitle = "离线中英 OCR\nAI 纠错、翻译、总结",
-                        badge = "离线",
-                        icon = Icons.Default.DocumentScanner,
-                        colors = listOf(Color(0xFF147AF5), Color(0xFF24B8F2)),
-                        modifier = Modifier.weight(1f),
-                        onClick = { activeStudioMode = 1 }
                     )
                 }
 
@@ -472,8 +465,8 @@ fun MainScreen(
                     )
                     HubToolCard(
                         title = "拍照全图翻译",
-                        subtitle = "外文菜单、路牌\n原位中英互译",
-                        badge = "离线",
+                        subtitle = "支持本地与 AI 翻译",
+                        badge = "离线 / AI",
                         icon = Icons.Default.Translate,
                         colors = listOf(Color(0xFFE04073), Color(0xFFF56B8C)),
                         modifier = Modifier.weight(1f),
@@ -497,7 +490,7 @@ fun MainScreen(
                 }
 
                 if (mode == 2) {
-                    PhotoTranslationPanel(originalBitmap, textBlocks, isProcessing, aiStore,
+                    PhotoTranslationPanel(originalBitmap, originalBlocks, isProcessing, aiStore,
                         onCamera = { triggerCamera() }, onGallery = { galleryLauncher.launch("image/*") },
                         onAISettings = { showAISettings = true },
                         cloudConfigured = !showAISettings && aiStore.activeApiKey.isNotBlank())
@@ -548,6 +541,13 @@ fun MainScreen(
                     }
 
                     if (currentBitmap != null) {
+                        OutlinedButton(
+                            onClick = { wholeImageSource = currentBitmap },
+                            enabled = !isProcessing
+                        ) { Text("整图 AI 精修") }
+                    }
+
+                    if (currentBitmap != null) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -557,7 +557,7 @@ fun MainScreen(
                             horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
                             DarkBarAction(Icons.Default.PhotoLibrary, "换图", true) { galleryLauncher.launch("image/*") }
-                            DarkBarAction(Icons.AutoMirrored.Filled.Undo, "撤销", editHistory.isNotEmpty()) {
+                            DarkBarAction(Icons.AutoMirrored.Filled.Undo, "撤销", !isProcessing && editHistory.isNotEmpty()) {
                                 if (editHistory.isNotEmpty()) {
                                     val (image, blocks, feedback) = editHistory.last()
                                     feedbackLog.record(feedback, EditFeedbackOutcome.UNDONE)
@@ -568,12 +568,12 @@ fun MainScreen(
                                 }
                             }
                             DarkBarAction(Icons.Default.Visibility, "框显", true, highlight = showOverlays) { showOverlays = !showOverlays }
-                            DarkBarAction(Icons.Default.Refresh, "还原", editHistory.isNotEmpty()) {
+                            DarkBarAction(Icons.Default.Refresh, "还原", !isProcessing && editHistory.isNotEmpty()) {
                                 originalBitmap?.let { orig ->
                                     currentBitmap = orig
                                     editHistory.forEach { feedbackLog.record(it.feedback, EditFeedbackOutcome.UNDONE) }
                                     editHistory = emptyList()
-                                    textBlocks = textBlocks.map { it.copy(currentText = it.originalText) }
+                                    textBlocks = originalBlocks
                                     recognizedText = textBlocks.joinToString("\n") { it.currentText }
                                     toast("已还原为原图")
                                 }
@@ -660,6 +660,42 @@ fun MainScreen(
                 }
             }
         }
+    }
+
+    wholeImageSource?.let { source ->
+        WholeImageEditDialog(
+            source = source,
+            store = aiStore,
+            onDismiss = { wholeImageSource = null },
+            onConfigure = { showAISettings = true },
+            onApply = { image, feedback ->
+                wholeImageSource = null
+                if (currentBitmap === source) {
+                    feedbackLog.record(feedback, EditFeedbackOutcome.CONFIRMED)
+                    editHistory = editHistory + WorkspaceEditHistory(source, textBlocks, feedback)
+                    currentBitmap = image
+                    textBlocks = emptyList()
+                    recognizedText = ""
+                    isProcessing = true
+                    processingHint = "正在识别精修结果中的文字…"
+                    scope.launch {
+                        try {
+                            val result = TextRecognizerService.recognize(image)
+                            if (currentBitmap === image) {
+                                textBlocks = result.blocks
+                                recognizedText = result.fullText
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            if (currentBitmap === image) toast("已应用精修，未能识别图中文字")
+                        } finally {
+                            if (currentBitmap === image) isProcessing = false
+                        }
+                    }
+                }
+            }
+        )
     }
 
     // Dialogs

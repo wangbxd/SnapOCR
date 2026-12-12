@@ -89,7 +89,7 @@ final class AuthManager: ObservableObject {
             self.avatarImage = loadCachedAvatar(for: decoded.id)
             Task { @MainActor in
                 await self.refreshAvatarFromCloud()
-                await HistoryStore.shared.handleAccountChange(user: decoded)
+                HistoryStore.shared.handleAccountChange(user: decoded)
             }
         }
     }
@@ -609,7 +609,7 @@ final class AuthManager: ObservableObject {
             self.avatarImage = nil
             self.lastDemoCodeHint = nil
             Task { @MainActor in
-                await HistoryStore.shared.handleAccountChange(user: nil)
+                HistoryStore.shared.handleAccountChange(user: nil)
             }
         }
     }
@@ -623,7 +623,7 @@ final class AuthManager: ObservableObject {
             self.avatarImage = nil
             self.lastDemoCodeHint = nil
             Task { @MainActor in
-                await HistoryStore.shared.handleAccountChange(user: nil)
+                HistoryStore.shared.handleAccountChange(user: nil)
             }
         }
     }
@@ -683,7 +683,7 @@ final class AuthManager: ObservableObject {
                 self.avatarImage = self.loadCachedAvatar(for: profile.id)
                 Task { @MainActor in
                     await self.refreshAvatarFromCloud()
-                    await HistoryStore.shared.handleAccountChange(user: profile)
+                    HistoryStore.shared.handleAccountChange(user: profile)
                 }
             }
         }
@@ -794,9 +794,11 @@ extension AuthManager {
         body: Data? = nil,
         contentType: String? = nil,
         extraHeaders: [String: String] = [:],
-        timeout: TimeInterval = 25
+        timeout: TimeInterval = 25,
+        expectedUserID: String? = nil
     ) async throws -> (Data, Int) {
-        guard let user = currentUser, user.isCloudVerified, backendMode == .supabaseCloud else {
+        guard let user = currentUser, user.isCloudVerified, backendMode == .supabaseCloud,
+              expectedUserID == nil || user.id.lowercased() == expectedUserID else {
             throw AuthError.serverError("请先登录云端账号。")
         }
         guard let token = KeychainStore.read(account: tokenKeychainAccount), Self.subject(of: token) == user.id else {
