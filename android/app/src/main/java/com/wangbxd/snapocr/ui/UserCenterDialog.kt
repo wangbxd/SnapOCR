@@ -1,4 +1,4 @@
-package com.wangbxd.snapocr.ui
+﻿package com.wangbxd.snapocr.ui
 
 import android.content.ClipboardManager
 import android.content.Context
@@ -332,7 +332,10 @@ fun UserCenterDialog(
                     var songNote by remember(currentUser.id) { mutableStateOf(socialPrefs.getString(songNoteKey, "").orEmpty()) }
                     var songPreview by remember(currentUser.id) { mutableStateOf(socialPrefs.getString(songPreviewKey, "").orEmpty()) }
                     var showVipDialog by remember { mutableStateOf(false) }
-                    var showMoodMusicDialog by remember { mutableStateOf(false) }
+                    var showMoodMusicDropdown by remember { mutableStateOf(false) }
+                    var customMoodDraft by remember { mutableStateOf("") }
+                    var importStatus by remember { mutableStateOf<String?>(null) }
+                    var importingSong by remember { mutableStateOf(false) }
                     var playingPreviewUrl by remember { mutableStateOf<String?>(null) }
                     var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
                     val moodPresets = listOf("😊 开心", "🎵 听歌中", "☕ 摸鱼中", "🔥 搬砖中", "✨ 灵感爆发", "🌙 有点emo", "🏖️ 度假中", "💪 干劲满满")
@@ -426,13 +429,13 @@ fun UserCenterDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                "$capsuleText ⌄",
+                                if (showMoodMusicDropdown) "$capsuleText ⌃" else "$capsuleText ⌄",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(MaterialTheme.colorScheme.surface)
-                                    .clickable { showMoodMusicDialog = true }
+                                    .clickable { showMoodMusicDropdown = !showMoodMusicDropdown }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                             if (songPreview.isNotBlank()) {
@@ -476,6 +479,166 @@ fun UserCenterDialog(
                         }
                     }
 
+                    if (showMoodMusicDropdown) {
+                        val knownMusicApps = listOf(
+                            "QQ音乐" to "com.tencent.qqmusic",
+                            "网易云音乐" to "com.netease.cloudmusic",
+                            "酷狗音乐" to "com.kugou.android",
+                            "汽水音乐" to "com.luna.music",
+                            "酷我音乐" to "cn.kuwo.player",
+                            "Apple Music" to "com.apple.android.music"
+                        )
+                        val installedMusicApps = remember(context) {
+                            knownMusicApps.filter { (_, pkg) ->
+                                runCatching { context.packageManager.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("心情与音乐", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                TextButton(onClick = { showMoodMusicDropdown = false }) { Text("收起", fontSize = 12.sp) }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                moodPresets.forEach { preset ->
+                                    FilterChip(
+                                        selected = currentMood == preset,
+                                        onClick = {
+                                            currentMood = if (currentMood == preset) "" else preset
+                                            socialPrefs.edit().putString(moodKey, currentMood).apply()
+                                        },
+                                        label = { Text(preset, fontSize = 12.sp) }
+                                    )
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = customMoodDraft,
+                                    onValueChange = { customMoodDraft = it },
+                                    label = { Text("自定义心情") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    enabled = customMoodDraft.isNotBlank(),
+                                    onClick = {
+                                        currentMood = "✨ ${customMoodDraft.trim().take(12)}"
+                                        socialPrefs.edit().putString(moodKey, currentMood).apply()
+                                        customMoodDraft = ""
+                                    }
+                                ) { Text("确定", fontSize = 12.sp) }
+                            }
+
+                            if (songTitle.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("🎵 $songTitle", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        if (songArtist.isNotBlank()) Text(songArtist, fontSize = 11.sp, color = Color.Gray, maxLines = 1)
+                                    }
+                                    if (songPreview.isNotBlank()) {
+                                        val isPlaying = playingPreviewUrl == songPreview
+                                        TextButton(onClick = { toggleMusic(songPreview) }) {
+                                            Text(if (isPlaying) "暂停" else "播放", fontSize = 12.sp)
+                                        }
+                                    }
+                                    TextButton(onClick = {
+                                        stopMusic()
+                                        persistSong("", "", "", "", "")
+                                        importStatus = null
+                                    }) { Text("删除", color = Color(0xFFDC2626), fontSize = 12.sp) }
+                                }
+                            }
+
+                            if (installedMusicApps.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    installedMusicApps.forEach { (appName, pkg) ->
+                                        OutlinedButton(onClick = {
+                                            importStatus = "在$appName 复制歌曲链接后切回，点下方按钮自动识别并本地播放"
+                                            context.packageManager.getLaunchIntentForPackage(pkg)?.let {
+                                                context.startActivity(it)
+                                            }
+                                        }) { Text("去$appName 选歌", fontSize = 11.sp) }
+                                    }
+                                }
+                            }
+
+                            OutlinedButton(
+                                enabled = !importingSong,
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    val raw = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty().trim()
+                                    val parsed = parseSharedMusicClipboard(raw)
+                                    if (parsed == null) {
+                                        importStatus = "剪贴板里还没有音乐链接，请先去 QQ音乐 / 网易云复制链接。"
+                                    } else {
+                                        importingSong = true
+                                        importStatus = "正在解析歌曲信息并匹配本地播放音源…"
+                                        scope.launch {
+                                            var finalTitle = parsed.first
+                                            var finalArtist = parsed.second
+                                            if (parsed.third.isNotBlank()) {
+                                                val remote = runCatching { resolveMusicLinkMetadata(parsed.third) }.getOrNull()
+                                                if (remote != null) {
+                                                    if (remote.first.isNotBlank()) finalTitle = remote.first
+                                                    if (remote.second.isNotBlank()) finalArtist = remote.second
+                                                }
+                                            }
+                                            var preview = ""
+                                            val queries = listOf("$finalTitle $finalArtist".trim(), finalTitle).filter { it.isNotBlank() }
+                                            for (q in queries) {
+                                                val hit = runCatching { searchOnlineMusic(q).firstOrNull() }.getOrNull()
+                                                if (hit != null) {
+                                                    preview = hit.previewUrl
+                                                    if (finalArtist.isBlank()) finalArtist = hit.artist
+                                                    break
+                                                }
+                                            }
+                                            persistSong(finalTitle, finalArtist, parsed.third, "", preview)
+                                            importStatus = if (preview.isNotBlank()) {
+                                                "已识别《$finalTitle》，可直接点击 ▶ 在 App 内播放！"
+                                            } else {
+                                                "已识别《$finalTitle》，暂未匹配到试听流，可分享或跳回原音乐 App 播放。"
+                                            }
+                                            importingSong = false
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (importingSong) "正在识别并匹配本地播放…" else "自动识别刚复制的音乐链接", fontSize = 12.sp)
+                            }
+
+                            importStatus?.let { Text(it, fontSize = 11.sp, color = Color.Gray) }
+                        }
+                    }
+
                     if (currentUser.isCloudVerified) PersonalPreferencePanel(authManager, currentUser.id)
 
                     if (showVipDialog) {
@@ -503,165 +666,6 @@ fun UserCenterDialog(
                                 }
                             },
                             confirmButton = { TextButton(onClick = { showVipDialog = false }) { Text("关闭") } }
-                        )
-                    }
-
-                    if (showMoodMusicDialog) {
-                        val knownMusicApps = listOf(
-                            "QQ音乐" to "com.tencent.qqmusic",
-                            "网易云音乐" to "com.netease.cloudmusic",
-                            "酷狗音乐" to "com.kugou.android",
-                            "汽水音乐" to "com.luna.music",
-                            "酷我音乐" to "cn.kuwo.player",
-                            "Apple Music" to "com.apple.android.music"
-                        )
-                        val installedMusicApps = remember(context) {
-                            knownMusicApps.filter { (_, pkg) ->
-                                runCatching { context.packageManager.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
-                            }
-                        }
-                        var query by remember { mutableStateOf("") }
-                        var searching by remember { mutableStateOf(false) }
-                        var searchNotice by remember { mutableStateOf<String?>(null) }
-                        var results by remember { mutableStateOf<List<AndroidMusicTrack>>(emptyList()) }
-                        var draftNote by remember(songNote) { mutableStateOf(songNote) }
-
-                        AlertDialog(
-                            onDismissRequest = { showMoodMusicDialog = false },
-                            title = { Text("心情与音乐") },
-                            text = {
-                                Column(
-                                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Text("此刻心情", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        moodPresets.forEach { preset ->
-                                            FilterChip(
-                                                selected = currentMood == preset,
-                                                onClick = {
-                                                    currentMood = if (currentMood == preset) "" else preset
-                                                    socialPrefs.edit().putString(moodKey, currentMood).apply()
-                                                },
-                                                label = { Text(preset, fontSize = 12.sp) }
-                                            )
-                                        }
-                                    }
-
-                                    if (installedMusicApps.isNotEmpty()) {
-                                        Text("本机已安装的音乐软件", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            installedMusicApps.forEach { (appName, pkg) ->
-                                                OutlinedButton(onClick = {
-                                                    context.packageManager.getLaunchIntentForPackage(pkg)?.let {
-                                                        context.startActivity(it)
-                                                    }
-                                                }) { Text("打开$appName", fontSize = 11.sp) }
-                                            }
-                                        }
-                                    }
-
-                                    OutlinedButton(
-                                        onClick = {
-                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                            val raw = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty().trim()
-                                            val parsed = parseSharedMusicClipboard(raw)
-                                            if (parsed == null) {
-                                                searchNotice = "剪贴板里暂无歌曲分享，请先去 QQ音乐 / 网易云复制链接。"
-                                            } else {
-                                                persistSong(parsed.first, parsed.second, parsed.third, draftNote, "")
-                                                searchNotice = "已导入《${parsed.first}》，正在匹配试听音源…"
-                                                scope.launch {
-                                                    val hit = runCatching {
-                                                        searchOnlineMusic("${parsed.first} ${parsed.second}".trim()).firstOrNull()
-                                                    }.getOrNull()
-                                                    if (hit != null) {
-                                                        persistSong(parsed.first, parsed.second.ifBlank { hit.artist }, parsed.third, draftNote, hit.previewUrl)
-                                                        searchNotice = "已导入《${parsed.first}》并匹配到内置试听流，可直接播放。"
-                                                    } else {
-                                                        searchNotice = "已导入《${parsed.first}》，可分享或跳转原 App 播放。"
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) { Text("从剪贴板导入 QQ音乐 / 网易云分享", fontSize = 12.sp) }
-
-                                    Text("在线搜歌 & App 内试听（通用兜底曲库）", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        OutlinedTextField(
-                                            value = query,
-                                            onValueChange = { query = it },
-                                            label = { Text("搜歌名或歌手") },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Button(
-                                            enabled = !searching && query.isNotBlank(),
-                                            onClick = {
-                                                searching = true; searchNotice = null
-                                                scope.launch {
-                                                    runCatching { searchOnlineMusic(query.trim()) }
-                                                        .onSuccess { list ->
-                                                            results = list
-                                                            if (list.isEmpty()) searchNotice = "未搜到可播放曲目，请换关键词。"
-                                                        }
-                                                        .onFailure { searchNotice = "搜歌失败：${it.message}" }
-                                                    searching = false
-                                                }
-                                            }
-                                        ) { Text(if (searching) "…" else "搜") }
-                                    }
-
-                                    searchNotice?.let { Text(it, fontSize = 12.sp, color = Color.Gray) }
-
-                                    results.take(6).forEach { track ->
-                                        val isPlaying = playingPreviewUrl == track.previewUrl
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(track.title, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                                                Text(track.artist, fontSize = 11.sp, color = Color.Gray, maxLines = 1)
-                                            }
-                                            TextButton(onClick = { toggleMusic(track.previewUrl) }) {
-                                                Text(if (isPlaying) "暂停" else "试听", fontSize = 11.sp)
-                                            }
-                                            TextButton(onClick = {
-                                                persistSong(track.title, track.artist, track.trackUrl, draftNote, track.previewUrl)
-                                                searchNotice = "已选用《${track.title}》"
-                                            }) { Text("选用", fontSize = 11.sp) }
-                                        }
-                                    }
-
-                                    if (songTitle.isNotBlank()) {
-                                        OutlinedTextField(
-                                            value = draftNote,
-                                            onValueChange = {
-                                                draftNote = it
-                                                persistSong(songTitle, songArtist, songLink, it, songPreview)
-                                            },
-                                            label = { Text("听歌分享语（选填）") },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        TextButton(onClick = {
-                                            stopMusic()
-                                            persistSong("", "", "", "", "")
-                                            draftNote = ""
-                                        }) { Text("移除当前歌曲", color = Color(0xFFDC2626), fontSize = 12.sp) }
-                                    }
-                                }
-                            },
-                            confirmButton = { TextButton(onClick = { showMoodMusicDialog = false }) { Text("完成") } }
                         )
                     }
 
@@ -875,4 +879,43 @@ private fun parseSharedMusicClipboard(raw: String): Triple<String, String, Strin
     }
     if (title.isBlank() && link.isBlank()) return null
     return Triple(title.ifBlank { "分享的歌曲" }, artist, link)
+}
+
+private suspend fun resolveMusicLinkMetadata(urlString: String): Pair<String, String>? = withContext(Dispatchers.IO) {
+    val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        instanceFollowRedirects = true
+        connectTimeout = 8000
+        readTimeout = 8000
+        setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+    }
+    try {
+        val html = conn.inputStream.bufferedReader().use { it.readText() }
+        val og = Regex("""<meta[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)
+        val rawTitle = (og ?: Regex("""<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1))?.trim().orEmpty()
+        if (rawTitle.isBlank()) return@withContext null
+        var cleaned = rawTitle.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").trim()
+        listOf("-QQ音乐", "- QQ音乐", "_QQ音乐", " - 网易云音乐", "-网易云音乐", " - 单曲 - 网易云音乐", " - 酷狗音乐", " - 汽水音乐", " - Apple Music", " on Apple Music")
+            .forEach { suffix ->
+                val idx = cleaned.indexOf(suffix)
+                if (idx >= 0) cleaned = cleaned.substring(0, idx).trim()
+            }
+        val book = Regex("""《([^》]+)》""").find(cleaned)?.groupValues?.getOrNull(1)?.trim()
+        if (!book.isNullOrBlank()) return@withContext book to ""
+        if (cleaned.contains(" - ")) {
+            val parts = cleaned.split(" - ").map { it.trim() }
+            if (parts.size >= 2 && parts[0].isNotBlank()) return@withContext parts[0] to parts[1]
+        }
+        if (cleaned.contains("-")) {
+            val parts = cleaned.split("-").map { it.trim() }
+            if (parts.size >= 2 && parts[0].isNotBlank()) return@withContext parts[0] to parts[1]
+        }
+        cleaned to ""
+    } catch (_: Exception) {
+        null
+    } finally {
+        conn.disconnect()
+    }
 }
