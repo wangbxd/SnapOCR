@@ -537,6 +537,7 @@ struct AIServiceClient {
         let image = image.normalizedUpImage()
         let prompt = """
         按用户要求编辑整张输入图像。保持构图、宽高比（\(Int(image.size.width)):\(Int(image.size.height))）及用户没有要求修改的内容，包括文字和标识。
+        若本轮没有要求修改文字，逐字保留输入图中现有文字、字形和位置，保留图片已经做过的文字替换。
         用户的修改要求：\(instruction)
         """
         let mask: UIImage?

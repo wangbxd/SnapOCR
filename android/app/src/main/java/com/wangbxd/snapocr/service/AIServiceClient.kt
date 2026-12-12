@@ -284,7 +284,11 @@ object AIServiceClient {
         source: Bitmap, instruction: String, config: AIProviderConfig, apiKey: String
     ): Bitmap = withContext(Dispatchers.IO) {
         require(config.provider.supportsImageEditing && apiKey.isNotBlank()) { "请配置支持修图的 AI 服务商" }
-        val prompt = "按用户要求编辑整张输入图像。保持构图、宽高比（${source.width}:${source.height}）及用户未要求修改的文字与内容。\n用户的修改要求：$instruction"
+        val prompt = """
+            按用户要求编辑整张输入图像。保持构图、宽高比（${source.width}:${source.height}）及用户未要求修改的内容。
+            若本轮没有要求修改文字，逐字保留输入图中现有文字、字形和位置，保留图片已经做过的文字替换。
+            用户的修改要求：$instruction
+        """.trimIndent()
         renderImage(source, null, prompt, config, apiKey)
     }
 

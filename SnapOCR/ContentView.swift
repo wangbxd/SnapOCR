@@ -3,12 +3,8 @@ import UIKit
 import Photos
 import AVFoundation
 
-enum WorkspaceMode: String, CaseIterable, Identifiable {
-    case imageEdit = "图片改字"
-    case textExtract = "文字提取"
-    case imageTranslation = "全图翻译"
-
-    var id: String { rawValue }
+enum WorkspaceMode: Equatable {
+    case imageEdit, imageTranslation
 }
 
 enum HomeTab: Hashable {
@@ -541,7 +537,10 @@ struct OCRWorkspaceView: View {
     @ObservedObject var historyStore: HistoryStore
     let preloadImage: UIImage?
 
-    @State private var workspaceMode: WorkspaceMode
+    let workspaceMode: WorkspaceMode
+    @State private var showTextExtraction = false
+    @State private var showVersionGallery = false
+    @State private var sessionVersions: [ImageEditRevision] = []
     @State private var pickedRawImage: UIImage?
     @State private var originalImage: UIImage?
     @State private var currentImage: UIImage?
@@ -583,23 +582,14 @@ struct OCRWorkspaceView: View {
         self.aiStore = aiStore
         self.historyStore = historyStore
         self.preloadImage = preloadImage
-        _workspaceMode = State(initialValue: initialMode)
+        workspaceMode = initialMode
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            Picker("模式", selection: $workspaceMode) {
-                ForEach(WorkspaceMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal)
-            .padding(.top, 6)
-
+        Group {
             if workspaceMode == .imageEdit {
                 darkroomImageEditSection
-            } else if workspaceMode == .imageTranslation {
+            } else {
                 PhotoTranslationView(
                     image: originalImage, blocks: originalBlocks, recognizing: isProcessing,
                     aiStore: aiStore, openCamera: openCamera, openGallery: openGallery,
@@ -607,13 +597,9 @@ struct OCRWorkspaceView: View {
                     openAISettings: { showAISettings = true }
                 )
                 .id(originalImage.map { ObjectIdentifier($0) })
-            } else {
-                textExtractSection
-                    .padding(.horizontal)
             }
         }
-        .navigationTitle(workspaceMode == .imageEdit ? "图片工作台" :
-            workspaceMode == .imageTranslation ? "拍照全图翻译" : "拍照提取文字")
+        .navigationTitle(workspaceMode == .imageEdit ? "图片改字" : "拍照全图翻译")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -662,6 +648,44 @@ struct OCRWorkspaceView: View {
                 }
             }
         }
+        .sheet(isPresented: $showTextExtraction) {
+            NavigationStack {
+                textExtractSection
+                    .padding()
+                    .navigationTitle("文字提取")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .alert("提示", isPresented: Binding(
+                        get: { errorMessage != nil },
+                        set: { if !$0 { errorMessage = nil } }
+                    )) {
+                        Button("确定", role: .cancel) { errorMessage = nil }
+                    } message: {
+                        Text(errorMessage ?? "")
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { showTextExtraction = false }
+                        }
+                    }
+            }
+        }
+        .sheet(isPresented: $showVersionGallery) {
+            if let canvas = currentImage, let original = originalImage {
+                ImageEditVersionGallery(original: original, canvas: canvas, revisions: sessionVersions) { choice in
+                    switch choice {
+                    case .original:
+                        if canvas !== original {
+                            applySheetResult(nil, image: original, source: canvas, feedback: EditFeedbackRecord(engine: "历史"))
+                        }
+                    case .canvas: break
+                    case .revision(let id):
+                        if let version = sessionVersions.first(where: { $0.id == id }), version.image !== canvas {
+                            applySheetResult(nil, image: version.image, source: canvas, feedback: EditFeedbackRecord(engine: "历史"))
+                        }
+                    }
+                }
+            }
+        }
         .sheet(item: $editingBlock, onDismiss: {
             editorSheetVisible = false
             wholeImageEditor = false
@@ -679,6 +703,8 @@ struct OCRWorkspaceView: View {
             if let activeImg = currentImage {
                 TextEditSheet(
                     sourceImage: activeImg,
+                    sessionOriginal: originalImage ?? activeImg,
+                    revisions: $sessionVersions,
                     block: block,
                     aiStore: aiStore,
                     initialText: initialEditText,
@@ -727,7 +753,7 @@ struct OCRWorkspaceView: View {
             }
         }
         .alert("提示", isPresented: Binding(
-            get: { errorMessage != nil },
+            get: { errorMessage != nil && !showTextExtraction },
             set: { if !$0 { errorMessage = nil } }
         )) {
             Button("确定", role: .cancel) {
@@ -862,15 +888,10 @@ struct OCRWorkspaceView: View {
             // Floating Frosted Glass Pro Toolbar (only when image is loaded)
             if currentImage != nil {
                 VStack(spacing: 6) {
-                    Button {
-                        initialEditText = nil
-                        wholeImageEditor = true
-                        editingBlock = RecognizedTextBlock(originalText: "", boundingBox: CGRect(x: 0, y: 0, width: 1, height: 1))
-                    } label: {
-                        Label("整图 AI 精修", systemImage: "wand.and.stars")
-                            .font(.subheadline.weight(.semibold))
+                    ViewThatFits {
+                        HStack { imageSubtools }
+                        VStack { imageSubtools }
                     }
-                    .buttonStyle(.borderedProminent)
                     .disabled(isProcessing)
 
                     if !isProcessing {
@@ -956,28 +977,37 @@ struct OCRWorkspaceView: View {
         .disabled(!enabled)
     }
 
+    @ViewBuilder
+    private var imageSubtools: some View {
+        Button {
+            initialEditText = nil
+            wholeImageEditor = true
+            editingBlock = RecognizedTextBlock(originalText: "", boundingBox: CGRect(x: 0, y: 0, width: 1, height: 1))
+        } label: {
+            Label("整图 AI 精修", systemImage: "wand.and.stars")
+        }
+        .buttonStyle(.borderedProminent)
+
+        Button {
+            showTextExtraction = true
+        } label: {
+            Label("提取文字", systemImage: "text.viewfinder")
+        }
+        .buttonStyle(.borderedProminent)
+
+        Button {
+            showVersionGallery = true
+        } label: {
+            Label("修改历史", systemImage: "clock.arrow.circlepath")
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(sessionVersions.isEmpty)
+    }
+
     // MARK: - Text Extract & AI Assistant Mode
 
     private var textExtractSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Button {
-                    openCamera()
-                } label: {
-                    Label("拍照识别", systemImage: "camera")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button {
-                    openGallery()
-                } label: {
-                    Label("相册选图", systemImage: "photo.on.rectangle")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-            }
-
             HStack {
                 Text("识别结果")
                     .font(.headline)
@@ -1099,6 +1129,7 @@ struct OCRWorkspaceView: View {
         textBlocks = []
         recognizedText = ""
         editHistory = []
+        sessionVersions = []
         showCompareSlider = false
 
         Task {
@@ -1216,6 +1247,10 @@ struct OCRWorkspaceView: View {
     @MainActor
     private func applyReviewedEdit(_ review: TextEditReview) {
         guard let index = textBlocks.firstIndex(where: { $0.id == review.block.id }) else { return }
+        if !sessionVersions.contains(where: { $0.image === review.candidate }) {
+            sessionVersions.append(ImageEditRevision(image: review.candidate, replacement: review.newText,
+                                                     instruction: "", feedback: review.feedback, notice: nil))
+        }
         editHistory.append((review.source, textBlocks, review.feedback))
         currentImage = review.candidate
         textBlocks[index].currentText = review.newText
@@ -1273,12 +1308,12 @@ struct OCRWorkspaceView: View {
     @MainActor
     private func applySheetResult(
         _ replacement: String?, image: UIImage, source: UIImage,
-        block: RecognizedTextBlock, feedback: EditFeedbackRecord
+        block: RecognizedTextBlock? = nil, feedback: EditFeedbackRecord
     ) {
         editHistory.append((source, textBlocks, feedback))
         currentImage = image
         showToast("已应用修改")
-        if let replacement {
+        if let replacement, let block {
             if let index = textBlocks.firstIndex(where: { $0.id == block.id }) {
                 textBlocks[index].currentText = replacement
             }

@@ -96,11 +96,34 @@ private val swatchColors = listOf(
     AndroidColor.rgb(16, 185, 129)
 )
 
-private data class WholeImageRevision(val image: Bitmap, val prompt: String, val feedback: EditFeedback)
+internal data class ImageEditVersion(val image: Bitmap, val description: String, val feedback: EditFeedback)
+
+@Composable
+internal fun ImageVersionStrip(original: Bitmap, canvas: Bitmap, versions: List<ImageEditVersion>,
+                               selected: Int, enabled: Boolean = true, onSelect: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val entries = listOf(-2 to (canvas to "当前画布"), -1 to (original to "原图")) +
+            versions.mapIndexed { index, version -> index to (version.image to "第 ${index + 1} 版") }
+        entries.forEach { (index, entry) ->
+            val (image, label) = entry
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Image(image.asImageBitmap(), contentDescription = label, contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(width = 84.dp, height = 55.dp).clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = enabled) { onSelect(index) })
+                FilterChip(selected = selected == index, onClick = { onSelect(index) }, enabled = enabled,
+                    label = { Text(label, fontSize = 11.sp) })
+            }
+        }
+    }
+}
+
 
 @Composable
 internal fun WholeImageEditDialog(
     source: Bitmap,
+    original: Bitmap,
+    versions: List<ImageEditVersion>,
+    onGenerated: (ImageEditVersion) -> Unit,
     store: AIProviderStore,
     configuring: Boolean,
     onDismiss: () -> Unit,
@@ -114,13 +137,12 @@ internal fun WholeImageEditDialog(
     val config = store.getConfig(provider)
     val key = store.getApiKey(provider)
     var instruction by remember { mutableStateOf("") }
-    var versions by remember { mutableStateOf<List<WholeImageRevision>>(emptyList()) }
-    var selected by remember { mutableIntStateOf(-1) }
+    var selected by remember { mutableIntStateOf(-2) }
     var running by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var showProviders by remember { mutableStateOf(false) }
-    var showHistory by remember { mutableStateOf(false) }
     val revision = versions.getOrNull(selected)
+    val preview = revision?.image ?: if (selected == -1) original else source
 
     androidx.compose.material3.AlertDialog(
         modifier = Modifier.imePadding(),
@@ -158,21 +180,17 @@ internal fun WholeImageEditDialog(
                     maxLines = 4,
                     enabled = !running
                 )
-                Box {
-                    TextButton(onClick = { showHistory = true }, enabled = !running && versions.isNotEmpty()) {
-                        Text(if (revision == null) "会话历史 · 原图" else "会话历史 · 第 ${selected + 1} 版")
-                    }
-                    DropdownMenu(expanded = showHistory, onDismissRequest = { showHistory = false }) {
-                        DropdownMenuItem(text = { Text("原图") }, onClick = { selected = -1; showHistory = false })
-                        versions.forEachIndexed { index, version ->
-                            DropdownMenuItem(text = { Text("第 ${index + 1} 版 · ${version.prompt}", maxLines = 2) },
-                                onClick = { selected = index; showHistory = false })
-                        }
+                if (versions.isNotEmpty()) {
+                    ImageVersionStrip(original, source, versions, selected, enabled = !running) { selected = it }
+                }
+                Image(preview.asImageBitmap(), contentDescription = "整图预览",
+                    modifier = Modifier.fillMaxWidth().height(150.dp), contentScale = ContentScale.Fit)
+                if (revision != null) {
+                    Text(revision.description)
+                    if (revision.feedback.provider != null) {
+                        Text("预览由 ${revision.feedback.provider} · ${revision.feedback.model} 生成")
                     }
                 }
-                Image((revision?.image ?: source).asImageBitmap(), contentDescription = "整图预览",
-                    modifier = Modifier.fillMaxWidth().height(150.dp), contentScale = ContentScale.Fit)
-                if (revision != null) Text("预览由 ${revision.feedback.provider} · ${revision.feedback.model} 生成")
                 if (running) Text("正在生成整图预览…")
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
@@ -186,11 +204,11 @@ internal fun WholeImageEditDialog(
                     error = null
                     scope.launch {
                         try {
-                            val image = AIServiceClient.editWholeImage(revision?.image ?: source, prompt, config, key)
-                            versions = versions + WholeImageRevision(image, prompt, EditFeedback(
+                            val image = AIServiceClient.editWholeImage(preview, prompt, config, key)
+                            onGenerated(ImageEditVersion(image, prompt, EditFeedback(
                                 engine = "AI", provider = provider.displayName, model = config.imageEditModel, ocr = "not_applicable"
-                            ))
-                            selected = versions.lastIndex
+                            )))
+                            selected = versions.size
                             instruction = ""
                         } catch (cancelled: CancellationException) {
                             throw cancelled

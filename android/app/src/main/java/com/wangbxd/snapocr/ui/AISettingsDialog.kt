@@ -125,6 +125,10 @@ fun AISettingsDialog(
                     }
                 }
                 Text(selectedProvider.capabilitySummary, fontSize = 12.sp, color = Color.Gray)
+                if (selectedProvider == AIProviderKind.OPENAI) {
+                    Text("SnapOCR 使用 OpenAI API Key。Plus／Pro 订阅与 API 独立计费。符合条件的 Pro 用户可领取额度至关联的 API 组织。",
+                        fontSize = 12.sp, color = Color.Gray)
+                }
 
                 if (selectedProvider == AIProviderKind.CUSTOM || selectedProvider == AIProviderKind.WANX) {
                     OutlinedTextField(

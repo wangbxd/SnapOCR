@@ -160,7 +160,7 @@ struct AISettingsView: View {
                     Text("API Key（iOS Keychain 本地加密保存）")
                 } footer: {
                     if store.selectedProvider == .openAI {
-                        Text("说明：OpenAI 官方将 ChatGPT Plus/Pro 会员与 API 计费体系完全分开，无法用账号密码直接登录，请点击上方教程查看 API Key 获取步骤。")
+                        Text("SnapOCR 使用 OpenAI API Key。ChatGPT Plus／Pro 的订阅与 API 独立计费。符合条件的 Pro 用户可领取 API 额度至关联的 API 组织，再使用该组织下的项目密钥。")
                     } else {
                         Text("填入 API Key 后点击下方「实时拉取可用模型」，App 会自动联网获取你账号下可用的模型列表。")
                     }

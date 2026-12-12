@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -57,7 +58,6 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -184,10 +184,13 @@ fun MainScreen(
             }
     }
     var bottomTab by remember { mutableIntStateOf(0) } // 0 = 工作台, 1 = AI中心, 2 = 我的
-    var activeStudioMode by remember { mutableStateOf<Int?>(null) } // null = Home Hub, 0 = 图片改字, 1 = 文字提取
+    var activeStudioMode by remember { mutableStateOf<Int?>(null) } // null = 工作台首页, 0 = 图片改字, 2 = 全图翻译
 
     var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var currentBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var sessionVersions by remember { mutableStateOf<List<ImageEditVersion>>(emptyList()) }
+    var showTextExtraction by remember { mutableStateOf(false) }
+    var showImageHistory by remember { mutableStateOf(false) }
     var editHistory by remember { mutableStateOf<List<WorkspaceEditHistory>>(emptyList()) }
     var editReview by remember { mutableStateOf<WorkspaceEditReview?>(null) }
     var feedbackSummary by remember { mutableStateOf<String?>(null) }
@@ -220,6 +223,7 @@ fun MainScreen(
             fun finish(result: Bitmap, ocr: String) {
                 if (currentBitmap === source) {
                     val entry = feedback.copy(milliseconds = SystemClock.elapsedRealtime() - start, ocr = ocr)
+                    sessionVersions = sessionVersions + ImageEditVersion(result, edit.newText, entry)
                     editReview = WorkspaceEditReview(source, result, edit, entry)
                 }
             }
@@ -272,6 +276,7 @@ fun MainScreen(
                 originalBitmap = result.normalizedBitmap
                 currentBitmap = result.normalizedBitmap
                 editHistory = emptyList()
+                sessionVersions = emptyList()
                 originalBlocks = result.blocks
                 textBlocks = result.blocks
                 recognizedText = result.fullText
@@ -315,11 +320,7 @@ fun MainScreen(
         topBar = {
             if (activeStudioMode != null) {
                 TopAppBar(
-                    title = { Text(when (activeStudioMode) {
-                        0 -> "图片工作台"
-                        2 -> "拍照全图翻译"
-                        else -> "拍照提取文字"
-                    }, fontSize = 17.sp) },
+                    title = { Text(if (activeStudioMode == 2) "拍照全图翻译" else "图片改字", fontSize = 17.sp) },
                     navigationIcon = {
                         IconButton(onClick = { activeStudioMode = null }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -483,18 +484,12 @@ fun MainScreen(
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = mode == 0, onClick = { activeStudioMode = 0 }, label = { Text("图片改字") }, modifier = Modifier.weight(1f))
-                    FilterChip(selected = mode == 1, onClick = { activeStudioMode = 1 }, label = { Text("文字提取") }, modifier = Modifier.weight(1f))
-                    FilterChip(selected = mode == 2, onClick = { activeStudioMode = 2 }, label = { Text("全图翻译") }, modifier = Modifier.weight(1f))
-                }
-
                 if (mode == 2) {
                     PhotoTranslationPanel(originalBitmap, originalBlocks, isProcessing, aiStore,
                         onCamera = { triggerCamera() }, onGallery = { galleryLauncher.launch("image/*") },
                         onAISettings = { showAISettings = true },
                         cloudConfigured = !showAISettings && aiStore.activeApiKey.isNotBlank())
-                } else if (mode == 0) {
+                } else {
                     // Immersive Darkroom Canvas
                     Box(
                         modifier = Modifier
@@ -541,10 +536,18 @@ fun MainScreen(
                     }
 
                     if (currentBitmap != null) {
-                        OutlinedButton(
-                            onClick = { wholeImageSource = currentBitmap },
-                            enabled = !isProcessing
-                        ) { Text("整图 AI 精修") }
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { wholeImageSource = currentBitmap }, enabled = !isProcessing) {
+                                Text("整图 AI 精修")
+                            }
+                            OutlinedButton(onClick = { showTextExtraction = true }, enabled = !isProcessing) {
+                                Text("提取文字")
+                            }
+                            OutlinedButton(onClick = { showImageHistory = true }, enabled = !isProcessing && sessionVersions.isNotEmpty()) {
+                                Text("修改历史")
+                            }
+                        }
                     }
 
                     if (currentBitmap != null) {
@@ -589,13 +592,19 @@ fun MainScreen(
                             }
                         }
                     }
-                } else {
-                    // Text Extract Mode
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(onClick = { triggerCamera() }, modifier = Modifier.weight(1f)) { Text("拍照识别") }
-                        OutlinedButton(onClick = { galleryLauncher.launch("image/*") }, modifier = Modifier.weight(1f)) { Text("相册选图") }
-                    }
 
+                }
+            }
+        }
+    }
+
+    if (showTextExtraction) {
+        AlertDialog(
+            onDismissRequest = { showTextExtraction = false },
+            title = { Text("文字提取") },
+            confirmButton = { TextButton(onClick = { showTextExtraction = false }) { Text("完成") } },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("识别结果", fontWeight = FontWeight.SemiBold)
                         Row {
@@ -655,25 +664,58 @@ fun MainScreen(
                         placeholder = { Text("识别出的文字将显示在这里") },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f)
+                            .heightIn(min = 180.dp)
                     )
+                    if (isProcessing) Text(processingHint)
                 }
             }
+        )
+    }
+
+    if (showImageHistory) {
+        val canvas = currentBitmap
+        val original = originalBitmap
+        if (canvas != null && original != null) {
+            var selected by remember { mutableIntStateOf(-2) }
+            val version = sessionVersions.getOrNull(selected)
+            val preview = version?.image ?: if (selected == -1) original else canvas
+            AlertDialog(
+                onDismissRequest = { showImageHistory = false },
+                title = { Text("图片修改历史") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Image(preview.asImageBitmap(), contentDescription = "历史图片",
+                            modifier = Modifier.fillMaxWidth().height(190.dp), contentScale = ContentScale.Fit)
+                        ImageVersionStrip(original, canvas, sessionVersions, selected) { selected = it }
+                        version?.let { Text(it.description) }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showImageHistory = false; wholeImageSource = preview }) {
+                        Text("用此版继续精修")
+                    }
+                },
+                dismissButton = { TextButton(onClick = { showImageHistory = false }) { Text("关闭") } }
+            )
         }
     }
 
     wholeImageSource?.let { source ->
+        val canvas = currentBitmap ?: source
         WholeImageEditDialog(
             source = source,
+            original = originalBitmap ?: source,
+            versions = sessionVersions,
+            onGenerated = { sessionVersions = sessionVersions + it },
             store = aiStore,
             configuring = showAISettings,
             onDismiss = { wholeImageSource = null },
             onConfigure = { showAISettings = true },
             onApply = { image, feedback ->
                 wholeImageSource = null
-                if (currentBitmap === source) {
+                if (currentBitmap === canvas) {
                     feedbackLog.record(feedback, EditFeedbackOutcome.CONFIRMED)
-                    editHistory = editHistory + WorkspaceEditHistory(source, textBlocks, feedback)
+                    editHistory = editHistory + WorkspaceEditHistory(canvas, textBlocks, feedback)
                     currentBitmap = image
                     textBlocks = emptyList()
                     recognizedText = ""
@@ -721,7 +763,7 @@ fun MainScreen(
     }
 
     editReview?.let { review ->
-        EditReviewDialog(review) { outcome, instruction ->
+        EditReviewDialog(review, onContinue = { wholeImageSource = review.candidate }) { outcome, instruction ->
             editReview = null
             feedbackLog.record(review.feedback, outcome)
             if (currentBitmap === review.source) {
@@ -778,6 +820,7 @@ fun MainScreen(
 @Composable
 private fun EditReviewDialog(
     review: WorkspaceEditReview,
+    onContinue: () -> Unit,
     onComplete: (EditFeedbackOutcome, String) -> Unit
 ) {
     var showOriginal by remember(review.feedback.id) { mutableStateOf(false) }
@@ -800,6 +843,10 @@ private fun EditReviewDialog(
                     Text(if (showOriginal) "查看改后" else "对比原图")
                 }
                 Text("目标文字：${review.request.newText}")
+                TextButton(onClick = {
+                    onComplete(EditFeedbackOutcome.CONFIRMED, "")
+                    onContinue()
+                }) { Text("应用并继续整图精修") }
                 if (review.feedback.ocr == "unreadable") {
                     Text("设备 OCR 读不清目标文字，请核对图片后再应用。")
                 }

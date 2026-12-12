@@ -859,7 +859,7 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
                 ),
                 GuideStep(
                     title: "在 Billing 充值 API 余额",
-                    detail: "进入 Settings → Billing 绑定卡片充值最低 $5（与 ChatGPT Plus/Pro 会员独立）。",
+                    detail: "在 API Platform 的 Billing 查看余额或设置付款方式。符合条件的 Pro 用户可在 ChatGPT 账单设置领取 API 额度并关联组织。",
                     uiPathHint: "Settings → Billing → Add to credit balance",
                     visualIcon: "creditcard.fill"
                 ),
@@ -888,7 +888,7 @@ private enum GuideProvider: String, CaseIterable, Identifiable {
         case .deepSeek:
             return "DeepSeek 目前为纯文本模型，适合纠错/翻译/总结；若要使用「AI 无痕改字」，请同时配置豆包、通义万相或 ChatGPT。"
         case .openAI:
-            return "说明：OpenAI 官方将 ChatGPT Plus/Pro 网页订阅与 API 计费完全分开，第三方 App 需使用 platform.openai.com 单独充值的 API Key。"
+            return "SnapOCR 使用 platform.openai.com 项目创建的 API Key。API 用量由对应的 API 组织结算。"
         }
     }
 }
