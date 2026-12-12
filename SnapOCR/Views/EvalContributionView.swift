@@ -394,8 +394,12 @@ struct EvalContributionSheet: View {
 struct MyContributionsView: View {
     @ObservedObject private var service = EvalSampleService.shared
     @State private var errorMessage: String?
+    @State private var infoMessage: String?
     @State private var withdrawTarget: EvalSampleRecord?
     @State private var isWithdrawing = false
+    @State private var applyReason: String = ""
+    @State private var isApplying = false
+    @FocusState private var isReasonFocused: Bool
 
     var body: some View {
         List {
@@ -403,10 +407,14 @@ struct MyContributionsView: View {
                 HStack {
                     Text("参与资格")
                     Spacer()
-                    Text(service.inviteStatus.invited ? "已受邀" : "未开通")
+                    Text(service.inviteStatus.invited ? "已受邀" : (service.inviteStatus.requestStatus == "pending" ? "审核中" : "未开通"))
                         .font(.subheadline)
                         .fontWeight(.semibold)
-                        .foregroundStyle(service.inviteStatus.invited ? Color.green : Color.secondary)
+                        .foregroundStyle(
+                            service.inviteStatus.invited
+                                ? Color.green
+                                : (service.inviteStatus.requestStatus == "pending" ? Color.orange : Color.secondary)
+                        )
                 }
                 if service.inviteStatus.invited {
                     HStack {
@@ -416,6 +424,68 @@ struct MyContributionsView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
+                } else if service.inviteStatus.requestStatus == "pending" {
+                    Text("你的贡献用户申请已提交，正在等待管理员审批。审批通过后下拉刷新即可生效。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    if service.inviteStatus.requestStatus == "rejected" {
+                        Text("上次申请未通过\(service.inviteStatus.requestNote.isEmpty ? "" : "：\(service.inviteStatus.requestNote)")，你可以补充说明后重新申请。")
+                            .font(.caption)
+                            .foregroundStyle(Color.orange)
+                    }
+                    HStack(spacing: 8) {
+                        TextField("填写申请理由（选填，如常拍小票/包装改字）", text: $applyReason)
+                            .focused($isReasonFocused)
+                            .submitLabel(.done)
+                            .onSubmit { isReasonFocused = false }
+                        if isReasonFocused {
+                            Button("确认") {
+                                isReasonFocused = false
+                                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                    }
+                    Button {
+                        isReasonFocused = false
+                        isApplying = true
+                        errorMessage = nil
+                        infoMessage = nil
+                        Task {
+                            do {
+                                try await service.requestContributorInvite(reason: applyReason)
+                                await MainActor.run {
+                                    isApplying = false
+                                    applyReason = ""
+                                    infoMessage = "申请已提交，请等待管理员在 App 中审批。"
+                                }
+                            } catch {
+                                await MainActor.run {
+                                    isApplying = false
+                                    errorMessage = error.localizedDescription
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isApplying {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("申请成为贡献用户").fontWeight(.semibold)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .disabled(isApplying)
+                }
+                if let infoMessage {
+                    Text(infoMessage)
+                        .font(.caption)
+                        .foregroundStyle(Color.green)
                 }
             }
 
@@ -529,6 +599,381 @@ struct MyContributionsView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("撤回后将立即删除云端私有存储中的裁剪图、清空文本备注，并排除出后续所有评测批次。")
+        }
+    }
+}
+
+
+private enum AdminConsoleTab: String, CaseIterable, Identifiable {
+    case requests = "贡献审批"
+    case logs = "Agent 升级日志"
+    case policies = "策略 JSON"
+
+    var id: String { rawValue }
+}
+
+struct AdminConsoleView: View {
+    @ObservedObject private var service = EvalSampleService.shared
+    @State private var selectedTab: AdminConsoleTab = .logs
+    @State private var overview: AdminOverviewData = .empty
+    @State private var isLoading = true
+    @State private var isActing = false
+    @State private var errorMessage: String?
+    @State private var infoMessage: String?
+    @State private var expandedLogIDs: Set<String> = []
+    @State private var expandedPolicyVersions: Set<String> = []
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("管理模块", selection: $selectedTab) {
+                ForEach(AdminConsoleTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color(.systemGroupedBackground))
+
+            List {
+                if let infoMessage {
+                    Section {
+                        Text(infoMessage)
+                            .font(.caption)
+                            .foregroundStyle(Color.green)
+                    }
+                }
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(Color.red)
+                    }
+                }
+
+                if isLoading {
+                    HStack {
+                        Spacer()
+                        ProgressView("加载管理员数据…")
+                        Spacer()
+                    }
+                } else {
+                    switch selectedTab {
+                    case .requests:
+                        requestsSection
+                    case .logs:
+                        pendingProgressSection
+                        logsSection
+                    case .policies:
+                        policiesSection
+                    }
+                }
+            }
+            .refreshable {
+                await reload()
+            }
+        }
+        .navigationTitle("管理员控制台")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await reload()
+        }
+    }
+
+    @ViewBuilder
+    private var pendingProgressSection: some View {
+        Section("各场景待归纳样本进度（满 5 条自动触发 DeepSeek 调优）") {
+            if overview.pendingSampleCounts.isEmpty {
+                Text("当前暂无待归纳的新样本。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(overview.pendingSampleCounts.keys.sorted(), id: \.self) { tag in
+                    let count = overview.pendingSampleCounts[tag] ?? 0
+                    let name = EvalSceneTag(rawValue: tag)?.displayName ?? tag
+                    HStack {
+                        Text(name)
+                            .font(.subheadline)
+                        Spacer()
+                        Text("\(count) / 5")
+                            .font(.caption.monospacedDigit())
+                            .fontWeight(.semibold)
+                            .foregroundStyle(count >= 5 ? Color.orange : Color.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var requestsSection: some View {
+        Section("贡献用户申请列表（\(overview.requests.count)）") {
+            if overview.requests.isEmpty {
+                Text("暂无贡献用户申请。普通用户可在「我的 → 我的贡献记录」发起申请。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(overview.requests) { req in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(req.applicantDisplay)
+                                .font(.subheadline)
+                                .fontWeight(.semibold)
+                            Spacer()
+                            Text(req.statusDisplayName)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(
+                                    (req.status == "pending" ? Color.orange : (req.status == "approved" ? Color.green : Color.gray)).opacity(0.15),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(
+                                    req.status == "pending" ? Color.orange : (req.status == "approved" ? Color.green : Color.secondary)
+                                )
+                        }
+                        if !req.accountContact.isEmpty {
+                            Text("账号：\(req.accountContact)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if !req.reason.isEmpty {
+                            Text("理由：\(req.reason)")
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                        }
+                        Text(String(req.createdAt.prefix(19)).replacingOccurrences(of: "T", with: " "))
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+
+                        if req.status == "pending" {
+                            HStack(spacing: 10) {
+                                Button {
+                                    review(req.id, approve: true)
+                                } label: {
+                                    Text("批准（30条/月）")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(isActing)
+
+                                Button(role: .destructive) {
+                                    review(req.id, approve: false)
+                                } label: {
+                                    Text("拒绝")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(isActing)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var logsSection: some View {
+        Section("轻量编排 Agent 升级详细日志（\(overview.upgradeLogs.count)）") {
+            if overview.upgradeLogs.isEmpty {
+                Text("暂无升级日志。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(overview.upgradeLogs) { log in
+                    let isExpanded = expandedLogIDs.contains(log.id)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(log.candidateVersion.isEmpty ? "巡检记录" : "v\(log.candidateVersion)")
+                                .font(.subheadline)
+                                .fontWeight(.bold)
+                            if !log.baselineVersion.isEmpty {
+                                Text("← v\(log.baselineVersion)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(log.triggerDisplayName)
+                                .font(.caption2)
+                                .foregroundStyle(Color.blue)
+                        }
+                        Text(log.summary)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 10) {
+                            Text("阶段：\(log.rolloutStage)")
+                            if log.sampleCount > 0 {
+                                Text("样本：\(log.sampleCount) 条")
+                            }
+                            Spacer()
+                            Text(String(log.createdAt.prefix(19)).replacingOccurrences(of: "T", with: " "))
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+
+                        Button {
+                            if isExpanded { expandedLogIDs.remove(log.id) } else { expandedLogIDs.insert(log.id) }
+                        } label: {
+                            Label(isExpanded ? "收起候选策略 JSON 对比" : "展开查看自动改写策略 JSON", systemImage: isExpanded ? "chevron.up" : "doc.text.magnifyingglass")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .buttonStyle(.borderless)
+
+                        if isExpanded {
+                            ScrollView(.horizontal, showsIndicators: true) {
+                                Text(log.diffPrettyJSON)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .padding(8)
+                            }
+                            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var policiesSection: some View {
+        Section("全部策略版本（\(overview.policies.count)）") {
+            ForEach(overview.policies) { pol in
+                let isExpanded = expandedPolicyVersions.contains(pol.version)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("v\(pol.version)")
+                            .font(.subheadline)
+                            .fontWeight(.bold)
+                        Spacer()
+                        Text(pol.stageDisplayName)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                (pol.rolloutStage == "production" ? Color.green : (pol.rolloutStage == "canary_invited" ? Color.orange : Color.gray)).opacity(0.15),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(
+                                pol.rolloutStage == "production" ? Color.green : (pol.rolloutStage == "canary_invited" ? Color.orange : Color.secondary)
+                            )
+                    }
+                    if !pol.notes.isEmpty {
+                        Text(pol.notes)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 10) {
+                        Button {
+                            if isExpanded { expandedPolicyVersions.remove(pol.version) } else { expandedPolicyVersions.insert(pol.version) }
+                        } label: {
+                            Text(isExpanded ? "收起 JSON" : "查看策略 JSON")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        if pol.rolloutStage == "canary_invited" || pol.rolloutStage == "draft" {
+                            Button {
+                                changePolicyStage(pol.version, stage: "production")
+                            } label: {
+                                Text("转正为全量")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(isActing)
+                        }
+
+                        if pol.rolloutStage == "canary_invited" || pol.rolloutStage == "production" {
+                            Button(role: .destructive) {
+                                changePolicyStage(pol.version, stage: "rolled_back")
+                            } label: {
+                                Text("回滚")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(isActing)
+                        }
+                    }
+
+                    if isExpanded {
+                        ScrollView(.horizontal, showsIndicators: true) {
+                            Text(pol.prettyPolicyJSON)
+                                .font(.system(size: 11, design: .monospaced))
+                                .textSelection(.enabled)
+                                .padding(8)
+                        }
+                        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+    }
+
+    private func reload() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            let data = try await service.fetchAdminOverview()
+            await MainActor.run {
+                overview = data
+                isLoading = false
+            }
+        } catch {
+            await MainActor.run {
+                errorMessage = error.localizedDescription
+                isLoading = false
+            }
+        }
+    }
+
+    private func review(_ requestID: String, approve: Bool) {
+        isActing = true
+        errorMessage = nil
+        infoMessage = nil
+        Task {
+            do {
+                try await service.reviewInviteRequest(requestID: requestID, approve: approve)
+                await reload()
+                await MainActor.run {
+                    isActing = false
+                    infoMessage = approve ? "已批准该用户成为贡献用户。" : "已拒绝该申请。"
+                }
+            } catch {
+                await MainActor.run {
+                    isActing = false
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func changePolicyStage(_ version: String, stage: String) {
+        isActing = true
+        errorMessage = nil
+        infoMessage = nil
+        Task {
+            do {
+                try await service.setPolicyStage(version: version, stage: stage)
+                await reload()
+                await MainActor.run {
+                    isActing = false
+                    infoMessage = "策略 v\(version) 状态已更新为 \(stage)。"
+                }
+            } catch {
+                await MainActor.run {
+                    isActing = false
+                    errorMessage = error.localizedDescription
+                }
+            }
         }
     }
 }

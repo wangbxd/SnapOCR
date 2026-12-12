@@ -15,10 +15,68 @@ import kotlin.math.min
 data class EvalInviteStatus(
     val invited: Boolean = false,
     val quotaPerMonth: Int = 0,
-    val usedThisMonth: Int = 0
+    val usedThisMonth: Int = 0,
+    val isAdmin: Boolean = false,
+    val requestStatus: String = "none",
+    val requestNote: String = ""
 ) {
     val remainingQuota: Int get() = max(0, quotaPerMonth - usedThisMonth)
 }
+
+data class AdminInviteRequestItem(
+    val id: String,
+    val userId: String,
+    val applicantDisplay: String,
+    val accountContact: String,
+    val reason: String,
+    val status: String,
+    val reviewNote: String,
+    val createdAt: String
+) {
+    val statusDisplayName: String
+        get() = when (status) {
+            "pending" -> "待审批"
+            "approved" -> "已通过"
+            "rejected" -> "已拒绝"
+            else -> status
+        }
+}
+
+data class AdminUpgradeLogItem(
+    val id: String,
+    val createdAt: String,
+    val triggerSource: String,
+    val baselineVersion: String,
+    val candidateVersion: String,
+    val rolloutStage: String,
+    val sampleCount: Int,
+    val summary: String,
+    val diffPrettyJson: String,
+    val status: String
+)
+
+data class AdminPolicyRecord(
+    val version: String,
+    val rolloutStage: String,
+    val notes: String,
+    val prettyPolicyJson: String
+) {
+    val stageDisplayName: String
+        get() = when (rolloutStage) {
+            "production" -> "全量正式"
+            "canary_invited" -> "受邀灰度"
+            "draft" -> "草稿"
+            "rolled_back" -> "已回滚"
+            else -> rolloutStage
+        }
+}
+
+data class AdminOverviewData(
+    val requests: List<AdminInviteRequestItem> = emptyList(),
+    val upgradeLogs: List<AdminUpgradeLogItem> = emptyList(),
+    val policies: List<AdminPolicyRecord> = emptyList(),
+    val pendingSampleCounts: Map<String, Int> = emptyMap()
+)
 
 enum class EvalSampleOutcome(val rawValue: String, val displayName: String) {
     SUCCESS("success", "满意"),
@@ -87,7 +145,10 @@ object EvalSampleService {
                 _inviteStatus.value = EvalInviteStatus(
                     invited = obj.optBoolean("invited", false),
                     quotaPerMonth = obj.optInt("quota_per_month", 0),
-                    usedThisMonth = obj.optInt("used_this_month", 0)
+                    usedThisMonth = obj.optInt("used_this_month", 0),
+                    isAdmin = obj.optBoolean("is_admin", false),
+                    requestStatus = obj.optString("request_status", "none"),
+                    requestNote = obj.optString("request_note", "")
                 )
             }
         }
@@ -202,6 +263,132 @@ object EvalSampleService {
         runCatching { fetchMySamples(authManager) }
     }
 
+    suspend fun requestContributorInvite(authManager: AuthManager, reason: String) = withContext(Dispatchers.IO) {
+        val user = authManager.loadCurrentUser() ?: error("请先登录云端账号。")
+        val payload = JSONObject().apply {
+            put("p_reason", reason.trim().take(300))
+            put("p_applicant_display", user.nickname)
+        }
+        val (code, _) = authManager.authorizedSupabaseRequest(
+            path = "/rest/v1/rpc/snapocr_request_eval_invite",
+            method = "POST",
+            bodyBytes = payload.toString().toByteArray(Charsets.UTF_8),
+            contentType = "application/json"
+        )
+        check(code in 200..299) { "提交申请失败（HTTP $code），请稍后重试。" }
+        refreshInviteStatus(authManager)
+    }
+
+    suspend fun fetchAdminOverview(authManager: AuthManager): AdminOverviewData = withContext(Dispatchers.IO) {
+        val (code, body) = authManager.authorizedSupabaseRequest(
+            path = "/rest/v1/rpc/snapocr_admin_overview",
+            method = "POST",
+            bodyBytes = "{}".toByteArray(Charsets.UTF_8),
+            contentType = "application/json"
+        )
+        check(code in 200..299) { "拉取管理员数据失败（HTTP $code）。" }
+        val root = JSONObject(body)
+
+        val reqArr = root.optJSONArray("requests") ?: JSONArray()
+        val requests = buildList {
+            for (i in 0 until reqArr.length()) {
+                val o = reqArr.optJSONObject(i) ?: continue
+                add(
+                    AdminInviteRequestItem(
+                        id = o.optString("id"),
+                        userId = o.optString("user_id"),
+                        applicantDisplay = o.optString("applicant_display", "用户"),
+                        accountContact = o.optString("account_contact"),
+                        reason = o.optString("reason"),
+                        status = o.optString("status", "pending"),
+                        reviewNote = o.optString("review_note"),
+                        createdAt = o.optString("created_at")
+                    )
+                )
+            }
+        }
+
+        val logArr = root.optJSONArray("upgrade_logs") ?: JSONArray()
+        val logs = buildList {
+            for (i in 0 until logArr.length()) {
+                val o = logArr.optJSONObject(i) ?: continue
+                val diffStr = o.optJSONObject("diff_json")?.toString(2) ?: "{}"
+                add(
+                    AdminUpgradeLogItem(
+                        id = o.optString("id"),
+                        createdAt = o.optString("created_at"),
+                        triggerSource = o.optString("trigger_source"),
+                        baselineVersion = o.optString("baseline_version"),
+                        candidateVersion = o.optString("candidate_version"),
+                        rolloutStage = o.optString("rollout_stage"),
+                        sampleCount = o.optInt("sample_count", 0),
+                        summary = o.optString("summary"),
+                        diffPrettyJson = diffStr,
+                        status = o.optString("status")
+                    )
+                )
+            }
+        }
+
+        val polArr = root.optJSONArray("policies") ?: JSONArray()
+        val policies = buildList {
+            for (i in 0 until polArr.length()) {
+                val o = polArr.optJSONObject(i) ?: continue
+                val pJson = o.optJSONObject("policy_json")?.toString(2) ?: "{}"
+                add(
+                    AdminPolicyRecord(
+                        version = o.optString("version"),
+                        rolloutStage = o.optString("rollout_stage"),
+                        notes = o.optString("notes"),
+                        prettyPolicyJson = pJson
+                    )
+                )
+            }
+        }
+
+        val countsObj = root.optJSONObject("pending_sample_counts") ?: JSONObject()
+        val counts = mutableMapOf<String, Int>()
+        val keys = countsObj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            counts[k] = countsObj.optInt(k, 0)
+        }
+
+        AdminOverviewData(requests, logs, policies, counts)
+    }
+
+    suspend fun reviewInviteRequest(authManager: AuthManager, requestId: String, approve: Boolean, quota: Int = 30) =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject().apply {
+                put("p_request_id", requestId)
+                put("p_approve", approve)
+                put("p_quota", quota)
+                put("p_note", "")
+            }
+            val (code, _) = authManager.authorizedSupabaseRequest(
+                path = "/rest/v1/rpc/snapocr_admin_review_invite_request",
+                method = "POST",
+                bodyBytes = payload.toString().toByteArray(Charsets.UTF_8),
+                contentType = "application/json"
+            )
+            check(code in 200..299) { "审批失败（HTTP $code）。" }
+        }
+
+    suspend fun setPolicyStage(authManager: AuthManager, version: String, stage: String) =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject().apply {
+                put("p_version", version)
+                put("p_stage", stage)
+            }
+            val (code, _) = authManager.authorizedSupabaseRequest(
+                path = "/rest/v1/rpc/snapocr_admin_set_policy_stage",
+                method = "POST",
+                bodyBytes = payload.toString().toByteArray(Charsets.UTF_8),
+                contentType = "application/json"
+            )
+            check(code in 200..299) { "更新策略状态失败（HTTP $code）。" }
+        }
+
     suspend fun withdrawSample(authManager: AuthManager, sampleId: String) = withContext(Dispatchers.IO) {
         val body = JSONObject().put("p_sample_id", sampleId).toString().toByteArray(Charsets.UTF_8)
         val (code, _) = authManager.authorizedSupabaseRequest(
@@ -214,6 +401,132 @@ object EvalSampleService {
         refreshInviteStatus(authManager)
         runCatching { fetchMySamples(authManager) }
     }
+
+    suspend fun requestContributorInvite(authManager: AuthManager, reason: String) = withContext(Dispatchers.IO) {
+        val user = authManager.loadCurrentUser() ?: error("请先登录云端账号。")
+        val payload = JSONObject().apply {
+            put("p_reason", reason.trim().take(300))
+            put("p_applicant_display", user.nickname)
+        }
+        val (code, _) = authManager.authorizedSupabaseRequest(
+            path = "/rest/v1/rpc/snapocr_request_eval_invite",
+            method = "POST",
+            bodyBytes = payload.toString().toByteArray(Charsets.UTF_8),
+            contentType = "application/json"
+        )
+        check(code in 200..299) { "提交申请失败（HTTP $code），请稍后重试。" }
+        refreshInviteStatus(authManager)
+    }
+
+    suspend fun fetchAdminOverview(authManager: AuthManager): AdminOverviewData = withContext(Dispatchers.IO) {
+        val (code, body) = authManager.authorizedSupabaseRequest(
+            path = "/rest/v1/rpc/snapocr_admin_overview",
+            method = "POST",
+            bodyBytes = "{}".toByteArray(Charsets.UTF_8),
+            contentType = "application/json"
+        )
+        check(code in 200..299) { "拉取管理员数据失败（HTTP $code）。" }
+        val root = JSONObject(body)
+
+        val reqArr = root.optJSONArray("requests") ?: JSONArray()
+        val requests = buildList {
+            for (i in 0 until reqArr.length()) {
+                val o = reqArr.optJSONObject(i) ?: continue
+                add(
+                    AdminInviteRequestItem(
+                        id = o.optString("id"),
+                        userId = o.optString("user_id"),
+                        applicantDisplay = o.optString("applicant_display", "用户"),
+                        accountContact = o.optString("account_contact"),
+                        reason = o.optString("reason"),
+                        status = o.optString("status", "pending"),
+                        reviewNote = o.optString("review_note"),
+                        createdAt = o.optString("created_at")
+                    )
+                )
+            }
+        }
+
+        val logArr = root.optJSONArray("upgrade_logs") ?: JSONArray()
+        val logs = buildList {
+            for (i in 0 until logArr.length()) {
+                val o = logArr.optJSONObject(i) ?: continue
+                val diffStr = o.optJSONObject("diff_json")?.toString(2) ?: "{}"
+                add(
+                    AdminUpgradeLogItem(
+                        id = o.optString("id"),
+                        createdAt = o.optString("created_at"),
+                        triggerSource = o.optString("trigger_source"),
+                        baselineVersion = o.optString("baseline_version"),
+                        candidateVersion = o.optString("candidate_version"),
+                        rolloutStage = o.optString("rollout_stage"),
+                        sampleCount = o.optInt("sample_count", 0),
+                        summary = o.optString("summary"),
+                        diffPrettyJson = diffStr,
+                        status = o.optString("status")
+                    )
+                )
+            }
+        }
+
+        val polArr = root.optJSONArray("policies") ?: JSONArray()
+        val policies = buildList {
+            for (i in 0 until polArr.length()) {
+                val o = polArr.optJSONObject(i) ?: continue
+                val pJson = o.optJSONObject("policy_json")?.toString(2) ?: "{}"
+                add(
+                    AdminPolicyRecord(
+                        version = o.optString("version"),
+                        rolloutStage = o.optString("rollout_stage"),
+                        notes = o.optString("notes"),
+                        prettyPolicyJson = pJson
+                    )
+                )
+            }
+        }
+
+        val countsObj = root.optJSONObject("pending_sample_counts") ?: JSONObject()
+        val counts = mutableMapOf<String, Int>()
+        val keys = countsObj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            counts[k] = countsObj.optInt(k, 0)
+        }
+
+        AdminOverviewData(requests, logs, policies, counts)
+    }
+
+    suspend fun reviewInviteRequest(authManager: AuthManager, requestId: String, approve: Boolean, quota: Int = 30) =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject().apply {
+                put("p_request_id", requestId)
+                put("p_approve", approve)
+                put("p_quota", quota)
+                put("p_note", "")
+            }
+            val (code, _) = authManager.authorizedSupabaseRequest(
+                path = "/rest/v1/rpc/snapocr_admin_review_invite_request",
+                method = "POST",
+                bodyBytes = payload.toString().toByteArray(Charsets.UTF_8),
+                contentType = "application/json"
+            )
+            check(code in 200..299) { "审批失败（HTTP $code）。" }
+        }
+
+    suspend fun setPolicyStage(authManager: AuthManager, version: String, stage: String) =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject().apply {
+                put("p_version", version)
+                put("p_stage", stage)
+            }
+            val (code, _) = authManager.authorizedSupabaseRequest(
+                path = "/rest/v1/rpc/snapocr_admin_set_policy_stage",
+                method = "POST",
+                bodyBytes = payload.toString().toByteArray(Charsets.UTF_8),
+                contentType = "application/json"
+            )
+            check(code in 200..299) { "更新策略状态失败（HTTP $code）。" }
+        }
 
     private fun compressBitmap(bitmap: Bitmap): ByteArray {
         val maxSide = 1024f

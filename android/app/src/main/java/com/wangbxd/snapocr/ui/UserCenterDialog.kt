@@ -682,7 +682,25 @@ fun UserCenterDialog(
                     val policyRefreshing by policyStore.isRefreshing.collectAsState()
                     val inviteStatus by EvalSampleService.inviteStatus.collectAsState()
                     var showMyContributions by remember { mutableStateOf(false) }
+                    var showAdminConsole by remember { mutableStateOf(false) }
                     var showProfileDetail by remember { mutableStateOf(false) }
+
+                    if (inviteStatus.isAdmin) {
+                        Button(
+                            onClick = { showAdminConsole = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("管理员控制台（审批 / Agent 升级日志 / 策略 JSON）")
+                        }
+                    }
+
+                    if (showAdminConsole) {
+                        AdminConsoleDialog(
+                            authManager = authManager,
+                            policyStore = policyStore,
+                            onDismiss = { showAdminConsole = false }
+                        )
+                    }
 
                     OutlinedButton(
                         onClick = { showProfileDetail = true },

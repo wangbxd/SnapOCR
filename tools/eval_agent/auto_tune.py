@@ -322,6 +322,52 @@ def run_auto_tune(
                 rollback=base_version,
                 notes=notes,
             )
+            diff_payload = {
+                "baseline_version": base_version,
+                "candidate_version": candidate_version,
+                "tuned_scenes": {
+                    tag: {
+                        "before": base_policy_json.get("scenes", {}).get(tag, {}),
+                        "after": scenes_map.get(tag, {}),
+                    }
+                    for tag in sorted(eligible.keys())
+                },
+            }
+            conn.run(
+                """
+                insert into public.snapocr_agent_upgrade_logs (
+                    trigger_source,
+                    baseline_version,
+                    candidate_version,
+                    rollout_stage,
+                    tuned_scenes,
+                    sample_count,
+                    summary,
+                    diff_json,
+                    status
+                )
+                values (
+                    :src,
+                    :base_ver,
+                    :cand_ver,
+                    :stage,
+                    :scenes,
+                    :cnt,
+                    :summary,
+                    cast(:diff as jsonb),
+                    :st
+                )
+                """,
+                src="github_actions" if os.getenv("GITHUB_ACTIONS") == "true" else "manual_cli",
+                base_ver=base_version,
+                cand_ver=candidate_version,
+                stage=target_stage,
+                scenes=sorted(eligible.keys()),
+                cnt=len(consumed_ids),
+                summary=notes,
+                diff=json.dumps(diff_payload, ensure_ascii=False),
+                st="published_canary" if target_stage == "canary_invited" else "published_draft",
+            )
             for sid in consumed_ids:
                 conn.run(
                     "update public.snapocr_eval_samples set status = 'approved' where id = cast(:sid as uuid)",

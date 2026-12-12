@@ -784,12 +784,12 @@ struct UserCenterView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("我的贡献记录")
                                     .foregroundStyle(.primary)
-                                Text("查看受邀脱敏样本状态或随时一键撤回")
+                                Text("申请贡献资格、查看样本状态或一键撤回")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text(evalService.inviteStatus.invited ? "已受邀" : "查看")
+                            Text(evalService.inviteStatus.invited ? "已受邀" : (evalService.inviteStatus.requestStatus == "pending" ? "审核中" : "可申请"))
                                 .font(.caption)
                                 .foregroundStyle(evalService.inviteStatus.invited ? Color.teal : Color.secondary)
                             Image(systemName: "chevron.right")
@@ -797,6 +797,38 @@ struct UserCenterView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .padding(16)
+                    }
+
+                    if evalService.inviteStatus.isAdmin {
+                        Divider().padding(.leading, 48)
+
+                        NavigationLink {
+                            AdminConsoleView()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "shield.lefthalf.filled.badge.checkmark")
+                                    .foregroundStyle(Color.orange)
+                                    .frame(width: 22)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("管理员控制台")
+                                        .foregroundStyle(.primary)
+                                    Text("审批贡献申请、查看 Agent 升级日志与候选策略 JSON")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text("Admin")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Color.orange)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.14), in: Capsule())
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(16)
+                        }
                     }
 
                     Divider().padding(.leading, 48)

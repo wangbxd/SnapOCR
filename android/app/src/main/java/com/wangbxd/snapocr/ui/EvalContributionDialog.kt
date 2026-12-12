@@ -61,6 +61,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.wangbxd.snapocr.service.AdminOverviewData
+import com.wangbxd.snapocr.service.AgentPolicyStore
 import com.wangbxd.snapocr.service.AuthManager
 import com.wangbxd.snapocr.service.EvalSampleOutcome
 import com.wangbxd.snapocr.service.EvalSampleRecord
@@ -429,10 +431,14 @@ fun MyContributionsDialog(
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     val inviteStatus by EvalSampleService.inviteStatus.collectAsState()
     val samples by EvalSampleService.mySamples.collectAsState()
     var loading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var infoMsg by remember { mutableStateOf<String?>(null) }
+    var applyReason by remember { mutableStateOf("") }
+    var applying by remember { mutableStateOf(false) }
     var withdrawTarget by remember { mutableStateOf<EvalSampleRecord?>(null) }
     var withdrawing by remember { mutableStateOf(false) }
 
@@ -453,14 +459,53 @@ fun MyContributionsDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    if (inviteStatus.invited) {
-                        "受邀状态：已受邀（本月 ${inviteStatus.usedThisMonth} / ${inviteStatus.quotaPerMonth}）"
-                    } else {
-                        "受邀状态：当前账号暂未在受邀名单"
+                    when {
+                        inviteStatus.invited -> "受邀状态：已受邀（本月 ${inviteStatus.usedThisMonth} / ${inviteStatus.quotaPerMonth}）"
+                        inviteStatus.requestStatus == "pending" -> "受邀状态：申请审核中，等待管理员审批"
+                        else -> "受邀状态：当前账号暂未在受邀名单"
                     },
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.primary
                 )
+
+                if (!inviteStatus.invited && inviteStatus.requestStatus != "pending") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = applyReason,
+                            onValueChange = { applyReason = it },
+                            label = { Text("申请理由（选填）") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { focusManager.clearFocus() }) { Text("确认", fontSize = 12.sp) }
+                    }
+                    Button(
+                        onClick = {
+                            focusManager.clearFocus()
+                            applying = true
+                            errorMsg = null
+                            infoMsg = null
+                            scope.launch {
+                                runCatching { EvalSampleService.requestContributorInvite(authManager, applyReason) }
+                                    .onSuccess {
+                                        applyReason = ""
+                                        infoMsg = "申请已提交，请等待管理员审批。"
+                                    }
+                                    .onFailure { errorMsg = it.message }
+                                applying = false
+                            }
+                        },
+                        enabled = !applying,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (applying) "提交中…" else "申请成为贡献用户")
+                    }
+                }
+                infoMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFF16A34A)) }
 
                 if (loading) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -551,4 +596,232 @@ fun MyContributionsDialog(
             }
         )
     }
+}
+
+
+@Composable
+fun AdminConsoleDialog(
+    authManager: AuthManager,
+    policyStore: AgentPolicyStore,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var selectedTab by remember { mutableStateOf(1) } // 0=审批, 1=升级日志, 2=策略JSON
+    var overview by remember { mutableStateOf(AdminOverviewData()) }
+    var loading by remember { mutableStateOf(true) }
+    var acting by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var infoMsg by remember { mutableStateOf<String?>(null) }
+    var expandedLogId by remember { mutableStateOf<String?>(null) }
+    var expandedPolicyVer by remember { mutableStateOf<String?>(null) }
+
+    suspend fun reload() {
+        loading = true
+        errorMsg = null
+        runCatching { EvalSampleService.fetchAdminOverview(authManager) }
+            .onSuccess { overview = it }
+            .onFailure { errorMsg = it.message }
+        loading = false
+    }
+
+    LaunchedEffect(Unit) { reload() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("管理员控制台", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = selectedTab == 0, onClick = { selectedTab = 0 }, label = { Text("贡献审批", fontSize = 11.sp) })
+                    FilterChip(selected = selectedTab == 1, onClick = { selectedTab = 1 }, label = { Text("升级日志", fontSize = 11.sp) })
+                    FilterChip(selected = selectedTab == 2, onClick = { selectedTab = 2 }, label = { Text("策略JSON", fontSize = 11.sp) })
+                }
+
+                infoMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFF16A34A)) }
+                errorMsg?.let { Text(it, fontSize = 12.sp, color = Color.Red) }
+
+                if (loading) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("加载管理员数据…", fontSize = 12.sp)
+                    }
+                } else when (selectedTab) {
+                    0 -> {
+                        if (overview.requests.isEmpty()) {
+                            Text("暂无贡献用户申请。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            overview.requests.forEach { req ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(req.applicantDisplay, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(req.statusDisplayName, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    if (req.accountContact.isNotBlank()) {
+                                        Text("账号：${req.accountContact}", fontSize = 11.sp, color = Color.Gray)
+                                    }
+                                    if (req.reason.isNotBlank()) {
+                                        Text("理由：${req.reason}", fontSize = 12.sp)
+                                    }
+                                    if (req.status == "pending") {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                enabled = !acting,
+                                                onClick = {
+                                                    acting = true; infoMsg = null; errorMsg = null
+                                                    scope.launch {
+                                                        runCatching { EvalSampleService.reviewInviteRequest(authManager, req.id, true) }
+                                                            .onSuccess { infoMsg = "已批准该用户成为贡献用户。"; reload() }
+                                                            .onFailure { errorMsg = it.message }
+                                                        acting = false
+                                                    }
+                                                }
+                                            ) { Text("批准", fontSize = 12.sp) }
+                                            OutlinedButton(
+                                                enabled = !acting,
+                                                onClick = {
+                                                    acting = true; infoMsg = null; errorMsg = null
+                                                    scope.launch {
+                                                        runCatching { EvalSampleService.reviewInviteRequest(authManager, req.id, false) }
+                                                            .onSuccess { infoMsg = "已拒绝该申请。"; reload() }
+                                                            .onFailure { errorMsg = it.message }
+                                                        acting = false
+                                                    }
+                                                }
+                                            ) { Text("拒绝", fontSize = 12.sp, color = Color.Red) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    1 -> {
+                        if (overview.pendingSampleCounts.isNotEmpty()) {
+                            Text("待归纳样本进度（满 5 条触发自动调优）：", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            overview.pendingSampleCounts.forEach { (tag, cnt) ->
+                                val name = EvalSceneTag.fromRaw(tag)?.displayName ?: tag
+                                Text("• $name：$cnt / 5", fontSize = 12.sp)
+                            }
+                            HorizontalDivider()
+                        }
+                        if (overview.upgradeLogs.isEmpty()) {
+                            Text("暂无 Agent 升级日志。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            overview.upgradeLogs.forEach { log ->
+                                val expanded = expandedLogId == log.id
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("v${log.candidateVersion} (${log.rolloutStage})", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Text(log.summary, fontSize = 12.sp)
+                                    Text(
+                                        "${log.triggerSource} · 样本 ${log.sampleCount} 条 · ${log.createdAt.take(19).replace('T', ' ')}",
+                                        fontSize = 11.sp,
+                                        color = Color.Gray
+                                    )
+                                    TextButton(onClick = { expandedLogId = if (expanded) null else log.id }) {
+                                        Text(if (expanded) "收起候选策略 JSON" else "展开候选策略 JSON", fontSize = 11.sp)
+                                    }
+                                    if (expanded) {
+                                        Text(log.diffPrettyJson, fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        overview.policies.forEach { pol ->
+                            val expanded = expandedPolicyVer == pol.version
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("v${pol.version}", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Text(pol.stageDisplayName, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                }
+                                if (pol.notes.isNotBlank()) Text(pol.notes, fontSize = 12.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TextButton(onClick = { expandedPolicyVer = if (expanded) null else pol.version }) {
+                                        Text(if (expanded) "收起 JSON" else "查看 JSON", fontSize = 11.sp)
+                                    }
+                                    if (pol.rolloutStage == "canary_invited" || pol.rolloutStage == "draft") {
+                                        Button(
+                                            enabled = !acting,
+                                            onClick = {
+                                                acting = true; infoMsg = null; errorMsg = null
+                                                scope.launch {
+                                                    runCatching {
+                                                        EvalSampleService.setPolicyStage(authManager, pol.version, "production")
+                                                        policyStore.refreshIfNeeded(authManager, force = true)
+                                                    }.onSuccess {
+                                                        infoMsg = "策略 v${pol.version} 已转正为全量。"
+                                                        reload()
+                                                    }.onFailure { errorMsg = it.message }
+                                                    acting = false
+                                                }
+                                            }
+                                        ) { Text("转正", fontSize = 11.sp) }
+                                    }
+                                    if (pol.rolloutStage == "canary_invited" || pol.rolloutStage == "production") {
+                                        OutlinedButton(
+                                            enabled = !acting,
+                                            onClick = {
+                                                acting = true; infoMsg = null; errorMsg = null
+                                                scope.launch {
+                                                    runCatching {
+                                                        EvalSampleService.setPolicyStage(authManager, pol.version, "rolled_back")
+                                                        policyStore.refreshIfNeeded(authManager, force = true)
+                                                    }.onSuccess {
+                                                        infoMsg = "策略 v${pol.version} 已回滚。"
+                                                        reload()
+                                                    }.onFailure { errorMsg = it.message }
+                                                    acting = false
+                                                }
+                                            }
+                                        ) { Text("回滚", fontSize = 11.sp, color = Color.Red) }
+                                    }
+                                }
+                                if (expanded) {
+                                    Text(pol.prettyPolicyJson, fontSize = 10.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { scope.launch { reload() } }, enabled = !loading) { Text("刷新") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        }
+    )
 }
