@@ -54,6 +54,7 @@ iOS 与 Android 安装包均已发布。 [下载与更新说明](https://github.
 ## 文档
 
 - [AI 交接与开发指南 (AGENTS.md)](AGENTS.md)
+- [V0.6.0 规划方案（轻量编排 Agent 样本贡献 / 批量评测 / 远程策略）](docs/V0.6.0-plan.md)与[开工指南](docs/V0.6.0-handoff.md)
 - [V0.5.6 模型智能筛选、qwen-image 路由与交互精修方案](docs/V0.5.6-plan.md)与[开发交接](docs/V0.5.6-handoff.md)
 - [V0.5.5 弹窗直出 AI 精修、全图 AI 译图、分类查模型与进度条方案](docs/V0.5.5-plan.md)与[开发交接](docs/V0.5.5-handoff.md)
 - [V0.5.4 手动裁剪、14 语种翻译与已开通模型筛选方案](docs/V0.5.4-plan.md)与[开发交接](docs/V0.5.4-handoff.md)
