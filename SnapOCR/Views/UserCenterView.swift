@@ -665,6 +665,36 @@ struct UserCenterView: View {
 
             // Profile & Preference Settings Card
             VStack(spacing: 0) {
+                NavigationLink {
+                    UserProfileDetailView(
+                        authManager: authManager,
+                        onEditNickname: {
+                            editNicknameDraft = user.nickname
+                            showEditNicknameAlert = true
+                        }
+                    )
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.text.rectangle")
+                            .foregroundStyle(Color.cyan)
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("个人资料")
+                                .foregroundStyle(.primary)
+                            Text("查看账号 ID、绑定手机/邮箱与认证详情")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(16)
+                }
+
+                Divider().padding(.leading, 48)
+
                 PhotosPicker(selection: $selectedAvatarItem, matching: .images) {
                     HStack(spacing: 12) {
                         Image(systemName: "person.crop.circle.badge.plus")
@@ -1907,6 +1937,120 @@ private struct VIPMembershipDetailSheet: View {
                     Button("关闭") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+
+private struct UserProfileDetailView: View {
+    @ObservedObject var authManager: AuthManager
+    let onEditNickname: () -> Void
+
+    @ObservedObject private var evalService = EvalSampleService.shared
+    @ObservedObject private var policyStore = AgentPolicyStore.shared
+    @State private var copiedID = false
+
+    private var appVersionText: String {
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.0"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "20"
+        return "\(ver) (\(build))"
+    }
+
+    var body: some View {
+        List {
+            if let user = authManager.currentUser {
+                Section("基本信息") {
+                    HStack(spacing: 14) {
+                        Group {
+                            if let avatar = authManager.avatarImage {
+                                Image(uiImage: avatar)
+                                    .resizable()
+                                    .scaledToFill()
+                            } else {
+                                Image("BrandLogo")
+                                    .resizable()
+                                    .scaledToFit()
+                            }
+                        }
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(user.nickname)
+                                .font(.headline)
+                            Text(user.tier.rawValue)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("修改昵称") {
+                            onEditNickname()
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .padding(.vertical, 4)
+
+                    LabeledContent("绑定手机号") {
+                        Text(user.phone?.isEmpty == false ? user.phone! : "未绑定")
+                            .foregroundStyle(user.phone?.isEmpty == false ? Color.primary : Color.secondary)
+                    }
+
+                    LabeledContent("绑定邮箱") {
+                        Text(user.email?.isEmpty == false ? user.email! : "未绑定")
+                            .foregroundStyle(user.email?.isEmpty == false ? Color.primary : Color.secondary)
+                    }
+
+                    LabeledContent("认证状态") {
+                        Text(user.isCloudVerified ? "云端安全认证" : "本地账号")
+                            .foregroundStyle(user.isCloudVerified ? Color.green : Color.secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("账号 ID")
+                            Spacer()
+                            Button(copiedID ? "已复制" : "复制 ID") {
+                                UIPasteboard.general.string = user.id
+                                copiedID = true
+                                HapticFeedback.light()
+                            }
+                            .font(.caption)
+                        }
+                        Text(user.id)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
+
+                Section("评测与策略") {
+                    LabeledContent("受邀评测资格") {
+                        Text(evalService.inviteStatus.invited ? "已受邀（本月 \(evalService.inviteStatus.usedThisMonth)/\(evalService.inviteStatus.quotaPerMonth)）" : "未开通")
+                            .foregroundStyle(evalService.inviteStatus.invited ? Color.teal : Color.secondary)
+                    }
+
+                    LabeledContent("编排策略版本") {
+                        Text(policyStore.activeVersionLabel)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    LabeledContent("客户端版本") {
+                        Text(appVersionText)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                Text("当前未登录账号。")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("个人资料")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await evalService.refreshInviteStatus()
+            await policyStore.refreshIfNeeded(force: true)
         }
     }
 }

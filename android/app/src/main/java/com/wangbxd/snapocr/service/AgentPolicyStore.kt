@@ -163,34 +163,44 @@ class AgentPolicyStore private constructor(context: Context) {
                 put("p_client_version", BuildConfig.VERSION_NAME)
                 put("p_platform", "android")
             }
-            val token = authManager.currentAccessToken()
-            val conn = (URL("${AuthManager.DEFAULT_SUPABASE_URL}/rest/v1/rpc/snapocr_get_active_policy")
-                .openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 12000
-                readTimeout = 15000
-                setRequestProperty("apikey", AuthManager.DEFAULT_SUPABASE_PUBLISHABLE_KEY)
-                setRequestProperty("Content-Type", "application/json")
-                if (!token.isNullOrBlank()) {
-                    setRequestProperty("Authorization", "Bearer $token")
-                }
-            }
-            try {
-                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-                val code = conn.responseCode
-                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                    ?.bufferedReader()?.use { it.readText() }.orEmpty()
-                if (code in 200..299) {
-                    prefs.edit().putLong("last_fetch_ms", System.currentTimeMillis()).apply()
-                    val parsed = parseAndValidate(body)
-                    if (parsed != null) {
-                        _activePolicy.value = parsed
-                        saveCached(parsed)
+            fun execute(bearerToken: String?): Pair<Int, String> {
+                val conn = (URL("${AuthManager.DEFAULT_SUPABASE_URL}/rest/v1/rpc/snapocr_get_active_policy")
+                    .openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 12000
+                    readTimeout = 15000
+                    setRequestProperty("apikey", AuthManager.DEFAULT_SUPABASE_PUBLISHABLE_KEY)
+                    setRequestProperty("Content-Type", "application/json")
+                    if (!bearerToken.isNullOrBlank()) {
+                        setRequestProperty("Authorization", "Bearer $bearerToken")
                     }
                 }
-            } finally {
-                conn.disconnect()
+                return try {
+                    conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                    val code = conn.responseCode
+                    val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                        ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    code to body
+                } finally {
+                    conn.disconnect()
+                }
+            }
+
+            val token = authManager.currentAccessToken()
+            var (code, body) = execute(token)
+            if (code !in 200..299 && !token.isNullOrBlank()) {
+                val fallback = execute(null)
+                code = fallback.first
+                body = fallback.second
+            }
+            if (code in 200..299) {
+                prefs.edit().putLong("last_fetch_ms", System.currentTimeMillis()).apply()
+                val parsed = parseAndValidate(body)
+                if (parsed != null) {
+                    _activePolicy.value = parsed
+                    saveCached(parsed)
+                }
             }
         } catch (_: Exception) {
             // Silently keep cached or default policy

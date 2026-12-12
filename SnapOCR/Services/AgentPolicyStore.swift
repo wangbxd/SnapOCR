@@ -178,27 +178,36 @@ final class AgentPolicyStore: ObservableObject {
         ]
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
 
+        func fetchPublicPolicy() async throws -> (Data, Int) {
+            guard let url = URL(string: root + "/rest/v1/rpc/snapocr_get_active_policy") else {
+                throw URLError(.badURL)
+            }
+            var req = URLRequest(url: url, timeoutInterval: 15)
+            req.httpMethod = "POST"
+            req.setValue(apiKey, forHTTPHeaderField: "apikey")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+            let (respData, resp) = try await URLSession.shared.data(for: req)
+            return (respData, (resp as? HTTPURLResponse)?.statusCode ?? 0)
+        }
+
         do {
-            let data: Data
-            let status: Int
+            var data = Data()
+            var status = 0
             if auth.isLoggedIn {
-                (data, status) = try await auth.authorizedSupabaseRequest(
+                if let authed = try? await auth.authorizedSupabaseRequest(
                     path: "/rest/v1/rpc/snapocr_get_active_policy",
                     method: "POST",
                     body: body,
                     contentType: "application/json",
                     timeout: 15
-                )
+                ), (200..<300).contains(authed.1) {
+                    (data, status) = authed
+                } else {
+                    (data, status) = try await fetchPublicPolicy()
+                }
             } else {
-                guard let url = URL(string: root + "/rest/v1/rpc/snapocr_get_active_policy") else { return }
-                var req = URLRequest(url: url, timeoutInterval: 15)
-                req.httpMethod = "POST"
-                req.setValue(apiKey, forHTTPHeaderField: "apikey")
-                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                req.httpBody = body
-                let (respData, resp) = try await URLSession.shared.data(for: req)
-                data = respData
-                status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                (data, status) = try await fetchPublicPolicy()
             }
 
             guard (200..<300).contains(status) else { return }

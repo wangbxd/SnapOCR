@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.wangbxd.snapocr.BuildConfig
 import com.wangbxd.snapocr.model.AuthLoginMethod
 import com.wangbxd.snapocr.model.MembershipTier
 import com.wangbxd.snapocr.model.PersonalEditPreferences
@@ -681,6 +682,25 @@ fun UserCenterDialog(
                     val policyRefreshing by policyStore.isRefreshing.collectAsState()
                     val inviteStatus by EvalSampleService.inviteStatus.collectAsState()
                     var showMyContributions by remember { mutableStateOf(false) }
+                    var showProfileDetail by remember { mutableStateOf(false) }
+
+                    OutlinedButton(
+                        onClick = { showProfileDetail = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("个人资料（查看账号详情与 ID）")
+                    }
+
+                    if (showProfileDetail) {
+                        UserProfileDetailDialog(
+                            user = currentUser,
+                            inviteInvited = inviteStatus.invited,
+                            inviteUsed = inviteStatus.usedThisMonth,
+                            inviteQuota = inviteStatus.quotaPerMonth,
+                            policyVersion = activePolicy?.let { "v${it.version}" } ?: "内置默认",
+                            onDismiss = { showProfileDetail = false }
+                        )
+                    }
 
                     OutlinedButton(
                         onClick = { showMyContributions = true },
@@ -965,5 +985,68 @@ private suspend fun resolveMusicLinkMetadata(urlString: String): Pair<String, St
         null
     } finally {
         conn.disconnect()
+    }
+}
+
+
+@Composable
+private fun UserProfileDetailDialog(
+    user: UserProfile,
+    inviteInvited: Boolean,
+    inviteUsed: Int,
+    inviteQuota: Int,
+    policyVersion: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("个人资料", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ProfileInfoRow("昵称", user.nickname)
+                ProfileInfoRow("绑定手机号", user.phone?.takeIf { it.isNotBlank() } ?: "未绑定")
+                ProfileInfoRow("绑定邮箱", user.email?.takeIf { it.isNotBlank() } ?: "未绑定")
+                ProfileInfoRow("会员等级", user.tier.label)
+                ProfileInfoRow("认证状态", if (user.isCloudVerified) "云端安全认证" else "本地账号")
+                ProfileInfoRow(
+                    "受邀评测资格",
+                    if (inviteInvited) "已受邀（本月 $inviteUsed / $inviteQuota）" else "未开通"
+                )
+                ProfileInfoRow("编排策略版本", policyVersion)
+                ProfileInfoRow("客户端版本", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+
+                HorizontalDivider()
+                Text("账号 ID", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(user.id, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
+                TextButton(onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("SnapOCR User ID", user.id))
+                    copied = true
+                }) {
+                    Text(if (copied) "已复制账号 ID" else "复制账号 ID", fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        }
+    )
+}
+
+@Composable
+private fun ProfileInfoRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
 }
