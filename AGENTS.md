@@ -87,6 +87,8 @@ d:\app\
 │   ├── V0.6.0-handoff.md                  # V0.6.0 开工指南与新会话指令
 │   ├── V0.5.1-plan.md                     # V0.5.1 样本贡献、批量评测、全局策略与个人偏好
 │   ├── V0.5.1-handoff.md                  # V0.5.1 开发入口、已知问题、验收和新对话指令
+│   ├── releases/v0.6.1.md                 # V0.6.1 双端共用 Release 说明（会话历史 + 百炼 qwen-vl-max 图文复盘）
+│   ├── releases/v0.6.0.md                 # V0.6.0 双端共用 Release 说明（轻量编排 Agent 数据闭环 + 管理员控制台）
 │   ├── releases/v0.5.7.md                 # V0.5.7 双端共用 Release 说明
 │   ├── releases/v0.5.6.md                 # V0.5.6 双端共用 Release 说明
 │   ├── releases/v0.5.5.md                 # V0.5.5 双端共用 Release 说明
@@ -100,8 +102,10 @@ d:\app\
 ├── .github/workflows/
 │   ├── ios-build.yml                      # macOS 自动编译、打 SnapOCR.ipa、tag 自动发 GitHub Release
 │   ├── android-build.yml                  # Ubuntu 自动编译、打 SnapOCR-Android.apk、tag 自动附到 GitHub Release
+│   ├── agent-policy-auto-tune.yml         # 每天定时巡检待处理样本，满 5 条自动调用百炼 qwen-vl-max / DeepSeek 产出灰度策略
 │   ├── supabase-keepalive.yml             # 每 3 天自动 ping Supabase 防止 Free 版 7 天休眠
 │   └── supabase-backup.yml                # 每周日自动 pg_dump 导出备份（支持 AES-256 加密，留存 90 天）
+├── tools/eval_agent/                      # 后台 Python 批量评测（SSIM/OpenCV/防退化闸门）与百炼/DeepSeek 自动调优（不进客户端安装包）
 ├── android/                               # Android 端工程（Kotlin + Jetpack Compose + ML Kit 离线中文 OCR）
 ├── supabase/functions/send-aliyun-sms/
 │   └── index.ts                           # Supabase Send SMS Hook 边缘函数，直连阿里云号码认证（Dypnsapi）
@@ -119,7 +123,9 @@ d:\app\
     │   ├── TextRecognizer.swift           # Vision OCR 服务（方向标准化、倾角计算、逐字 boundingBox 采集）
     │   ├── ImageTextEditor.swift          # 双引擎协议 + LocalImageTextEditor（双线性背景+噪点+局部差异替换+艺术字）+ AIImageTextEditor
     │   ├── AIServiceClient.swift          # /models 实时拉取、/chat/completions 文本接口、豆包 SeedEdit / OpenAI images/edits
-    │   ├── AuthService.swift              # AuthManager：Supabase 云端 Google 一键登录（ASWebAuthenticationSession）+ 邮箱 6 位验证码注册/密码登录
+    │   ├── AuthService.swift              # AuthManager：Supabase 云端 Google 一键登录 + 邮箱/手机登录 + 云端完整注销
+    │   ├── AgentPolicyStore.swift         # 轻量编排策略远程热更新（白名单校验、灰度、公开接口降级与本地缓存）
+    │   ├── EvalSampleService.swift        # 受邀脱敏样本贡献、会话历史上传、撤回、贡献申请与管理员控制台 RPC
     │   ├── HistoryStore.swift             # 本地最近识字/修图作品历史持久化（最多 24 条）
     │   └── KeychainStore.swift            # iOS Keychain 加密读写工具
     ├── Views/
@@ -132,7 +138,8 @@ d:\app\
     │   ├── AISettingsView.swift           # AI 服务商配置页（自动筛选已开通文本模型 + 5 大类全量模型单独查询）
     │   ├── APIKeyGuideView.swift          # 四平台统一教程（内置 4 个 720p MP4 视频 + 自选外部浏览器打开 + 分步图文）
     │   ├── InAppWebView.swift             # SFSafariViewController 封装
-    │   ├── UserCenterView.swift           # 用户中心（黑金 VIP 卡置顶、修改头像/昵称云端同步、独立修图偏好二级页）
+    │   ├── UserCenterView.swift           # 用户中心（VIP 徽章、个人资料详情、修改头像/昵称云端同步、贡献/管理员入口）
+    │   ├── EvalContributionView.swift     # 脱敏案例贡献（原图/修改后双图同步涂抹 + 会话历史）、我的贡献与申请、管理员控制台
     │   └── SplashScreenView.swift         # 3 秒全屏品牌开屏页（SplashHero + BrandLogo + 倒计时跳过）
     ├── Resources/                         # 4 个 720p H.264 离线教程 MP4（tutorial_doubao/wanx/deepseek/openai.mp4）
     └── Assets.xcassets/                   # AppIcon (1024x1024)、BrandLogo、SplashHero、AccentColor
@@ -225,11 +232,12 @@ d:\app\
 
 - **`v0.5.7`（`1.4.7` / `18`）**：修复删字后留空及 iOS 输入遮挡，新增跨模式图片历史、精修建议、页内模型选择、分段译图和对照保存。文字提取移入图片改字，iOS 画廊改为用户手动选择同步。详见[双端发布说明](docs/releases/v0.5.7.md)。
 - **`v0.5.8`（`1.4.8` / `19`）**：修复百炼 `wan2.7-image` / `qwen-image-3.0-pro` 异步任务与欠费/余额提示，AI 中心模块化与 DeepSeek 自动余额展示，修图选单仅列近期模型，整图推荐提示词单选/删除，「我的」精简顶部金黄 `VIP` 徽章与原地展开「心情与音乐」下拉面板（联动本机音乐 App + 本地试听播放），首页画廊移至底部可折叠并支持长按上传/云端删除，开屏跳过按钮下移放大并换装全新水晶三棱镜 AppIcon。详见[双端发布说明](docs/releases/v0.5.8.md)。
-- **`v0.6.0`（`1.5.0` / `20`）**：正式上线轻量编排 Agent 数据闭环——受邀脱敏样本贡献（原图/修改后双图同步涂抹遮挡、自助申请与一键撤回）、手机端管理员控制台（审批申请 / 查看 Agent 升级详细日志与候选策略 JSON / 一键转正或回滚）、`tools/eval_agent/` 后台评测与 DeepSeek 满 5 条自动巡检调优（`.github/workflows/agent-policy-auto-tune.yml`）、双端 `AgentPolicyStore` 远程策略热更新、完整云端注销、个人资料详情页与全输入框显式确认按钮。详见[双端发布说明](docs/releases/v0.6.0.md)。
+- **`v0.6.0`（`1.5.0` / `20`）**：正式上线轻量编排 Agent 数据闭环——受邀脱敏样本贡献（原图/修改后双图同步涂抹遮挡、自助申请与一键撤回）、手机端管理员控制台（审批申请 / 查看 Agent 升级详细日志与候选策略 JSON / 一键转正或回滚）、`tools/eval_agent/` 后台评测与定时自动巡检调优、双端 `AgentPolicyStore` 远程策略热更新、完整云端注销、个人资料详情页与全输入框显式确认按钮。详见[双端发布说明](docs/releases/v0.6.0.md)。
+- **`v0.6.1`（`1.5.1` / `21`）**：贡献脱敏案例支持附带「本次多轮修改会话历史」（纯文字指令/模型/OCR 提醒，撤回同步清空）；后台自动巡检升级为优先调用阿里云百炼 `qwen-vl-max` 进行脱敏局部双图 + 会话历史图文联合复盘（异常时自动回退 DeepSeek 纯文本与规则引擎）。详见[双端发布说明](docs/releases/v0.6.1.md)。
 
 ## 7. 待处理事项与下一阶段交接（Pending / Next）
 
-**正式发布基线 `v0.6.0`（`1.5.0` / `20`）**。后续维护或新需求请从远端 `main` 切独立分支，开工先读 [V0.6.0 方案](docs/V0.6.0-plan.md) 与 [V0.6.0 交接](docs/V0.6.0-handoff.md)。
+**正式发布基线 `v0.6.1`（`1.5.1` / `21`）**。后续维护或新需求请从远端 `main` 切独立分支，开工先读 [V0.6.0 方案](docs/V0.6.0-plan.md) 与 [V0.6.0/V0.6.1 交接](docs/V0.6.0-handoff.md)。
 
 **后台风格核验维护**。V0.5.1 的初始 OpenCV 版本与升级验收见[方案的依赖维护要求](docs/V0.5.1-plan.md#依赖维护与升级)。后续维护先核对实际后台依赖文件和最近通过的评测报告。更新依赖时同步记录版本、固定样本验证结果和回退版本，让后续开发会话能复现评分基线。
 
