@@ -227,6 +227,7 @@ struct TextEditSheet: View {
 
                 ScrollViewReader { scroll in
                     editControlsForm
+                        .scrollDismissesKeyboard(.interactively)
                         .onChange(of: focusedInput) { _, input in
                             if let input { scroll.scrollTo(input, anchor: .center) }
                         }
@@ -244,10 +245,20 @@ struct TextEditSheet: View {
                         dismiss()
                     }
                 }
+                if focusedInput != nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("确认") {
+                            focusedInput = nil
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        }
+                        .fontWeight(.semibold)
+                    }
+                }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("确认") {
                         focusedInput = nil
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                     }
                     .fontWeight(.semibold)
                 }
@@ -411,13 +422,25 @@ struct TextEditSheet: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
-                        TextField("输入要替换的新文字", text: $newText)
-                            .focused($focusedInput, equals: .replacement)
-                            .id(Input.replacement)
-                            .onSubmit { focusedInput = nil }
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .submitLabel(.done)
+                        HStack(spacing: 8) {
+                            TextField("输入要替换的新文字", text: $newText)
+                                .focused($focusedInput, equals: .replacement)
+                                .id(Input.replacement)
+                                .onSubmit { focusedInput = nil }
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .submitLabel(.done)
+
+                            if focusedInput == .replacement {
+                                Button("确认") {
+                                    focusedInput = nil
+                                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                                }
+                                .font(.caption.weight(.semibold))
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+                        }
 
                         if engineMode == .local && !block.charBoxes.isEmpty {
                             Toggle("仅替换改动的字（保留未改动原图字体）", isOn: $onlyReplaceChangedPart)
@@ -1174,13 +1197,25 @@ struct TextEditSheet: View {
                     .foregroundStyle(.secondary)
             }
 
-            TextField(wholeImage ? "输入整图修改要求（如：把背景改成天蓝色）" : "可选微调要求（如：文字更粗一点）",
-                      text: $aiStyleInstruction, axis: .vertical)
-                .lineLimit(2...5)
-                .focused($focusedInput, equals: .instruction)
-                .id(Input.instruction)
-                .textFieldStyle(.roundedBorder)
-                .disabled(isRunningAI)
+            VStack(alignment: .trailing, spacing: 6) {
+                TextField(wholeImage ? "输入整图修改要求（如：把背景改成天蓝色）" : "可选微调要求（如：文字更粗一点）",
+                          text: $aiStyleInstruction, axis: .vertical)
+                    .lineLimit(2...5)
+                    .focused($focusedInput, equals: .instruction)
+                    .id(Input.instruction)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(isRunningAI)
+
+                if focusedInput == .instruction {
+                    Button("确认输入") {
+                        focusedInput = nil
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
 
             if wholeImage {
                 editSuggestions

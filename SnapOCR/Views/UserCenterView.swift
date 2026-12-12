@@ -68,6 +68,7 @@ struct UserCenterView: View {
                     authBrandView
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(Color(.systemGroupedBackground))
             .navigationTitle(authManager.isLoggedIn ? "我的" : "")
             .navigationBarTitleDisplayMode(.inline)
@@ -1929,6 +1930,7 @@ private struct VIPMembershipDetailSheet: View {
                 }
                 .padding(16)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(Color(.systemGroupedBackground))
             .navigationTitle("VIP 会员介绍")
             .navigationBarTitleDisplayMode(.inline)

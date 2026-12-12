@@ -726,11 +726,12 @@ struct AISettingsView: View {
             }
             }
             .navigationTitle(module?.rawValue ?? "AI 模型配置")
+            .scrollDismissesKeyboard(.interactively)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("完成") {
+                    Button("确认") {
                         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                     }
                     .fontWeight(.semibold)

@@ -6,6 +6,8 @@ import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +56,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -86,11 +89,13 @@ fun EvalContributionDialog(
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     val inviteStatus by EvalSampleService.inviteStatus.collectAsState()
     var sceneTag by remember { mutableStateOf(defaultScene) }
     var outcome by remember { mutableStateOf(defaultOutcome) }
     var styleNote by remember { mutableStateOf("") }
     var includeResult by remember { mutableStateOf(resultCrop != null) }
+    var previewTarget by remember { mutableStateOf(0) } // 0 = 原图, 1 = 修改后
     var agreed by remember { mutableStateOf(false) }
     var brushRatio by remember { mutableFloatStateOf(0.045f) }
     val strokes = remember { mutableStateListOf<AndroidRedactionStroke>() }
@@ -150,10 +155,27 @@ fun EvalContributionDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    "1. 在最小局部裁剪图上手指涂抹，遮挡姓名/单号等敏感信息：",
+                    "1. 在最小局部裁剪图上手指涂抹，遮挡姓名/单号等敏感信息（涂抹同步应用到原图与修改后的图）：",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                if (resultCrop != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = previewTarget == 0,
+                            onClick = { previewTarget = 0 },
+                            label = { Text("原图（局部）", fontSize = 12.sp) }
+                        )
+                        FilterChip(
+                            selected = previewTarget == 1,
+                            onClick = { previewTarget = 1 },
+                            label = { Text("修改后（局部）", fontSize = 12.sp) }
+                        )
+                    }
+                }
+
+                val activeCanvasBitmap = if (previewTarget == 1 && resultCrop != null) resultCrop else sourceCrop
 
                 Box(
                     modifier = Modifier
@@ -189,7 +211,7 @@ fun EvalContributionDialog(
                         }
                 ) {
                     Image(
-                        bitmap = sourceCrop.asImageBitmap(),
+                        bitmap = activeCanvasBitmap.asImageBitmap(),
                         contentDescription = "局部裁剪预览",
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit
@@ -217,6 +239,58 @@ fun EvalContributionDialog(
                                     join = StrokeJoin.Round
                                 )
                             )
+                        }
+                    }
+                }
+
+                if (resultCrop != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { previewTarget = 0 },
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Image(
+                                bitmap = sourceCrop.asImageBitmap(),
+                                contentDescription = "原图对照",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(64.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(
+                                        width = if (previewTarget == 0) 2.dp else 1.dp,
+                                        color = if (previewTarget == 0) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.35f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ),
+                                contentScale = ContentScale.Fit
+                            )
+                            Text("原图", fontSize = 11.sp)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { previewTarget = 1 },
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Image(
+                                bitmap = resultCrop.asImageBitmap(),
+                                contentDescription = "修改后对照",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(64.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(
+                                        width = if (previewTarget == 1) 2.dp else 1.dp,
+                                        color = if (previewTarget == 1) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.35f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ),
+                                contentScale = ContentScale.Fit
+                            )
+                            Text("修改后", fontSize = 11.sp)
                         }
                     }
                 }
@@ -273,13 +347,22 @@ fun EvalContributionDialog(
                     }
                 }
 
-                OutlinedTextField(
-                    value = styleNote,
-                    onValueChange = { styleNote = it },
-                    label = { Text("改进建议（选填）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = styleNote,
+                        onValueChange = { styleNote = it },
+                        label = { Text("改进建议（选填）") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { focusManager.clearFocus() }) {
+                        Text("确认", fontSize = 12.sp)
+                    }
+                }
 
                 Text(
                     "• 仅上传上方局部裁剪图与编排参数，绝不上传整图或 API Key。\n" +

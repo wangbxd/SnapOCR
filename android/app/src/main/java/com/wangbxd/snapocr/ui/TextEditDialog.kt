@@ -539,13 +539,23 @@ fun TextEditDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text("原文字：${block.originalText}", fontSize = 12.sp, color = Color.Gray)
-                    OutlinedTextField(
-                        value = newText,
-                        onValueChange = { newText = it; hasUserEdited = true },
-                        label = { Text("输入要替换的新文字") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = newText,
+                            onValueChange = { newText = it; hasUserEdited = true },
+                            label = { Text("输入要替换的新文字") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        val inputFocus = LocalFocusManager.current
+                        TextButton(onClick = { inputFocus.clearFocus() }) {
+                            Text("确认", fontSize = 12.sp)
+                        }
+                    }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ImageEditEngineMode.entries.forEach { mode ->

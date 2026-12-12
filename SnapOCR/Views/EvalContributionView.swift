@@ -28,10 +28,12 @@ struct EvalContributionSheet: View {
     @State private var activeStroke: RedactionStroke?
     @State private var brushWidthRatio: CGFloat = 0.045
     @State private var includeResultCrop: Bool = true
+    @State private var previewTarget: Int = 0 // 0 = 原图, 1 = 修改后
     @State private var agreedToConsent: Bool = false
     @State private var isSubmitting = false
     @State private var errorMessage: String?
     @State private var submittedSuccess = false
+    @FocusState private var isNoteFocused: Bool
 
     init(
         sourceCrop: UIImage,
@@ -62,17 +64,34 @@ struct EvalContributionSheet: View {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("在下方最小局部裁剪图上直接手指涂抹，可遮挡姓名、单号、价格等敏感信息。")
+                        Text("在下方最小局部裁剪图上直接手指涂抹，可遮挡姓名、单号、价格等敏感信息；涂抹将同步应用到原图与修改后的图。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
 
-                        redactionCanvas
-                            .frame(height: 210)
+                        if resultCrop != nil {
+                            Picker("当前画布", selection: $previewTarget) {
+                                Text("原图（局部）").tag(0)
+                                Text("修改后（局部）").tag(1)
+                            }
+                            .pickerStyle(.segmented)
+                        }
+
+                        redactionCanvas(image: (previewTarget == 1 ? (resultCrop ?? sourceCrop) : sourceCrop))
+                            .frame(height: 205)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
                             )
+
+                        if let resultCrop {
+                            HStack(spacing: 8) {
+                                comparisonThumb(title: "原图", image: sourceCrop, highlighted: previewTarget == 0)
+                                    .onTapGesture { previewTarget = 0 }
+                                comparisonThumb(title: "修改后", image: resultCrop, highlighted: previewTarget == 1)
+                                    .onTapGesture { previewTarget = 1 }
+                            }
+                        }
 
                         HStack(spacing: 12) {
                             Label("画笔", systemImage: "paintbrush.pointed.fill")
@@ -116,7 +135,21 @@ struct EvalContributionSheet: View {
                         }
                     }
 
-                    TextField("一句话改进建议（选填，如：字体偏细/背景偏亮）", text: $styleNote)
+                    HStack(spacing: 8) {
+                        TextField("一句话改进建议（选填，如：字体偏细/背景偏亮）", text: $styleNote)
+                            .focused($isNoteFocused)
+                            .submitLabel(.done)
+                            .onSubmit { isNoteFocused = false }
+                        if isNoteFocused {
+                            Button("确认") {
+                                isNoteFocused = false
+                                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                    }
                 }
 
                 Section("3. 隐私与授权说明（v0.6.0）") {
@@ -142,6 +175,7 @@ struct EvalContributionSheet: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("贡献脱敏案例")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -150,16 +184,32 @@ struct EvalContributionSheet: View {
                         .disabled(isSubmitting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        submit()
-                    } label: {
-                        if isSubmitting {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("同意并贡献").fontWeight(.semibold)
+                    if isNoteFocused {
+                        Button("确认") {
+                            isNoteFocused = false
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                         }
+                        .fontWeight(.semibold)
+                    } else {
+                        Button {
+                            submit()
+                        } label: {
+                            if isSubmitting {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("同意并贡献").fontWeight(.semibold)
+                            }
+                        }
+                        .disabled(!agreedToConsent || isSubmitting)
                     }
-                    .disabled(!agreedToConsent || isSubmitting)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("确认") {
+                        isNoteFocused = false
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                    .fontWeight(.semibold)
                 }
             }
             .alert("感谢贡献", isPresented: $submittedSuccess) {
@@ -170,12 +220,51 @@ struct EvalContributionSheet: View {
         }
     }
 
-    private var redactionCanvas: some View {
+    private func comparisonThumb(title: String, image: UIImage, highlighted: Bool) -> some View {
+        VStack(spacing: 4) {
+            GeometryReader { geo in
+                let rect = aspectFitRect(imageSize: image.size, in: geo.size)
+                ZStack {
+                    Color(.secondarySystemBackground)
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                    Canvas { context, _ in
+                        for stroke in strokes {
+                            guard !stroke.normalizedPoints.isEmpty else { continue }
+                            var path = Path()
+                            path.move(to: denormalize(stroke.normalizedPoints[0], in: rect))
+                            for pt in stroke.normalizedPoints.dropFirst() {
+                                path.addLine(to: denormalize(pt, in: rect))
+                            }
+                            let width = max(2, stroke.normalizedLineWidth * min(rect.width, rect.height))
+                            context.stroke(path, with: .color(.black), style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
+                        }
+                    }
+                }
+            }
+            .frame(height: 68)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(highlighted ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: highlighted ? 2 : 1)
+            )
+
+            Text(title)
+                .font(.caption2)
+                .fontWeight(highlighted ? .semibold : .regular)
+                .foregroundStyle(highlighted ? Color.accentColor : Color.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func redactionCanvas(image: UIImage) -> some View {
         GeometryReader { geo in
-            let imageRect = aspectFitRect(imageSize: sourceCrop.size, in: geo.size)
+            let imageRect = aspectFitRect(imageSize: image.size, in: geo.size)
             ZStack {
                 Color(.secondarySystemBackground)
-                Image(uiImage: sourceCrop)
+                Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
                     .frame(width: geo.size.width, height: geo.size.height)
