@@ -369,6 +369,16 @@ struct PhotoTranslationView: View {
                 let resCrop = currentVersion.map { AIImageTextEditor.minimalCrop(from: $0.image, block: firstBlock) }
                 let origSnippet = replacementSegments.first?.block.originalText ?? firstBlock.originalText
                 let transSnippet = replacementSegments.first?.text ?? translations.first ?? ""
+                let historySteps = versions.enumerated().map { idx, ver in
+                    EvalSessionStep(
+                        step: idx + 1,
+                        operation: ver.operation,
+                        provider: ver.feedback.provider ?? "",
+                        model: ver.feedback.model ?? "",
+                        instruction: ver.instruction,
+                        notice: ver.notice ?? ""
+                    )
+                }
                 EvalContributionSheet(
                     sourceCrop: srcCrop,
                     resultCrop: resCrop,
@@ -378,7 +388,8 @@ struct PhotoTranslationView: View {
                     provider: configuration.provider.rawValue,
                     model: configuration.imageEditModel,
                     defaultScene: .translation,
-                    defaultOutcome: .success
+                    defaultOutcome: .success,
+                    sessionHistory: historySteps
                 )
             }
         }

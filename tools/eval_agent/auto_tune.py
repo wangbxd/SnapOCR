@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import datetime as dt
 import json
@@ -10,7 +11,7 @@ import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 ALLOWED_SCENES = ("document", "embossed", "curved_pack", "receipt", "signage", "translation")
@@ -29,6 +30,9 @@ class PendingSample:
     model: str
     outcome: str
     style_note: str
+    source_crop_path: str = ""
+    result_crop_path: str = ""
+    session_history: list[dict[str, Any]] = field(default_factory=list)
 
 
 def sanitize_scene_policy(candidate: dict[str, Any], baseline: dict[str, Any]) -> dict[str, Any]:
@@ -57,7 +61,6 @@ def sanitize_scene_policy(candidate: dict[str, Any], baseline: dict[str, Any]) -
     except (TypeError, ValueError):
         pass
 
-    # Preserve baseline recommended_models unless candidate supplies valid non-secret model IDs
     raw_models = candidate.get("recommended_models")
     if isinstance(raw_models, list) and raw_models:
         valid_models = [
@@ -73,12 +76,36 @@ def sanitize_scene_policy(candidate: dict[str, Any], baseline: dict[str, Any]) -
     return out
 
 
+def sanitize_session_history(raw: Any) -> list[dict[str, Any]]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            return []
+    if not isinstance(raw, list):
+        return []
+    cleaned: list[dict[str, Any]] = []
+    for item in raw[:12]:
+        if not isinstance(item, dict):
+            continue
+        entry = {
+            "step": int(item.get("step", len(cleaned) + 1)),
+            "operation": str(item.get("operation", ""))[:40],
+            "provider": str(item.get("provider", ""))[:40],
+            "model": str(item.get("model", ""))[:64],
+            "instruction": FORBIDDEN_PATTERN.sub("[redacted]", str(item.get("instruction", ""))[:200]),
+            "notice": FORBIDDEN_PATTERN.sub("[redacted]", str(item.get("notice", ""))[:200]),
+        }
+        cleaned.append(entry)
+    return cleaned
+
+
 def heuristic_tune_scene(
     scene_tag: str,
     samples: list[PendingSample],
     baseline: dict[str, Any],
 ) -> tuple[dict[str, Any], str]:
-    """Zero-cost fallback heuristic tuner when DeepSeek API key is not configured."""
+    """Zero-cost fallback heuristic tuner when no VLM/LLM API key is available."""
     wrong_text = sum(1 for s in samples if s.outcome == "wrong_text")
     style_mismatch = sum(1 for s in samples if s.outcome == "style_mismatch")
     failed = sum(1 for s in samples if s.outcome == "failed")
@@ -107,17 +134,48 @@ def heuristic_tune_scene(
     return sanitize_scene_policy(tuned, baseline), summary
 
 
-def call_deepseek_tune_scene(
+def download_eval_crop_data_url(
+    supabase_url: str,
+    service_role_key: str,
+    object_path: str,
+) -> str | None:
+    """Download a desensitized minimal crop from private bucket eval-samples using service role key."""
+    if not supabase_url or not service_role_key or not object_path:
+        return None
+    encoded_path = urllib.parse.quote(object_path.lstrip("/"), safe="/")
+    url = f"{supabase_url.rstrip('/')}/storage/v1/object/eval-samples/{encoded_path}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "apikey": service_role_key,
+            "Authorization": f"Bearer {service_role_key}",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = resp.read()
+            if not data or len(data) > 2_097_152:
+                return None
+            mime = resp.headers.get("Content-Type", "image/jpeg").split(";")[0].strip()
+            b64 = base64.b64encode(data).decode("ascii")
+            return f"data:{mime};base64,{b64}"
+    except Exception:
+        return None
+
+
+def build_multimodal_user_content(
     scene_tag: str,
     samples: list[PendingSample],
     baseline: dict[str, Any],
-    api_key: str,
-    base_url: str = "https://api.deepseek.com",
-    model: str = "deepseek-chat",
-) -> tuple[dict[str, Any], str]:
-    """Use DeepSeek text API to summarize text-only feedback & propose tuned scene JSON."""
+    supabase_url: str = "",
+    service_role_key: str = "",
+    max_visual_pairs: int = 5,
+) -> tuple[list[dict[str, Any]], int]:
+    """Build OpenAI-compatible multimodal content blocks (text + desensitized local crop pairs)."""
     compact_samples = [
         {
+            "index": idx + 1,
             "original_text": s.original_text[:80],
             "target_text": s.target_text[:80],
             "engine": s.engine_used,
@@ -125,20 +183,12 @@ def call_deepseek_tune_scene(
             "model": s.model,
             "outcome": s.outcome,
             "user_note": s.style_note[:160],
+            "session_history": sanitize_session_history(s.session_history),
         }
-        for s in samples[:30]
+        for idx, s in enumerate(samples[:30])
     ]
 
-    system_prompt = (
-        "你是 SnapOCR 图像原位改字与无痕译图的轻量编排策略优化专家。"
-        "你只根据脱敏文字反馈归纳共性问题，输出优化后的单场景策略 JSON。"
-        "严格约束：\n"
-        "1. 仅输出合法 JSON 对象，包含 summary, prompt_template, crop_margin_ratio, feather_ratio, timeout_seconds。\n"
-        "2. prompt_template 不超过 350 个中文字符，严禁出现任何 URL、域名或密钥。\n"
-        "3. crop_margin_ratio 范围 0.15~0.80；feather_ratio 范围 0.05~0.25；timeout_seconds 范围 15~60。\n"
-        "4. 不要改变 recommended_models。"
-    )
-    user_payload = json.dumps(
+    text_payload = json.dumps(
         {
             "scene_tag": scene_tag,
             "current_policy": baseline,
@@ -147,19 +197,89 @@ def call_deepseek_tune_scene(
         ensure_ascii=False,
     )
 
-    body = json.dumps(
+    content: list[dict[str, Any]] = [
         {
-            "model": model,
-            "temperature": 0.2,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": f"请归纳以下 {len(samples)} 条样本的共性问题并微调策略：\n{user_payload}"},
-            ],
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
+            "type": "text",
+            "text": (
+                f"请结合以下 {len(samples)} 条样本的脱敏局部裁剪前后对照图（如有）与多轮修改会话历史，"
+                f"归纳共性视觉与文字问题，并输出优化后的单场景策略 JSON：\n{text_payload}"
+            ),
+        }
+    ]
 
+    attached_images = 0
+    if supabase_url and service_role_key:
+        for idx, s in enumerate(samples[:max_visual_pairs]):
+            src_url = download_eval_crop_data_url(supabase_url, service_role_key, s.source_crop_path)
+            res_url = download_eval_crop_data_url(supabase_url, service_role_key, s.result_crop_path)
+            if src_url or res_url:
+                content.append(
+                    {
+                        "type": "text",
+                        "text": f"[样本 #{idx + 1} 局部裁剪对照] 评价={s.outcome}，备注={s.style_note[:100]}",
+                    }
+                )
+            if src_url:
+                content.append({"type": "image_url", "image_url": {"url": src_url}})
+                attached_images += 1
+            if res_url:
+                content.append({"type": "image_url", "image_url": {"url": res_url}})
+                attached_images += 1
+
+    return content, attached_images
+
+
+def call_openai_compat_tune_scene(
+    scene_tag: str,
+    samples: list[PendingSample],
+    baseline: dict[str, Any],
+    api_key: str,
+    base_url: str,
+    model: str,
+    provider_label: str,
+    supabase_url: str = "",
+    service_role_key: str = "",
+    enable_vision: bool = True,
+) -> tuple[dict[str, Any], str]:
+    """Call DashScope Qwen-VL-Max (multimodal) or DeepSeek (text) to propose tuned scene JSON."""
+    system_prompt = (
+        "你是 SnapOCR 图像原位改字与无痕译图的轻量编排策略优化专家。"
+        "你根据脱敏局部前后对照图（如有）、用户多轮修改会话历史（session_history）与评价归纳共性根因，输出优化后的单场景策略 JSON。"
+        "严格约束：\n"
+        "1. 仅输出合法 JSON 对象，包含 summary, prompt_template, crop_margin_ratio, feather_ratio, timeout_seconds。\n"
+        "2. summary 用简明中文概括视觉与文字共性问题及本次改写要点（<=180字）。\n"
+        "3. prompt_template 不超过 350 个中文字符，严禁出现任何 URL、域名或密钥。\n"
+        "4. crop_margin_ratio 范围 0.15~0.80；feather_ratio 范围 0.05~0.25；timeout_seconds 范围 15~60。\n"
+        "5. 不要改变 recommended_models。"
+    )
+
+    if enable_vision:
+        user_content, img_count = build_multimodal_user_content(
+            scene_tag=scene_tag,
+            samples=samples,
+            baseline=baseline,
+            supabase_url=supabase_url,
+            service_role_key=service_role_key,
+        )
+        # If no images were attached, send plain string content for max compatibility
+        final_user_content: Any = user_content if img_count > 0 else user_content[0]["text"]
+    else:
+        user_content, _ = build_multimodal_user_content(scene_tag, samples, baseline)
+        final_user_content = user_content[0]["text"]
+        img_count = 0
+
+    req_payload: dict[str, Any] = {
+        "model": model,
+        "temperature": 0.2,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": final_user_content},
+        ],
+    }
+    if img_count == 0:
+        req_payload["response_format"] = {"type": "json_object"}
+
+    body = json.dumps(req_payload, ensure_ascii=False).encode("utf-8")
     endpoint = base_url.rstrip("/") + "/chat/completions"
     req = urllib.request.Request(
         endpoint,
@@ -170,20 +290,26 @@ def call_deepseek_tune_scene(
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=45) as resp:
+    with urllib.request.urlopen(req, timeout=60) as resp:
         raw = json.loads(resp.read().decode("utf-8"))
 
-    content = raw["choices"][0]["message"]["content"].strip()
-    # Strip optional markdown code fences
+    content = raw["choices"][0]["message"]["content"]
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    content = str(content).strip()
     if content.startswith("```"):
         content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.DOTALL).strip()
+    match = re.search(r"\{.*\}", content, flags=re.DOTALL)
+    if match:
+        content = match.group(0)
     proposal = json.loads(content)
     if not isinstance(proposal, dict):
-        raise ValueError("DeepSeek response is not a JSON object")
+        raise ValueError("Model response is not a JSON object")
 
     sanitized = sanitize_scene_policy(proposal, baseline)
-    summary = str(proposal.get("summary", f"DeepSeek auto-tuned {scene_tag} from {len(samples)} samples")).strip()
-    return sanitized, f"[deepseek:{model}] {summary[:220]}"
+    mode_tag = f"{provider_label}:{model}:vision({img_count}imgs)" if img_count > 0 else f"{provider_label}:{model}:text"
+    summary = str(proposal.get("summary", f"Auto-tuned {scene_tag} from {len(samples)} samples")).strip()
+    return sanitized, f"[{mode_tag}] {summary[:220]}"
 
 
 def next_policy_version(existing_versions: set[str], today: dt.date | None = None) -> str:
@@ -210,12 +336,17 @@ def run_auto_tune(
     db_url: str,
     min_samples: int = 5,
     target_stage: str = "canary_invited",
+    dashscope_api_key: str = "",
+    dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    dashscope_model: str = "qwen-vl-max",
     deepseek_api_key: str = "",
     deepseek_base_url: str = "https://api.deepseek.com",
     deepseek_model: str = "deepseek-chat",
+    supabase_url: str = "",
+    supabase_service_role_key: str = "",
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    import pg8000.native  # Imported lazily so unit tests run without DB driver
+    import pg8000.native
 
     if target_stage not in {"draft", "canary_invited"}:
         raise ValueError("Auto-tune may only publish to 'draft' or 'canary_invited', never directly to 'production'.")
@@ -229,7 +360,8 @@ def run_auto_tune(
         rows = conn.run(
             """
             select id::text, scene_tag, original_text, target_text, engine_used,
-                   provider, model, outcome, style_note
+                   provider, model, outcome, style_note, source_crop_path,
+                   coalesce(result_crop_path, ''), coalesce(session_history, '[]'::jsonb)
             from public.snapocr_eval_samples
             where status = 'pending_review'
             order by created_at asc
@@ -247,6 +379,9 @@ def run_auto_tune(
                 model=r[6] or "",
                 outcome=r[7] or "success",
                 style_note=r[8] or "",
+                source_crop_path=r[9] or "",
+                result_crop_path=r[10] or "",
+                session_history=sanitize_session_history(r[11]),
             )
             by_scene.setdefault(sample.scene_tag, []).append(sample)
 
@@ -283,21 +418,46 @@ def run_auto_tune(
             baseline_scene = scenes_map.get(scene_tag)
             if not isinstance(baseline_scene, dict):
                 continue
-            if deepseek_api_key.strip():
+
+            tuned_scene: dict[str, Any] | None = None
+            summary = ""
+
+            if dashscope_api_key.strip():
                 try:
-                    tuned_scene, summary = call_deepseek_tune_scene(
+                    tuned_scene, summary = call_openai_compat_tune_scene(
+                        scene_tag=scene_tag,
+                        samples=samples,
+                        baseline=baseline_scene,
+                        api_key=dashscope_api_key.strip(),
+                        base_url=dashscope_base_url,
+                        model=dashscope_model,
+                        provider_label="dashscope",
+                        supabase_url=supabase_url,
+                        service_role_key=supabase_service_role_key,
+                        enable_vision=True,
+                    )
+                except Exception as exc:
+                    summary = f"(DashScope fallback: {type(exc).__name__})"
+
+            if tuned_scene is None and deepseek_api_key.strip():
+                try:
+                    tuned_scene, ds_summary = call_openai_compat_tune_scene(
                         scene_tag=scene_tag,
                         samples=samples,
                         baseline=baseline_scene,
                         api_key=deepseek_api_key.strip(),
                         base_url=deepseek_base_url,
                         model=deepseek_model,
+                        provider_label="deepseek",
+                        enable_vision=False,
                     )
+                    summary = f"{ds_summary} {summary}".strip()
                 except Exception as exc:
-                    tuned_scene, summary = heuristic_tune_scene(scene_tag, samples, baseline_scene)
-                    summary += f" (DeepSeek fallback: {type(exc).__name__})"
-            else:
-                tuned_scene, summary = heuristic_tune_scene(scene_tag, samples, baseline_scene)
+                    summary = f"{summary} (DeepSeek fallback: {type(exc).__name__})".strip()
+
+            if tuned_scene is None:
+                tuned_scene, h_summary = heuristic_tune_scene(scene_tag, samples, baseline_scene)
+                summary = f"{h_summary} {summary}".strip()
 
             scenes_map[scene_tag] = tuned_scene
             summaries.append(summary)
@@ -389,7 +549,7 @@ def run_auto_tune(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Auto-tune SnapOCR agent policy when pending samples reach threshold")
+    parser = argparse.ArgumentParser(description="Auto-tune SnapOCR agent policy via DashScope Qwen-VL-Max / DeepSeek")
     parser.add_argument("--min-samples", type=int, default=int(os.getenv("AUTO_TUNE_MIN_SAMPLES", "5")))
     parser.add_argument("--target-stage", default=os.getenv("AUTO_TUNE_TARGET_STAGE", "canary_invited"))
     parser.add_argument("--dry-run", action="store_true")
@@ -403,9 +563,14 @@ def main() -> None:
         db_url=db_url,
         min_samples=args.min_samples,
         target_stage=args.target_stage,
+        dashscope_api_key=os.getenv("DASHSCOPE_API_KEY", ""),
+        dashscope_base_url=os.getenv("DASHSCOPE_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+        dashscope_model=os.getenv("DASHSCOPE_VLM_MODEL", "qwen-vl-max"),
         deepseek_api_key=os.getenv("DEEPSEEK_API_KEY", ""),
         deepseek_base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
         deepseek_model=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
+        supabase_url=os.getenv("SUPABASE_URL", ""),
+        supabase_service_role_key=os.getenv("SUPABASE_SERVICE_ROLE_KEY", ""),
         dry_run=args.dry_run,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))

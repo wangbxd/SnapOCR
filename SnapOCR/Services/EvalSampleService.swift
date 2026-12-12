@@ -144,6 +144,32 @@ enum EvalSampleOutcome: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+struct EvalSessionStep: Codable, Equatable, Identifiable {
+    var id: Int { step }
+    let step: Int
+    let operation: String
+    let provider: String
+    let model: String
+    let instruction: String
+    let notice: String
+
+    func sanitizedDictionary() -> [String: Any] {
+        func scrub(_ raw: String, limit: Int) -> String {
+            let trimmed = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(limit))
+            let noURL = trimmed.replacingOccurrences(of: #"https?://\S+"#, with: "[redacted]", options: .regularExpression)
+            return noURL.replacingOccurrences(of: #"sk-[A-Za-z0-9_-]{8,}"#, with: "[redacted]", options: .regularExpression)
+        }
+        return [
+            "step": step,
+            "operation": scrub(operation, limit: 40),
+            "provider": scrub(provider, limit: 40),
+            "model": scrub(model, limit: 64),
+            "instruction": scrub(instruction, limit: 200),
+            "notice": scrub(notice, limit: 200)
+        ]
+    }
+}
+
 struct EvalSampleRecord: Identifiable, Codable, Equatable {
     let id: String
     let sceneTag: String
@@ -288,7 +314,8 @@ final class EvalSampleService: ObservableObject {
         provider: String,
         model: String,
         outcome: EvalSampleOutcome,
-        styleNote: String
+        styleNote: String,
+        sessionHistory: [EvalSessionStep] = []
     ) async throws {
         let auth = AuthManager.shared
         guard let user = auth.currentUser, user.isCloudVerified, auth.backendMode == .supabaseCloud else {
@@ -337,6 +364,7 @@ final class EvalSampleService: ObservableObject {
         }
 
         let safeModel = model.lowercased().hasPrefix("sk-") ? "" : String(model.prefix(96))
+        let historyPayload = sessionHistory.prefix(12).map { $0.sanitizedDictionary() }
         var recordBody: [String: Any] = [
             "id": sampleID,
             "user_id": uidLower,
@@ -349,7 +377,8 @@ final class EvalSampleService: ObservableObject {
             "model": safeModel,
             "outcome": outcome.rawValue,
             "style_note": String(styleNote.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300)),
-            "consent_version": "v0.6.0",
+            "session_history": historyPayload,
+            "consent_version": "v0.6.1",
             "status": "pending_review"
         ]
         if let resultPath {

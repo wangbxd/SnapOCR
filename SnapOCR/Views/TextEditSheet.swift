@@ -276,6 +276,16 @@ struct TextEditSheet: View {
             .sheet(isPresented: $showEvalContributionSheet) {
                 let srcCrop = AIImageTextEditor.minimalCrop(from: sourceImage, block: block)
                 let resCrop = revision.map { AIImageTextEditor.minimalCrop(from: $0.image, block: block) }
+                let historySteps = revisions.enumerated().map { idx, rev in
+                    EvalSessionStep(
+                        step: idx + 1,
+                        operation: rev.operation,
+                        provider: rev.feedback.provider ?? "",
+                        model: rev.feedback.model ?? "",
+                        instruction: rev.instruction,
+                        notice: rev.notice ?? ""
+                    )
+                }
                 EvalContributionSheet(
                     sourceCrop: srcCrop,
                     resultCrop: resCrop,
@@ -285,7 +295,8 @@ struct TextEditSheet: View {
                     provider: activeProvider.rawValue,
                     model: activeEditConfig.imageEditModel,
                     defaultScene: .document,
-                    defaultOutcome: aiErrorMessage != nil ? .failed : (aiNoticeMessage != nil ? .wrongText : .success)
+                    defaultOutcome: aiErrorMessage != nil ? .failed : (aiNoticeMessage != nil ? .wrongText : .success),
+                    sessionHistory: historySteps
                 )
             }
             .fullScreenCover(isPresented: $showFullScreenPreview) {

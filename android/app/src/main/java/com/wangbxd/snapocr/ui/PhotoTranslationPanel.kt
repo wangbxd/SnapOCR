@@ -67,6 +67,7 @@ import com.wangbxd.snapocr.service.AuthManager
 import com.wangbxd.snapocr.service.EvalSampleOutcome
 import com.wangbxd.snapocr.service.EvalSampleService
 import com.wangbxd.snapocr.service.EvalSceneTag
+import com.wangbxd.snapocr.service.EvalSessionStep
 import com.wangbxd.snapocr.service.FetchedModelCatalog
 import com.wangbxd.snapocr.service.EditFeedback
 import com.wangbxd.snapocr.service.ImageTextEditor
@@ -329,6 +330,15 @@ internal fun PhotoTranslationPanel(
             val srcCrop = remember(image, targetBlock) { AIImageTextEditor.minimalCrop(image, targetBlock) }
             val resCrop = remember(result, targetBlock) { result?.let { AIImageTextEditor.minimalCrop(it, targetBlock) } }
             val authManager = remember(context) { AuthManager(context) }
+            val historySteps = versions.mapIndexed { idx, ver ->
+                EvalSessionStep(
+                    step = idx + 1,
+                    operation = ver.feedback.engine,
+                    provider = ver.feedback.provider.orEmpty(),
+                    model = ver.feedback.model.orEmpty(),
+                    instruction = ver.description
+                )
+            }
             EvalContributionDialog(
                 authManager = authManager,
                 sourceCrop = srcCrop,
@@ -340,6 +350,7 @@ internal fun PhotoTranslationPanel(
                 model = config.imageEditModel,
                 defaultScene = EvalSceneTag.TRANSLATION,
                 defaultOutcome = EvalSampleOutcome.SUCCESS,
+                sessionHistory = historySteps,
                 onDismiss = { showEvalContribution = false }
             )
         }

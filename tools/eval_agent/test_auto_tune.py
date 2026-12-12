@@ -5,9 +5,11 @@ import unittest
 
 from auto_tune import (
     PendingSample,
+    build_multimodal_user_content,
     heuristic_tune_scene,
     next_policy_version,
     sanitize_scene_policy,
+    sanitize_session_history,
 )
 
 
@@ -58,6 +60,29 @@ class TestAutoTune(unittest.TestCase):
     def test_next_policy_version_increments_cleanly(self):
         v = next_policy_version({"2026.12.1", "2026.12.2"}, today=dt.date(2026, 12, 12))
         self.assertEqual(v, "2026.12.3")
+
+    def test_session_history_sanitizes_secrets_and_urls(self):
+        raw = [
+            {
+                "step": 1,
+                "operation": "局部 AI",
+                "provider": "wanx",
+                "model": "wan2.7-image",
+                "instruction": "行间距宽一点 https://evil.com sk-1234567890abcdef",
+                "notice": "OCR 回读少了品字",
+            }
+        ]
+        cleaned = sanitize_session_history(raw)
+        self.assertEqual(len(cleaned), 1)
+        self.assertNotIn("https://", cleaned[0]["instruction"])
+        self.assertNotIn("sk-1234567890", cleaned[0]["instruction"])
+        blocks, img_cnt = build_multimodal_user_content(
+            "document",
+            [PendingSample("id1", "document", "环保降解产品", "环保降品", "ai", "wanx", "wan2.7-image", "wrong_text", "漏字", session_history=raw)],
+            {"prompt_template": "base", "crop_margin_ratio": 0.4, "feather_ratio": 0.1, "timeout_seconds": 35},
+        )
+        self.assertEqual(img_cnt, 0)
+        self.assertIn("session_history", blocks[0]["text"])
 
 
 if __name__ == "__main__":

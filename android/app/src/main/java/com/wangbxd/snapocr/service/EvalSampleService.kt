@@ -89,6 +89,29 @@ enum class EvalSampleOutcome(val rawValue: String, val displayName: String) {
     }
 }
 
+data class EvalSessionStep(
+    val step: Int,
+    val operation: String,
+    val provider: String,
+    val model: String,
+    val instruction: String,
+    val notice: String = ""
+) {
+    fun toSanitizedJson(): JSONObject {
+        fun scrub(raw: String, limit: Int): String = raw.trim().take(limit)
+            .replace(Regex("https?://\\S+", RegexOption.IGNORE_CASE), "[redacted]")
+            .replace(Regex("sk-[A-Za-z0-9_-]{8,}", RegexOption.IGNORE_CASE), "[redacted]")
+        return JSONObject().apply {
+            put("step", step)
+            put("operation", scrub(operation, 40))
+            put("provider", scrub(provider, 40))
+            put("model", scrub(model, 64))
+            put("instruction", scrub(instruction, 200))
+            put("notice", scrub(notice, 200))
+        }
+    }
+}
+
 data class EvalSampleRecord(
     val id: String,
     val sceneTag: String,
@@ -199,7 +222,8 @@ object EvalSampleService {
         provider: String,
         model: String,
         outcome: EvalSampleOutcome,
-        styleNote: String
+        styleNote: String,
+        sessionHistory: List<EvalSessionStep> = emptyList()
     ) = withContext(Dispatchers.IO) {
         val user = authManager.loadCurrentUser() ?: error("请先登录云端账号。")
         refreshInviteStatus(authManager)
@@ -235,6 +259,9 @@ object EvalSampleService {
         }
 
         val safeModel = if (model.lowercase().startsWith("sk-")) "" else model.take(96)
+        val historyArr = JSONArray().apply {
+            sessionHistory.take(12).forEach { put(it.toSanitizedJson()) }
+        }
         val record = JSONObject().apply {
             put("id", sampleId)
             put("user_id", uidLower)
@@ -248,7 +275,8 @@ object EvalSampleService {
             put("model", safeModel)
             put("outcome", outcome.rawValue)
             put("style_note", styleNote.trim().take(300))
-            put("consent_version", "v0.6.0")
+            put("session_history", historyArr)
+            put("consent_version", "v0.6.1")
             put("status", "pending_review")
         }
         val (insertCode, _) = authManager.authorizedSupabaseRequest(

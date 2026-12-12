@@ -68,6 +68,7 @@ import com.wangbxd.snapocr.service.EvalSampleOutcome
 import com.wangbxd.snapocr.service.EvalSampleRecord
 import com.wangbxd.snapocr.service.EvalSampleService
 import com.wangbxd.snapocr.service.EvalSceneTag
+import com.wangbxd.snapocr.service.EvalSessionStep
 import kotlinx.coroutines.launch
 import kotlin.math.min
 
@@ -88,6 +89,7 @@ fun EvalContributionDialog(
     model: String,
     defaultScene: EvalSceneTag = EvalSceneTag.DOCUMENT,
     defaultOutcome: EvalSampleOutcome = EvalSampleOutcome.SUCCESS,
+    sessionHistory: List<EvalSessionStep> = emptyList(),
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -97,6 +99,7 @@ fun EvalContributionDialog(
     var outcome by remember { mutableStateOf(defaultOutcome) }
     var styleNote by remember { mutableStateOf("") }
     var includeResult by remember { mutableStateOf(resultCrop != null) }
+    var includeSessionHistory by remember { mutableStateOf(sessionHistory.isNotEmpty()) }
     var previewTarget by remember { mutableStateOf(0) } // 0 = 原图, 1 = 修改后
     var agreed by remember { mutableStateOf(false) }
     var brushRatio by remember { mutableFloatStateOf(0.045f) }
@@ -366,6 +369,31 @@ fun EvalContributionDialog(
                     }
                 }
 
+                if (sessionHistory.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = includeSessionHistory, onCheckedChange = { includeSessionHistory = it })
+                        Text("附带本次修改会话历史（共 ${sessionHistory.size} 轮纯文字指令，不含整图）", fontSize = 12.sp)
+                    }
+                    if (includeSessionHistory) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            sessionHistory.forEach { step ->
+                                Text(
+                                    "第 ${step.step} 轮 · ${step.operation} ${step.instruction}".trim(),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Text(
                     "• 仅上传上方局部裁剪图与编排参数，绝不上传整图或 API Key。\n" +
                         "• 仅用于后台评测优化编排策略，可在「我的 → 我的贡献记录」随时撤回删除。\n" +
@@ -402,7 +430,8 @@ fun EvalContributionDialog(
                                 provider = provider,
                                 model = model,
                                 outcome = outcome,
-                                styleNote = styleNote
+                                styleNote = styleNote,
+                                sessionHistory = if (includeSessionHistory) sessionHistory else emptyList()
                             )
                         }.onSuccess {
                             submitting = false

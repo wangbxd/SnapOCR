@@ -1,4 +1,4 @@
-name: Agent Policy Auto-Tune (DeepSeek)
+name: Agent Policy Auto-Tune (DashScope Qwen-VL-Max / DeepSeek)
 
 on:
   schedule:
@@ -45,6 +45,10 @@ jobs:
       - name: Auto-summarize pending samples & publish candidate policy
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+          DASHSCOPE_VLM_MODEL: qwen-vl-max
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           AUTO_TUNE_MIN_SAMPLES: ${{ github.event.inputs.min_samples || '5' }}
           AUTO_TUNE_TARGET_STAGE: ${{ github.event.inputs.target_stage || 'canary_invited' }}

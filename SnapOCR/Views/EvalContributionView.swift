@@ -17,6 +17,7 @@ struct EvalContributionSheet: View {
     let model: String
     let defaultScene: EvalSceneTag
     let defaultOutcome: EvalSampleOutcome
+    let sessionHistory: [EvalSessionStep]
 
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var service = EvalSampleService.shared
@@ -28,6 +29,7 @@ struct EvalContributionSheet: View {
     @State private var activeStroke: RedactionStroke?
     @State private var brushWidthRatio: CGFloat = 0.045
     @State private var includeResultCrop: Bool = true
+    @State private var includeSessionHistory: Bool = true
     @State private var previewTarget: Int = 0 // 0 = 原图, 1 = 修改后
     @State private var agreedToConsent: Bool = false
     @State private var isSubmitting = false
@@ -44,7 +46,8 @@ struct EvalContributionSheet: View {
         provider: String,
         model: String,
         defaultScene: EvalSceneTag = .document,
-        defaultOutcome: EvalSampleOutcome = .success
+        defaultOutcome: EvalSampleOutcome = .success,
+        sessionHistory: [EvalSessionStep] = []
     ) {
         self.sourceCrop = sourceCrop
         self.resultCrop = resultCrop
@@ -55,6 +58,7 @@ struct EvalContributionSheet: View {
         self.model = model
         self.defaultScene = defaultScene
         self.defaultOutcome = defaultOutcome
+        self.sessionHistory = sessionHistory
         _sceneTag = State(initialValue: defaultScene)
         _outcome = State(initialValue: defaultOutcome)
     }
@@ -152,7 +156,33 @@ struct EvalContributionSheet: View {
                     }
                 }
 
-                Section("3. 隐私与授权说明（v0.6.0）") {
+                if !sessionHistory.isEmpty {
+                    Section("2.5 附带本次修改会话历史（共 \(sessionHistory.count) 轮）") {
+                        Toggle("附带纯文字指令与模型轨迹（不含整图，助视觉 Agent 精准复盘）", isOn: $includeSessionHistory)
+                            .font(.caption)
+                        if includeSessionHistory {
+                            ForEach(sessionHistory) { step in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("第 \(step.step) 轮 · \(step.operation) \(step.model.isEmpty ? "" : "(\(step.model))")")
+                                        .font(.caption.weight(.semibold))
+                                    if !step.instruction.isEmpty {
+                                        Text("指令：\(step.instruction)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    if !step.notice.isEmpty {
+                                        Text("回读：\(step.notice)")
+                                            .font(.caption2)
+                                            .foregroundStyle(Color.orange)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                    }
+                }
+
+                Section("3. 隐私与授权说明（v0.6.1）") {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("• 仅上传上方展示的最小局部裁剪图与本次编排参数，绝不上传整张原图、相册历史或您的 API Key。")
                         Text("• 样本仅用于 SnapOCR 后台批量评测与轻量提示词/参数优化，不训练大模型权重。")
@@ -374,7 +404,8 @@ struct EvalContributionSheet: View {
                     provider: provider,
                     model: model,
                     outcome: outcome,
-                    styleNote: styleNote
+                    styleNote: styleNote,
+                    sessionHistory: includeSessionHistory ? sessionHistory : []
                 )
                 await MainActor.run {
                     isSubmitting = false
