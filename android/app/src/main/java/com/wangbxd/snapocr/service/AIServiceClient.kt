@@ -72,7 +72,8 @@ internal fun recentImageModels(catalog: List<String>, provider: AIProviderKind, 
         when (provider) {
             AIProviderKind.WANX -> DashScopeImageRoute.forModel(model) == DashScopeImageRoute.ASYNC
             AIProviderKind.DOUBAO -> Regex("""seedream-(?:[4-9]|[1-9][0-9])(?:[.-]|$)""").containsMatchIn(model)
-            AIProviderKind.OPENAI -> model.startsWith("gpt-image-2") || model == "chatgpt-image-latest"
+            AIProviderKind.OPENAI -> model.startsWith("gpt-image-2") || model == "chatgpt-image-latest" ||
+                model == "gpt-image-1.5" || model == "gpt-image-1"
             AIProviderKind.CUSTOM -> !model.contains("t2i") && !model.contains("dall-e") && !model.startsWith("z-image")
             AIProviderKind.DEEPSEEK -> false
         }

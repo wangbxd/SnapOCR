@@ -397,10 +397,15 @@ fun MainScreen(
     ) { innerPadding ->
         val mode = activeStudioMode
         if (mode == null && bottomTab == 1) {
-            AICenterPanel(aiStore, Modifier.padding(innerPadding)) { module ->
-                selectedAIModule = module
-                showAISettings = true
-            }
+            AICenterPanel(
+                store = aiStore,
+                modifier = Modifier.padding(innerPadding),
+                open = { module ->
+                    selectedAIModule = module
+                    showAISettings = true
+                },
+                onOpenGuide = { guideProvider = it }
+            )
         } else if (mode == null) {
             // Categorized 3-Tab Home Dashboard
             Column(

@@ -119,6 +119,10 @@ private struct HomeDashboardView: View {
                     if !localWorks.isEmpty || authManager.currentUser?.isCloudVerified == true {
                         HStack {
                             sectionHeader(title: "最近作品画廊", subtitle: "\(localWorks.count) 项本地作品")
+                            if historyStore.isSyncingCloud {
+                                ProgressView()
+                                    .scaleEffect(0.75)
+                            }
                             if authManager.currentUser?.isCloudVerified == true {
                                 Button {
                                     showCloudGallery = true

@@ -134,7 +134,8 @@ enum ImageModelChoices {
             case .doubao:
                 return model.range(of: #"seedream-(?:[4-9]|[1-9][0-9])(?:[.-]|$)"#, options: .regularExpression) != nil
             case .openAI:
-                return model.hasPrefix("gpt-image-2") || model == "chatgpt-image-latest"
+                return model.hasPrefix("gpt-image-2") || model == "chatgpt-image-latest" ||
+                    model == "gpt-image-1.5" || model == "gpt-image-1"
             case .custom:
                 return !model.contains("t2i") && !model.contains("dall-e") && !model.hasPrefix("z-image")
             case .deepSeek:

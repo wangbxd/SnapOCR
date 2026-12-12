@@ -192,17 +192,24 @@ final class HistoryStore: ObservableObject {
         await performCloudAction { userID in
             let selected = self.localWorks(for: userID).filter { selection.contains($0.id) && !$0.isSyncedToCloud }
             var uploaded = 0
+            var lastError: String?
             for record in selected {
                 guard AuthManager.shared.currentUser?.id.lowercased() == userID else { return "" }
                 do {
                     try await self.upload(record, userID: userID)
                     uploaded += 1
                 } catch {
+                    lastError = error.localizedDescription
                     continue
                 }
             }
-            return uploaded == selected.count ? "已同步 \(uploaded) 项作品。" :
-                "已同步 \(uploaded) 项，\(selected.count - uploaded) 项失败，本地作品仍可重试。"
+            if uploaded == selected.count {
+                return "已同步 \(uploaded) 项作品。"
+            }
+            if let lastError, !lastError.isEmpty {
+                return "已同步 \(uploaded) 项，\(selected.count - uploaded) 项失败（\(lastError)），本地作品仍可重试。"
+            }
+            return "已同步 \(uploaded) 项，\(selected.count - uploaded) 项失败，本地作品仍可重试。"
         }
     }
 

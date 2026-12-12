@@ -30,37 +30,27 @@ enum AISettingsModule: String, CaseIterable, Identifiable {
 struct AICenterView: View {
     @ObservedObject var store: AIProviderStore
     @State private var module: AISettingsModule?
+    @State private var showFullSettings = false
+    @State private var showAPIKeyGuide = false
+    @State private var quickBalance: AIAccountBalance?
+    @State private var isLoadingBalance = false
+    @State private var balanceError: String?
     @ScaledMetric(relativeTo: .body) private var cardWidth: CGFloat = 148
 
     private var config: AIProviderConfig { store.activeConfig }
+    private var hasKey: Bool { !store.apiKey(for: store.selectedProvider).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var formattedQuickBalance: String? {
+        guard let quickBalance, !quickBalance.balanceInfos.isEmpty else { return nil }
+        return quickBalance.balanceInfos.map { "\($0.totalBalance) \($0.currency)" }.joined(separator: " · ")
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Button {
-                        module = .connection
-                    } label: {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Label("当前服务商", systemImage: "sparkles")
-                                .font(.subheadline)
-                            Text(store.selectedProvider.displayName)
-                                .font(.title2.bold())
-                            Label(store.apiKey(for: store.selectedProvider).isEmpty ? "待配置 API Key" : "已保存 API Key",
-                                  systemImage: store.apiKey(for: store.selectedProvider).isEmpty ? "circle" : "checkmark.circle.fill")
-                                .font(.footnote.weight(.medium))
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(18)
-                        .foregroundStyle(Color.white)
-                        .background {
-                            RoundedRectangle(cornerRadius: 20)
-                                .fill(LinearGradient(colors: [Color(red: 0.23, green: 0.22, blue: 0.62),
-                                                              Color(red: 0.31, green: 0.28, blue: 0.76)],
-                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                        }
-                    }
-                    .buttonStyle(.plain)
+                VStack(alignment: .leading, spacing: 16) {
+                    providerSwitcherBar
+                    activeProviderHeroCard
 
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: cardWidth), spacing: 12)], spacing: 12) {
                         ForEach(AISettingsModule.allCases) { item in
@@ -68,41 +58,276 @@ struct AICenterView: View {
                                 module = item
                             } label: {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Image(systemName: item.icon)
-                                        .font(.headline)
-                                        .foregroundStyle(item.accent)
-                                        .padding(9)
-                                        .background(item.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                                    HStack {
+                                        Image(systemName: item.icon)
+                                            .font(.headline)
+                                            .foregroundStyle(item.accent)
+                                            .padding(9)
+                                            .background(item.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.tertiary)
+                                    }
                                     Text(item.rawValue)
                                         .font(.headline)
+                                        .foregroundStyle(.primary)
                                     Text(detail(for: item))
                                         .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(detailColor(for: item))
                                         .lineLimit(3)
+                                        .multilineTextAlignment(.leading)
                                 }
-                                .frame(maxWidth: .infinity, minHeight: cardWidth * 0.78, alignment: .topLeading)
-                                .padding(12)
-                                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                                .frame(maxWidth: .infinity, minHeight: cardWidth * 0.84, alignment: .topLeading)
+                                .padding(13)
+                                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
                     }
+
+                    quickActionsSection
                 }
                 .padding(16)
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("AI 中心")
             .navigationBarTitleDisplayMode(.inline)
+            .task(id: "\(store.selectedProvider.rawValue)-\(hasKey)") {
+                await loadQuickBalanceIfSupported()
+            }
         }
-        .sheet(item: $module) { item in AISettingsView(store: store, module: item) }
+        .sheet(item: $module) { item in
+            AISettingsView(store: store, module: item)
+                .onDisappear {
+                    Task { await loadQuickBalanceIfSupported() }
+                }
+        }
+        .sheet(isPresented: $showFullSettings) {
+            AISettingsView(store: store)
+                .onDisappear {
+                    Task { await loadQuickBalanceIfSupported() }
+                }
+        }
+        .sheet(isPresented: $showAPIKeyGuide) {
+            APIKeyGuideView(initialProvider: store.selectedProvider)
+        }
+    }
+
+    private var providerSwitcherBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(AIProviderKind.allCases) { kind in
+                    let selected = store.selectedProvider == kind
+                    let configured = !store.apiKey(for: kind).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    Button {
+                        store.selectedProvider = kind
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(configured ? Color.green : Color.secondary.opacity(0.35))
+                                .frame(width: 7, height: 7)
+                            Text(shortName(for: kind))
+                                .font(.subheadline.weight(selected ? .semibold : .regular))
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .foregroundStyle(selected ? Color.white : Color.primary)
+                        .background(
+                            Capsule().fill(selected ? Color.indigo : Color(.secondarySystemGroupedBackground))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private var activeProviderHeroCard: some View {
+        Button {
+            module = .connection
+        } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center) {
+                    Label("当前服务商", systemImage: "sparkles")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                    Spacer()
+                    Label(hasKey ? "已就绪" : "待配置",
+                          systemImage: hasKey ? "checkmark.circle.fill" : "exclamationmark.circle")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.18), in: Capsule())
+                }
+
+                Text(store.selectedProvider.displayName)
+                    .font(.title2.bold())
+
+                HStack(spacing: 8) {
+                    if !config.chatModel.isEmpty {
+                        Label(config.chatModel, systemImage: "text.bubble")
+                            .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.15), in: Capsule())
+                    }
+                    if store.selectedProvider.supportsImageEditing, !config.imageEditModel.isEmpty {
+                        Label(config.imageEditModel, systemImage: "wand.and.stars")
+                            .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.15), in: Capsule())
+                    }
+                }
+
+                if store.selectedProvider == .deepSeek && hasKey {
+                    HStack(spacing: 6) {
+                        Image(systemName: "creditcard.fill")
+                            .font(.caption)
+                        if isLoadingBalance {
+                            Text("正在获取账户余额…")
+                                .font(.caption)
+                        } else if let text = formattedQuickBalance {
+                            Text("可用余额：\(text)")
+                                .font(.caption.weight(.semibold))
+                            if quickBalance?.isAvailable == false {
+                                Text("· 余额不足")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.yellow)
+                            }
+                        } else if balanceError != nil {
+                            Text("点「余额与账单」刷新余额")
+                                .font(.caption)
+                        }
+                    }
+                    .foregroundStyle(Color.white.opacity(0.92))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(18)
+            .foregroundStyle(Color.white)
+            .background {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(LinearGradient(colors: [Color(red: 0.21, green: 0.22, blue: 0.62),
+                                                  Color(red: 0.34, green: 0.27, blue: 0.78)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var quickActionsSection: some View {
+        VStack(spacing: 10) {
+            Button {
+                showAPIKeyGuide = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "play.rectangle.fill")
+                        .font(.title3)
+                        .foregroundStyle(Color.indigo)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("API Key 获取教程")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("内置 4 平台图文与离线视频指引")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                showFullSettings = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.title3)
+                        .foregroundStyle(Color.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("完整配置列表")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("在一页内查看并编辑全部参数")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func shortName(for kind: AIProviderKind) -> String {
+        switch kind {
+        case .deepSeek: return "DeepSeek"
+        case .doubao: return "豆包"
+        case .openAI: return "ChatGPT"
+        case .wanx: return "通义百炼"
+        case .custom: return "自定义"
+        }
     }
 
     private func detail(for module: AISettingsModule) -> String {
         switch module {
-        case .connection: return "管理密钥和接口地址"
-        case .models: return config.imageEditModel.isEmpty ? config.chatModel : config.chatModel + "\n" + config.imageEditModel
-        case .balance: return "查询 API 余额或打开账单"
-        case .diagnostics: return "测试连接和模型权限"
+        case .connection:
+            return hasKey ? "已保存密钥 · 点此修改地址或密钥" : "尚未配置 API Key"
+        case .models:
+            return config.imageEditModel.isEmpty ? config.chatModel : "\(config.chatModel)\n\(config.imageEditModel)"
+        case .balance:
+            if store.selectedProvider == .deepSeek {
+                if !hasKey { return "配置密钥后可实时查余额" }
+                if isLoadingBalance { return "正在查询账户余额…" }
+                if let text = formattedQuickBalance {
+                    return quickBalance?.isAvailable == false ? "\(text)（余额不足）" : "余额：\(text)"
+                }
+                return "点击查询 DeepSeek 余额"
+            }
+            return store.selectedProvider.billingURL != nil ? "打开官方账单查看余额" : "在服务商控制台查询余额"
+        case .diagnostics:
+            return "单模型开通查询与全链路测试"
+        }
+    }
+
+    private func detailColor(for module: AISettingsModule) -> Color {
+        if module == .balance, store.selectedProvider == .deepSeek, quickBalance?.isAvailable == false {
+            return Color.orange
+        }
+        return Color.secondary
+    }
+
+    @MainActor
+    private func loadQuickBalanceIfSupported() async {
+        quickBalance = nil
+        balanceError = nil
+        guard store.selectedProvider == .deepSeek else { return }
+        let key = store.apiKey(for: .deepSeek).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        isLoadingBalance = true
+        defer { isLoadingBalance = false }
+        do {
+            let result = try await AIServiceClient.fetchDeepSeekBalance(apiKey: key)
+            try Task.checkCancellation()
+            quickBalance = result
+        } catch {
+            guard !Task.isCancelled else { return }
+            balanceError = error.localizedDescription
         }
     }
 }
@@ -520,8 +745,18 @@ struct AISettingsView: View {
             .sheet(isPresented: $showAPIKeyGuide) {
                 APIKeyGuideView(initialProvider: store.selectedProvider)
             }
-            .onAppear { loadFields(for: store.selectedProvider) }
-            .onChange(of: store.selectedProvider) { _, provider in loadFields(for: provider) }
+            .onAppear {
+                loadFields(for: store.selectedProvider)
+                if includes(.balance), store.selectedProvider == .deepSeek {
+                    refreshBalance()
+                }
+            }
+            .onChange(of: store.selectedProvider) { _, provider in
+                loadFields(for: provider)
+                if includes(.balance), provider == .deepSeek {
+                    refreshBalance()
+                }
+            }
             .onDisappear { balanceTask?.cancel() }
         }
     }

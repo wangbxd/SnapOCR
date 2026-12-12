@@ -309,14 +309,23 @@ struct TextEditSheet: View {
     @ViewBuilder
     private var aiStatusBanner: some View {
         if let aiError = aiErrorMessage {
-            HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(Color.red)
-                Text(aiError)
-                    .font(.caption)
-                    .foregroundStyle(Color.red)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
+            let isBillingHint = aiError.contains("欠费") || aiError.contains("余额") || aiError.contains("额度")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color.red)
+                    Text(aiError)
+                        .font(.caption)
+                        .foregroundStyle(Color.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                }
+                if isBillingHint, let billingURL = activeProvider.billingURL {
+                    Link(destination: billingURL) {
+                        Label("打开 \(activeProvider.displayName) 官方账单", systemImage: "arrow.up.right.square")
+                            .font(.caption.weight(.semibold))
+                    }
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)

@@ -1,6 +1,9 @@
 package com.wangbxd.snapocr.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -26,12 +30,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
@@ -55,33 +62,145 @@ enum class AISettingsModule(val title: String) {
 }
 
 @Composable
-internal fun AICenterPanel(store: AIProviderStore, modifier: Modifier, open: (AISettingsModule) -> Unit) {
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+internal fun AICenterPanel(
+    store: AIProviderStore,
+    modifier: Modifier,
+    open: (AISettingsModule?) -> Unit,
+    onOpenGuide: (AIProviderKind) -> Unit
+) {
+    var selectedProvider by remember { mutableStateOf(store.selectedProvider) }
+    var quickBalance by remember { mutableStateOf<APIBalance?>(null) }
+    var loadingBalance by remember { mutableStateOf(false) }
+
+    val config = store.getConfig(selectedProvider)
+    val apiKey = store.getApiKey(selectedProvider).trim()
+    val hasKey = apiKey.isNotEmpty()
+    val balanceSummary = quickBalance?.currencies?.takeIf { it.isNotEmpty() }
+        ?.joinToString(" · ") { (currency, amount) -> "$amount $currency" }
+
+    LaunchedEffect(selectedProvider, apiKey) {
+        quickBalance = null
+        loadingBalance = false
+        if (selectedProvider == AIProviderKind.DEEPSEEK && hasKey) {
+            loadingBalance = true
+            quickBalance = runCatching { AIServiceClient.fetchDeepSeekBalance(apiKey) }.getOrNull()
+            loadingBalance = false
+        }
+    }
+
+    Column(
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
         Text("AI 中心", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("当前服务商", style = MaterialTheme.typography.labelMedium)
-                Text(store.selectedProvider.displayName, style = MaterialTheme.typography.titleLarge)
-                Text(if (store.activeApiKey.isBlank()) "待配置 API Key" else "已保存 API Key",
-                    style = MaterialTheme.typography.labelMedium)
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AIProviderKind.entries.forEach { kind ->
+                val configured = store.getApiKey(kind).isNotBlank()
+                FilterChip(
+                    selected = selectedProvider == kind,
+                    onClick = {
+                        selectedProvider = kind
+                        store.selectedProvider = kind
+                    },
+                    label = {
+                        val shortName = when (kind) {
+                            AIProviderKind.DEEPSEEK -> "DeepSeek"
+                            AIProviderKind.DOUBAO -> "豆包"
+                            AIProviderKind.OPENAI -> "ChatGPT"
+                            AIProviderKind.WANX -> "通义百炼"
+                            AIProviderKind.CUSTOM -> "自定义"
+                        }
+                        Text(if (configured) "● $shortName" else shortName, fontSize = 12.sp)
+                    }
+                )
             }
         }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(Brush.linearGradient(listOf(Color(0xFF36389E), Color(0xFF5745C7))))
+                .padding(18.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    if (hasKey) "当前服务商 · 已就绪" else "当前服务商 · 待配置",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.85f)
+                )
+                Text(
+                    selectedProvider.displayName,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+                Text(
+                    buildString {
+                        append("文本：${config.chatModel}")
+                        if (selectedProvider.supportsImageEditing && config.imageEditModel.isNotBlank()) {
+                            append("  ·  修图：${config.imageEditModel}")
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.9f)
+                )
+                if (selectedProvider == AIProviderKind.DEEPSEEK && hasKey) {
+                    Text(
+                        when {
+                            loadingBalance -> "正在获取账户余额…"
+                            balanceSummary != null -> if (quickBalance?.available == false) {
+                                "可用余额：$balanceSummary（余额不足）"
+                            } else {
+                                "可用余额：$balanceSummary"
+                            }
+                            else -> "点击下方「余额与账单」刷新余额"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (quickBalance?.available == false) Color(0xFFFFE082) else Color.White
+                    )
+                }
+            }
+        }
+
         AISettingsModule.entries.chunked(2).forEach { modules ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 modules.forEach { item ->
                     Card(onClick = { open(item) }, modifier = Modifier.weight(1f)) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(item.title, fontWeight = FontWeight.SemiBold)
-                            Text(when (item) {
-                                AISettingsModule.CONNECTION -> "管理密钥和地址"
-                                AISettingsModule.MODELS -> "选择文本与修图模型"
-                                AISettingsModule.BALANCE -> "查看余额和官方账单"
-                                AISettingsModule.DIAGNOSTICS -> "检查接口连接"
-                            }, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                when (item) {
+                                    AISettingsModule.CONNECTION -> if (hasKey) "已保存密钥与地址" else "尚未配置 API Key"
+                                    AISettingsModule.MODELS -> if (config.imageEditModel.isBlank()) config.chatModel
+                                        else "${config.chatModel}\n${config.imageEditModel}"
+                                    AISettingsModule.BALANCE -> when {
+                                        selectedProvider == AIProviderKind.DEEPSEEK && loadingBalance -> "查询余额中…"
+                                        selectedProvider == AIProviderKind.DEEPSEEK && balanceSummary != null -> "余额：$balanceSummary"
+                                        selectedProvider != AIProviderKind.CUSTOM -> "查看余额和官方账单"
+                                        else -> "在控制台查询余额"
+                                    }
+                                    AISettingsModule.DIAGNOSTICS -> "检查接口连接与权限"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 3
+                            )
                         }
                     }
                 }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { onOpenGuide(selectedProvider) }, modifier = Modifier.weight(1f)) {
+                Text("获取 API Key 教程", fontSize = 12.sp)
+            }
+            OutlinedButton(onClick = { open(null) }, modifier = Modifier.weight(1f)) {
+                Text("完整配置列表", fontSize = 12.sp)
             }
         }
     }
