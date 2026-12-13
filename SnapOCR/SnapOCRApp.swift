@@ -2,6 +2,10 @@ import SwiftUI
 
 @main
 struct SnapOCRApp: App {
+    init() {
+        try? FileManager.default.removeItem(at: PhotoStudioView.historyRoot)
+    }
+
     @State private var showSplash: Bool = true
     @Environment(\.scenePhase) private var scenePhase
 

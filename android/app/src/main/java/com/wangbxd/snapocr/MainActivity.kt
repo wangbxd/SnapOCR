@@ -26,10 +26,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private companion object {
+        val started = java.util.concurrent.atomic.AtomicBoolean()
+    }
+
     private val pendingOAuthUriState = mutableStateOf<Uri?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (started.compareAndSet(false, true)) {
+            java.io.File(cacheDir, "SnapOCRPhotoVersions").deleteRecursively()
+        }
         handleIncomingIntent(intent)
         enableEdgeToEdge()
         setContent {

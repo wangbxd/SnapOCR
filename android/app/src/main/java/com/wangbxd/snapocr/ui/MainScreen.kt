@@ -189,6 +189,7 @@ fun MainScreen(
     var bottomTab by remember { mutableIntStateOf(0) } // 0 = 工作台, 1 = AI中心, 2 = 我的
     var activeStudioMode by remember { mutableStateOf<Int?>(null) } // null = 工作台首页, 0 = 图片改字, 2 = 全图翻译
 
+    var lastPhoto by remember(currentUser?.id) { mutableStateOf<Bitmap?>(null) }
     var studio by remember { mutableStateOf<PhotoSession?>(null) }
     var returningToStudio by remember { mutableStateOf(false) }
     fun openStudio(image: Bitmap? = null) {
@@ -593,7 +594,8 @@ fun MainScreen(
             }
         } else if (mode == 3) {
             studio?.let { session ->
-                PhotoStudioScreen(session, aiStore, showAISettings, innerPadding, currentBitmap,
+                PhotoStudioScreen(session, aiStore, showAISettings, innerPadding, lastPhoto ?: currentBitmap,
+                    onSaved = { lastPhoto = it },
                     onCamera = { triggerCamera() }, onGallery = { galleryLauncher.launch("image/*") },
                     onSettings = { showAISettings = true },
                     onText = {

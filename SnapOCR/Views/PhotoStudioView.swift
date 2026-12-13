@@ -3,16 +3,18 @@ import Photos
 import Combine
 
 private final class PhotoVersions: ObservableObject {
-    private let directory = FileManager.default.temporaryDirectory.appendingPathComponent("photo-" + UUID().uuidString)
+    private let directory = PhotoStudioView.historyRoot.appendingPathComponent(UUID().uuidString)
     private var files: [URL] = []
     @Published var index = -1
     var canRedo: Bool { index + 1 < files.count }
 
-    func append(_ image: UIImage) throws {
+    @MainActor func append(_ image: UIImage) async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent(UUID().uuidString + ".png")
-        guard let data = image.pngData() else { throw PhotoEditAgent.Failure("图片编码失败") }
-        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        try await Task.detached(priority: .userInitiated) {
+            guard let data = image.pngData() else { throw PhotoEditAgent.Failure("图片编码失败") }
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
+        }.value
         while files.count > index + 1 { try? FileManager.default.removeItem(at: files.removeLast()) }
         files.append(url)
         if files.count > 7 { try? FileManager.default.removeItem(at: files.remove(at: 1)) }
@@ -30,12 +32,15 @@ private final class PhotoVersions: ObservableObject {
 }
 
 struct PhotoStudioView: View {
+    nonisolated static let historyRoot = FileManager.default.temporaryDirectory.appendingPathComponent("SnapOCRPhotoVersions")
     @ObservedObject var store: AIProviderStore
     var initial: UIImage? = nil
     @StateObject private var versions = PhotoVersions()
     @Environment(\.dismiss) private var dismiss
     @State private var source: UIImage?
     @State private var picked: UIImage?
+    @State private var writing = false
+    @State private var generated = false
     @State private var candidate: UIImage?
     @State private var camera = false
     @State private var gallery = false
@@ -48,6 +53,7 @@ struct PhotoStudioView: View {
     @State private var saturation = 1.0
     @State private var strokes: [PhotoStroke] = []
     @State private var selection: PhotoSelection?
+    @State private var maskJob: Task<Void, Never>?
     @State private var width = 0.06
     @State private var pen = 0
     @State private var detail = ""
@@ -89,6 +95,8 @@ struct PhotoStudioView: View {
                 Spacer()
             }
         }
+        .disabled(writing)
+        .overlay { if writing { ProgressView("正在保存编辑步骤…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
         .navigationTitle("图片编辑").navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(source != nil)
         .toolbar { toolbar }
@@ -161,7 +169,7 @@ struct PhotoStudioView: View {
         }
     }
 
-    private var busy: Bool { job != nil || candidate != nil || dirty }
+    private var busy: Bool { writing || job != nil || candidate != nil || dirty }
 
     @ViewBuilder private func canvas(_ image: UIImage) -> some View {
         if let candidate {
@@ -185,8 +193,8 @@ struct PhotoStudioView: View {
         } else if let candidate {
             Text(warning.isEmpty ? "拖动分隔线核对结果" : warning).font(.caption)
             HStack {
-                Button("放弃") { self.candidate = nil; warning = "" }
-                if tool != .adjust && !detail.isEmpty { Button("重新生成") { ask(false) } }
+                Button("放弃") { self.candidate = nil; generated = false; warning = "" }
+                if generated { Button("重新生成") { ask(false) } }
                 Button("应用") { commit(candidate) }.buttonStyle(.borderedProminent)
             }.padding(.bottom)
         } else {
@@ -258,14 +266,25 @@ struct PhotoStudioView: View {
                     Text(config.imageEditModel.isEmpty ? "选择蒙版模型" : config.imageEditModel).lineLimit(1)
                 }
                 Toggle("护字", isOn: $protect).fixedSize()
-                Button("生成预览") { ask(false) }.buttonStyle(.borderedProminent)
+                Button("生成预览") { ask(false) }.buttonStyle(.borderedProminent).disabled(maskJob != nil)
             }.font(.footnote)
         }
     }
 
     private func updateSelection() {
         guard let source else { return }
-        selection = strokes.isEmpty ? nil : PhotoSelection(size: source.size, strokes: strokes, inverse: tool == .background)
+        maskJob?.cancel()
+        selection = nil
+        guard !strokes.isEmpty else { maskJob = nil; return }
+        let size = source.size, lines = strokes, inverse = tool == .background
+        maskJob = Task { @MainActor in
+            let rendered = await Task.detached(priority: .userInitiated) {
+                PhotoSelection(size: size, strokes: lines, inverse: inverse)
+            }.value
+            guard !Task.isCancelled else { return }
+            selection = rendered
+            maskJob = nil
+        }
     }
 
     private func ask(_ advice: Bool) {
@@ -279,6 +298,10 @@ struct PhotoStudioView: View {
         if !advice && tool != .remove && detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             notice = "请填写修改要求"; return
         }
+        if !advice && tool == .global && ["只改这里", "只修改这里", "只改选区"].contains(where: { detail.contains($0) }) {
+            notice = "请切换到消除或替换，涂选想改的位置"
+            return
+        }
         suggest = advice
         asking = true
     }
@@ -286,6 +309,10 @@ struct PhotoStudioView: View {
     private func run() {
         guard let source, job == nil else { return }
         let id = UUID(), chosen = config, key = store.apiKey(for: chosen.provider)
+        let currentTool = tool
+        let mask = selection
+        let checkText = protect
+        let instruction = detail
         requestID = id
         job = Task { @MainActor in
             defer { if id == requestID { job = nil } }
@@ -298,12 +325,12 @@ struct PhotoStudioView: View {
                     if items.isEmpty { notice = "没有可用建议" }
                     return
                 }
-                let prompt = (protect ? "保留非目标区域的文字、字形和标识。" : "") + detail
-                let output = try await PhotoEditAgent.edit(source, tool: tool, selection: selection,
+                let prompt = instruction + (checkText ? "。保留非目标区域的文字、字形和标识。" : "")
+                let output = try await PhotoEditAgent.edit(source, tool: currentTool, selection: mask,
                                                            detail: prompt, config: chosen, key: key)
                 guard id == requestID else { return }
                 var check = ""
-                if protect {
+                if checkText {
                     let before = try? await TextRecognizer.recognize(from: source, forVerification: true)
                     try Task.checkCancellation()
                     let after = try? await TextRecognizer.recognize(from: output, forVerification: true)
@@ -312,6 +339,7 @@ struct PhotoStudioView: View {
                     } else { check = "无法核对文字，请检查预览" }
                 }
                 guard id == requestID else { return }
+                generated = true
                 warning = check
                 candidate = output
             } catch {
@@ -336,11 +364,16 @@ struct PhotoStudioView: View {
     }
 
     private func commit(_ image: UIImage) {
-        do {
-            try versions.append(image)
-            source = image
-            reset()
-        } catch { notice = error.localizedDescription }
+        guard !writing else { return }
+        writing = true
+        Task { @MainActor in
+            defer { writing = false }
+            do {
+                try await versions.append(image)
+                source = image
+                reset()
+            } catch { notice = error.localizedDescription }
+        }
     }
 
     private func restore(_ delta: Int) {
@@ -353,9 +386,12 @@ struct PhotoStudioView: View {
         brightness = 0
         contrast = 1
         saturation = 1
+        maskJob?.cancel()
+        maskJob = nil
         strokes = []
         selection = nil
         candidate = nil
+        generated = false
         detail = ""
         suggestions = []
         warning = ""
@@ -363,7 +399,9 @@ struct PhotoStudioView: View {
     }
 
     private func save(_ image: UIImage) {
+        writing = true
         Task { @MainActor in
+            defer { writing = false }
             do {
                 try await PHPhotoLibrary.shared().performChanges {
                     PHAssetChangeRequest.creationRequestForAsset(from: image)
@@ -390,6 +428,7 @@ private struct BrushCanvas: UIViewRepresentable {
         private let overlay = UIImageView()
         private let trace = CAShapeLayer()
         private var points: [CGPoint] = []
+        private var multitouch = false
         var input: BrushCanvas? {
             didSet {
                 if photo.image !== input?.image {
@@ -415,7 +454,7 @@ private struct BrushCanvas: UIViewRepresentable {
             trace.fillColor = UIColor.clear.cgColor
             let brush = UILongPressGestureRecognizer(target: self, action: #selector(paint(_:)))
             brush.minimumPressDuration = 0
-            brush.maximumNumberOfTouches = 1
+            brush.numberOfTouchesRequired = 1
             brush.delegate = self
             addGestureRecognizer(brush)
         }
@@ -442,7 +481,9 @@ private struct BrushCanvas: UIViewRepresentable {
 
         @objc private func paint(_ gesture: UILongPressGestureRecognizer) {
             guard let input, photo.bounds.width > 0 else { return }
-            if gesture.state == .cancelled || gesture.numberOfTouches > 1 || isZooming {
+            if gesture.state == .began { multitouch = false }
+            if gesture.numberOfTouches > 1 || isZooming || isDragging { multitouch = true }
+            if gesture.state == .cancelled || multitouch {
                 trace.path = nil
                 points = []
                 return
