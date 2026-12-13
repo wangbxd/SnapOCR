@@ -41,11 +41,13 @@
 		A10000200000000000000001 /* DocumentImageProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000220000000000000001 /* DocumentImageProcessor.swift */; };
 		A10000210000000000000001 /* DocumentVaultStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000230000000000000001 /* DocumentVaultStore.swift */; };
 		A10000220000000000000001 /* BiometricLockManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000240000000000000001 /* BiometricLockManager.swift */; };
+		B10200000000000000000001 /* PhotoEditAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20200000000000000000001 /* PhotoEditAgent.swift */; };
 		A10000230000000000000001 /* DocumentCameraPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000250000000000000001 /* DocumentCameraPicker.swift */; };
 		A10000240000000000000001 /* DocumentQuadCropView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000260000000000000001 /* DocumentQuadCropView.swift */; };
 		A10000250000000000000001 /* DocumentCaptureFlowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000270000000000000001 /* DocumentCaptureFlowView.swift */; };
 		A10000260000000000000001 /* DocumentDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000280000000000000001 /* DocumentDetailView.swift */; };
 		A10000270000000000000001 /* DocumentVaultView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000290000000000000001 /* DocumentVaultView.swift */; };
+		B10100000000000000000001 /* PhotoStudioView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20100000000000000000001 /* PhotoStudioView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -85,11 +87,13 @@
 		A20000220000000000000001 /* DocumentImageProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentImageProcessor.swift; sourceTree = "<group>"; };
 		A20000230000000000000001 /* DocumentVaultStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentVaultStore.swift; sourceTree = "<group>"; };
 		A20000240000000000000001 /* BiometricLockManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiometricLockManager.swift; sourceTree = "<group>"; };
+		B20200000000000000000001 /* PhotoEditAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoEditAgent.swift; sourceTree = "<group>"; };
 		A20000250000000000000001 /* DocumentCameraPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentCameraPicker.swift; sourceTree = "<group>"; };
 		A20000260000000000000001 /* DocumentQuadCropView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentQuadCropView.swift; sourceTree = "<group>"; };
 		A20000270000000000000001 /* DocumentCaptureFlowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentCaptureFlowView.swift; sourceTree = "<group>"; };
 		A20000280000000000000001 /* DocumentDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentDetailView.swift; sourceTree = "<group>"; };
 		A20000290000000000000001 /* DocumentVaultView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentVaultView.swift; sourceTree = "<group>"; };
+		B20100000000000000000001 /* PhotoStudioView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoStudioView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -140,6 +144,7 @@
 				A20000220000000000000001 /* DocumentImageProcessor.swift */,
 				A20000230000000000000001 /* DocumentVaultStore.swift */,
 				A20000240000000000000001 /* BiometricLockManager.swift */,
+				B20200000000000000000001 /* PhotoEditAgent.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -164,6 +169,7 @@
 				A20000270000000000000001 /* DocumentCaptureFlowView.swift */,
 				A20000280000000000000001 /* DocumentDetailView.swift */,
 				A20000290000000000000001 /* DocumentVaultView.swift */,
+				B20100000000000000000001 /* PhotoStudioView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -301,11 +307,13 @@
 				A10000200000000000000001 /* DocumentImageProcessor.swift in Sources */,
 				A10000210000000000000001 /* DocumentVaultStore.swift in Sources */,
 				A10000220000000000000001 /* BiometricLockManager.swift in Sources */,
+				B10200000000000000000001 /* PhotoEditAgent.swift in Sources */,
 				A10000230000000000000001 /* DocumentCameraPicker.swift in Sources */,
 				A10000240000000000000001 /* DocumentQuadCropView.swift in Sources */,
 				A10000250000000000000001 /* DocumentCaptureFlowView.swift in Sources */,
 				A10000260000000000000001 /* DocumentDetailView.swift in Sources */,
 				A10000270000000000000001 /* DocumentVaultView.swift in Sources */,
+				B10100000000000000000001 /* PhotoStudioView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

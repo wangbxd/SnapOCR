@@ -112,6 +112,13 @@ private struct HomeDashboardView: View {
                         }
                         .buttonStyle(.plain)
 
+                        NavigationLink {
+                            PhotoStudioView(store: aiStore)
+                        } label: {
+                            toolCard(title: "图片编辑", subtitle: "本地调色、AI 消除\n局部替换与换背景",
+                                     icon: "photo.artframe", gradient: [.indigo, .teal], badge: "AI")
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     sectionHeader(title: "AI 与效率扩展", subtitle: "持续迭代更多智能场景")
@@ -638,6 +645,8 @@ struct OCRWorkspaceView: View {
     let preloadImage: UIImage?
 
     let workspaceMode: WorkspaceMode
+    var returnPhoto: ((UIImage) -> Void)?
+    @Environment(\.dismiss) private var closeWorkspace
     @State private var showTextExtraction = false
     @State private var showVersionGallery = false
     @State private var sessionVersions: [ImageEditRevision] = []
@@ -677,8 +686,10 @@ struct OCRWorkspaceView: View {
         initialMode: WorkspaceMode,
         aiStore: AIProviderStore,
         historyStore: HistoryStore,
-        preloadImage: UIImage? = nil
+        preloadImage: UIImage? = nil,
+        returnPhoto: ((UIImage) -> Void)? = nil
     ) {
+        self.returnPhoto = returnPhoto
         self.aiStore = aiStore
         self.historyStore = historyStore
         self.preloadImage = preloadImage
@@ -704,6 +715,17 @@ struct OCRWorkspaceView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if workspaceMode == .imageEdit {
+                    if let currentImage, let returnPhoto {
+                        Button("带回") {
+                            returnPhoto(currentImage)
+                            closeWorkspace()
+                        }.disabled(isProcessing)
+                    } else if let currentImage {
+                        NavigationLink {
+                            PhotoStudioView(store: aiStore, initial: currentImage)
+                        } label: { Image(systemName: "photo.artframe") }
+                        .accessibilityLabel("图片编辑")
+                    }
                     Button { errorMessage = EditFeedbackLog.summary } label: {
                         Image(systemName: "chart.bar")
                     }
