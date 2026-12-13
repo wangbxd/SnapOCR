@@ -191,7 +191,7 @@ struct PhotoStudioView: View {
         }
     }
 
-    private var busy: Bool { writing || painting || job != nil || candidate != nil || dirty }
+    private var busy: Bool { tool == .frame || writing || painting || job != nil || candidate != nil || dirty }
 
     @ViewBuilder private func canvas(_ image: UIImage) -> some View {
         if let candidate {
@@ -354,6 +354,9 @@ struct PhotoStudioView: View {
 
     private var brushControls: some View {
         VStack(spacing: 4) {
+            if tool == .heal {
+                Text("涂抹消除 · 双指缩放移动").font(.footnote)
+            }
             if tool == .text {
                 Text("轻点一行文字，用周围背景覆盖整行").font(.footnote)
             } else {
@@ -530,6 +533,7 @@ struct PhotoStudioView: View {
             do {
                 try await versions.append(image)
                 source = image
+                if tool == .frame { tool = .adjust }
                 reset()
             } catch { notice = error.localizedDescription }
         }

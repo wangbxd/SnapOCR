@@ -11,8 +11,12 @@ import kotlin.math.max
 import kotlin.math.min
 
 internal enum class PhotoTool(val label: String, val masked: Boolean = false) {
-    ADJUST("调整"), REMOVE("消除", true), REPLACE("替换", true),
-    BACKGROUND("换背景", true), GLOBAL("整图精修")
+    HEAL("消除笔"), REMOVE("AI 消除", true), TEXT("一键消字"), CLONE("克隆"),
+    CAPTION("文字"), FILTERS("滤镜"), INK("涂鸦笔"), MOSAIC("马赛克"), FRAME("画布"),
+    ADJUST("调整"), REPLACE("替换", true), BACKGROUND("换背景", true), GLOBAL("整图精修");
+
+    val eraserGroup get() = this == HEAL || this == REMOVE || this == TEXT || this == CLONE
+    val localBrush get() = (eraserGroup && this != REMOVE) || this == INK || this == MOSAIC
 }
 
 internal data class PhotoStroke(val points: List<PointF>, val width: Float, val pen: Int)
@@ -41,6 +45,125 @@ internal object PhotoEditAgent {
         val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
         Canvas(output).drawBitmap(source, 0f, 0f, Paint().apply { colorFilter = ColorMatrixColorFilter(matrix) })
         return output
+    }
+
+    fun decorate(source: Bitmap, frame: Boolean, color: Int, text: String, position: PointF,
+                 amount: Float, ratio: Float, preview: Boolean): Bitmap {
+        val edge = max(source.width, source.height)
+        val side = if (preview) min(900, edge) else edge
+        val scale = side.toFloat()/edge
+        val w = max(1, (if (frame) side*min(1f, ratio) else source.width*scale).toInt())
+        val h = max(1, (if (frame) side/max(1f, ratio) else source.height*scale).toInt())
+        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        if (frame) {
+            canvas.drawColor(color)
+            val fit = min(w.toFloat()/source.width, h.toFloat()/source.height)*(1-amount)
+            val left = (w-source.width*fit)/2
+            val top = (h-source.height*fit)/2
+            canvas.drawBitmap(source, null, RectF(left, top, w-left, h-top), paint)
+        } else {
+            canvas.drawBitmap(source, null, Rect(0, 0, w, h), paint)
+            paint.color = color
+            paint.typeface = Typeface.DEFAULT_BOLD
+            paint.textSize = min(w,h)*amount
+            paint.textSize *= min(1f, w*.98f/max(1f, paint.measureText(text)))
+            val width = paint.measureText(text)
+            val height = paint.descent()-paint.ascent()
+            val x = (position.x*w-width/2).coerceIn(0f, max(0f,w-width))
+            val y = (position.y*h-height/2).coerceIn(0f, max(0f,h-height))
+            canvas.drawText(text, x, y-paint.ascent(), paint)
+        }
+        return output
+    }
+
+    suspend fun paint(source: Bitmap, tool: PhotoTool, stroke: PhotoStroke, anchor: PointF?,
+                      color: Int, block: Int): Bitmap = withContext(Dispatchers.Default) {
+        val w = source.width
+        val h = source.height
+        val first = stroke.points.first()
+        val x = first.x*w
+        val y = first.y*h
+        val mask = if (tool == PhotoTool.TEXT) {
+            val box = TextRecognizerService.recognize(source).blocks.map { it.boundingBox }
+                .filter { x in it.left-3f..it.right+3f && y in it.top-3f..it.bottom+3f }
+                .minByOrNull { it.width()*it.height() } ?: error("没有点中文字，请放大后重试或用消除笔")
+            Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888).also {
+                Canvas(it).drawRect(RectF(box).apply { inset(-2f,-2f) }, Paint())
+            }
+        } else selection(source, listOf(stroke), false)?.tint ?: error("请涂选部分画面")
+        ensureActive()
+        if (tool == PhotoTool.HEAL || tool == PhotoTool.TEXT) return@withContext repair(source, mask)
+        val output = source.copy(Bitmap.Config.ARGB_8888, true)
+        val layer = Canvas(mask)
+        val brush = Paint().apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+            this.color = color
+        }
+        val bounds = Rect(0,0,w,h)
+        when (tool) {
+            PhotoTool.CLONE -> {
+                requireNotNull(anchor)
+                brush.shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                    setLocalMatrix(Matrix().apply { setTranslate(x-anchor.x*w,y-anchor.y*h) })
+                }
+                layer.drawRect(bounds, brush)
+            }
+            PhotoTool.MOSAIC -> {
+                val tiles = Bitmap.createScaledBitmap(source, max(1,w/block), max(1,h/block), true)
+                brush.isFilterBitmap = false
+                layer.drawBitmap(tiles, null, bounds, brush)
+            }
+            else -> layer.drawRect(bounds, brush)
+        }
+        Canvas(output).drawBitmap(mask, bounds, bounds, null)
+        output
+    }
+
+    private fun repair(source: Bitmap, mask: Bitmap): Bitmap {
+        val w = source.width
+        val h = source.height
+        val pixels = IntArray(w*h)
+        source.getPixels(pixels,0,w,0,0,w,h)
+        val selected = IntArray(w*h)
+        mask.getPixels(selected,0,w,0,0,w,h)
+        // Store the horizontal span inside the mask after the first pass.
+        for (vertical in listOf(false, true)) {
+            val length = if (vertical) h else w
+            val stride = if (vertical) w else 1
+            val rows = if (vertical) w else h
+            for (row in 0 until rows) {
+                val base = if (vertical) row else row*w
+                var x = 0
+                while (x < length) {
+                    if (selected[base+x*stride] == 0) {
+                        x++
+                        continue
+                    }
+                    val first = x
+                    while (x < length && selected[base+x*stride] != 0) x++
+                    if (first == 0 && x == length) continue
+                    val a = pixels[base+(if (first == 0) x else first-1)*stride]
+                    val b = if (x == length) a else pixels[base+x*stride]
+                    val span = x-first+1
+                    for (j in first until x) {
+                        val p = base+j*stride
+                        val weight = if (vertical && selected[p] in 1..w+1) selected[p] else 0
+                        var value = 0
+                        for (shift in 0..24 step 8) {
+                            val sample = (((a ushr shift) and 255)*(x-j) + ((b ushr shift) and 255)*(j-first+1))/span
+                            val channel = if (weight == 0) sample else
+                                (((pixels[p] ushr shift) and 255)*span + sample*weight)/(span+weight)
+                            value = value or (channel shl shift)
+                        }
+                        pixels[p] = value
+                        selected[p] = span
+                    }
+                }
+            }
+        }
+        return Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
     }
 
     fun selection(source: Bitmap, strokes: List<PhotoStroke>, inverse: Boolean): PhotoSelection? {
