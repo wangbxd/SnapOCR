@@ -130,6 +130,7 @@ struct PhotoStudioView: View {
     @State private var pendingRound: PhotoRound?
     @State private var contribution: PhotoContribution?
     @State private var showVersions = false
+    @State private var showParticipation = false
     @State private var compare = false
     @State private var protect = true
     @FocusState private var typing: Bool
@@ -180,6 +181,12 @@ struct PhotoStudioView: View {
         .toolbar(.hidden, for: .tabBar)
         .task { await eval.refreshInviteStatus() }
         .sheet(isPresented: $showVersions) { versionGallery }
+        .sheet(isPresented: $showParticipation) {
+            NavigationStack {
+                MyContributionsView()
+                    .toolbar { Button("完成") { showParticipation = false } }
+            }
+        }
         .sheet(item: $contribution) { sample in
             EvalContributionSheet(sourceCrop: sample.before, resultCrop: sample.after,
                 originalText: "", targetText: "", engineUsed: sample.round.scene == .photoLocal ? "local" : "ai",
@@ -244,9 +251,19 @@ struct PhotoStudioView: View {
     }
 
     private var canShareRound: Bool {
-        guard eval.inviteStatus.invited else { return false }
+        guard eval.inviteStatus.invited, eval.inviteStatus.remainingQuota > 0 else { return false }
         if candidate != nil { return pendingRound != nil }
         return versions.index > 1 || (versions.index == 1 && versions.history.last?.step == 1)
+    }
+
+    @ViewBuilder private var participationAction: some View {
+        if canShareRound {
+            Button("贡献本轮脱敏案例") { shareRound() }
+        } else if AuthManager.shared.currentUser != nil {
+            Button(eval.inviteStatus.invited ? "查看贡献配额与记录" : "申请贡献资格或查看进度") {
+                showParticipation = true
+            }
+        }
     }
 
     private func shareRound() {
@@ -294,7 +311,7 @@ struct PhotoStudioView: View {
                 Button { showVersions = true } label: { Image(systemName: "photo.stack") }
                     .accessibilityLabel("修改画廊").disabled(busy)
                 Menu {
-                    if canShareRound { Button("贡献本轮脱敏案例") { shareRound() } }
+                    participationAction
                     Button("裁剪与旋转") { crop = true }
                     NavigationLink("原位改字") {
                         OCRWorkspaceView(initialMode: .imageEdit, aiStore: store, historyStore: .shared,
@@ -380,7 +397,10 @@ struct PhotoStudioView: View {
             }
             if generated {
                 Text("\(config.provider.displayName) · \(scopeText) · 每次生成可能计费").font(.caption2)
-                if canShareRound { Button("贡献本轮脱敏案例") { shareRound() }.font(.footnote) }
+                HStack {
+                    Button("应用并查看画廊") { commit(candidate, openGallery: true) }
+                    participationAction
+                }.font(.footnote)
             }
         } else {
             VStack(spacing: 8) {
@@ -672,7 +692,7 @@ struct PhotoStudioView: View {
         commit(PhotoSelection.render(size) { _ in photo.draw(in: CGRect(origin: .zero, size: size)) })
     }
 
-    private func commit(_ image: UIImage, followUp: String? = nil) {
+    private func commit(_ image: UIImage, followUp: String? = nil, openGallery: Bool = false) {
         guard !writing else { return }
         writing = true
         Task { @MainActor in
@@ -685,6 +705,7 @@ struct PhotoStudioView: View {
                 source = image
                 if tool == .frame { tool = .adjust }
                 reset()
+                if openGallery { showVersions = true }
                 if let followUp {
                     detail = followUp
                     ask(false)

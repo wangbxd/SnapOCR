@@ -160,7 +160,8 @@ internal fun PhotoStudioScreen(
     val invite by EvalSampleService.inviteStatus.collectAsState()
     var contribution by remember { mutableStateOf<PhotoContribution?>(null) }
     var showVersions by remember { mutableStateOf(false) }
-    val canShare = invite.invited && session.currentRound != null
+    var showParticipation by remember { mutableStateOf(false) }
+    val canShare = invite.invited && invite.remainingQuota > 0 && session.currentRound != null
     LaunchedEffect(auth) { EvalSampleService.refreshInviteStatus(auth) }
     val account = remember(auth) { auth.loadCurrentUser()?.id ?: "guest" }
     val gallery = remember(account) { File(context.noBackupFilesDir, "PhotoGallery/" + UUID.nameUUIDFromBytes(account.toByteArray())) }
@@ -348,6 +349,7 @@ internal fun PhotoStudioScreen(
         }
     }
 
+    if (showParticipation) MyContributionsDialog(auth) { showParticipation = false }
     contribution?.let { sample ->
         EvalContributionDialog(authManager = auth, sourceCrop = sample.before, resultCrop = sample.after,
             originalText = "", targetText = "", engineUsed = if (sample.round.scene == EvalSceneTag.PHOTO_LOCAL) "local" else "ai",
@@ -390,8 +392,11 @@ internal fun PhotoStudioScreen(
                     TextButton(enabled = session.canUndo && !busy, onClick = { launchWork { session.move(session.index-1) } }) { Text("撤销") }
                     TextButton(enabled = session.canRedo && !busy, onClick = { launchWork { session.move(session.index+1) } }) { Text("重做") }
                     IconButton(enabled = !busy, onClick = { showVersions = true }) { Icon(Icons.Default.Collections, "修改画廊") }
-                    if (canShare && !busy) TextButton(onClick = { shareRound() }) { Text("贡献本轮") }
                     Button(enabled = !busy, onClick = { export = true }) { Text("导出") }
+                    if (canShare && !busy) TextButton(onClick = { shareRound() }) { Text("贡献本轮") }
+                    else if (!busy && account != "guest") TextButton(onClick = { showParticipation = true }) {
+                        Text(if (invite.invited) "贡献记录" else "申请贡献")
+                    }
                     TextButton(enabled = !busy, onClick = { onText(image) }) { Text("原位改字") }
                 }
                 Box(Modifier.fillMaxWidth().weight(1f).background(Color.Black).clipToBounds(), contentAlignment = Alignment.Center) {
@@ -458,7 +463,22 @@ internal fun PhotoStudioScreen(
                     } else if (candidate != null) {
                         if (generated) {
                             Text(config.provider.displayName + " · 发送" + range + " · 每次生成可能计费", fontSize = 12.sp)
-                            if (canShare) TextButton(onClick = { shareRound() }) { Text("贡献本轮脱敏案例") }
+                            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                TextButton(onClick = {
+                                    launchWork {
+                                        session.change(candidate)
+                                        detail = ""
+                                        showVersions = true
+                                    }
+                                }) { Text("应用并查看画廊") }
+                                if (canShare) {
+                                    TextButton(onClick = { shareRound() }) { Text("贡献本轮脱敏案例") }
+                                } else if (account != "guest") {
+                                    TextButton(onClick = { showParticipation = true }) {
+                                        Text(if (invite.invited) "查看贡献配额与记录" else "申请贡献资格或查看进度")
+                                    }
+                                }
+                            }
                         }
                         if (generated && tool == PhotoTool.GLOBAL) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
