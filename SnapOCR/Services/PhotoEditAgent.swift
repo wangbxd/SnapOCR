@@ -2,7 +2,29 @@ import UIKit
 import CoreImage
 
 enum PhotoTool: String, CaseIterable {
-    case adjust = "调整", remove = "消除", replace = "替换", background = "换背景", global = "整图精修"
+    case heal = "消除笔", remove = "AI 消除", text = "一键消字", clone = "克隆"
+    case caption = "文字", frame = "画布", filters = "滤镜"
+    case mosaic = "马赛克", ink = "涂鸦笔", adjust = "调整", replace = "替换", background = "换背景", global = "整图精修"
+
+    var localBrush: Bool { [.heal, .text, .clone, .mosaic, .ink].contains(self) }
+    var eraserGroup: Bool { [.heal, .remove, .text, .clone].contains(self) }
+    var symbol: String {
+        switch self {
+        case .caption: return "textformat"
+        case .frame: return "rectangle.inset.filled"
+        case .filters: return "camera.filters"
+        case .heal: return "eraser"
+        case .remove: return "wand.and.stars"
+        case .text: return "text.viewfinder"
+        case .clone: return "square.on.square"
+        case .mosaic: return "square.grid.3x3.fill"
+        case .ink: return "pencil.tip"
+        case .adjust: return "slider.horizontal.3"
+        case .replace: return "arrow.triangle.2.circlepath"
+        case .background: return "person.crop.rectangle"
+        case .global: return "sparkles"
+        }
+    }
 
     var usesMask: Bool { self == .remove || self == .replace || self == .background }
 
@@ -97,6 +119,130 @@ enum PhotoEditAgent {
         ])
         guard let cg = context.createCGImage(output, from: input.extent) else { return image }
         return UIImage(cgImage: cg)
+    }
+
+    static func decorate(_ image: UIImage, frame: Bool, color: UIColor, text: String,
+                         position: CGPoint, amount: CGFloat, ratio: CGFloat, preview: Bool) -> UIImage {
+        let edge = max(image.size.width, image.size.height)
+        let scale = preview ? min(1, 900 / edge) : 1
+        var size = CGSize(width: max(1, round(image.size.width*scale)), height: max(1, round(image.size.height*scale)))
+        if frame {
+            let side = max(size.width, size.height)
+            size = CGSize(width: round(side * min(1, ratio)), height: round(side / max(1, ratio)))
+        }
+        return PhotoSelection.render(size) { ctx in
+            let bounds = CGRect(origin: .zero, size: size)
+            if frame {
+                ctx.setFillColor(color.cgColor)
+                ctx.fill(bounds)
+                let fit = min(size.width/image.size.width, size.height/image.size.height) * (1-amount)
+                let w = image.size.width*fit, h = image.size.height*fit
+                image.draw(in: CGRect(x: (size.width-w)/2, y: (size.height-h)/2, width: w, height: h))
+            } else {
+                image.draw(in: bounds)
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.boldSystemFont(ofSize: min(size.width,size.height)*amount),
+                    .foregroundColor: color
+                ]
+                let label = NSAttributedString(string: text, attributes: attrs)
+                let extent = label.size()
+                let shrink = min(1, size.width*0.98/max(1,extent.width))
+                let w = extent.width*shrink, h = extent.height*shrink
+                ctx.translateBy(x: max(0,min(size.width-w, position.x*size.width-w/2)),
+                                y: max(0,min(size.height-h, position.y*size.height-h/2)))
+                ctx.scaleBy(x: shrink, y: shrink)
+                label.draw(at: .zero)
+            }
+        }
+    }
+
+    static func paint(_ image: UIImage, tool: PhotoTool, line: PhotoStroke,
+                      anchor: CGPoint?, color: UIColor, block: Int) async throws -> UIImage {
+        guard let start = line.points.first, let cg = image.cgImage else { throw Failure("无法读取图片") }
+        let size = image.size
+        let bounds = CGRect(origin: .zero, size: size)
+        let origin = CGPoint(x: start.x * size.width, y: start.y * size.height)
+        let mask: UIImage
+        if tool == .text {
+            let result = try await TextRecognizer.recognize(from: image, forVerification: true)
+            let boxes = result.blocks.map { $0.rect(in: size) }.filter { $0.insetBy(dx: -3, dy: -3).contains(origin) }
+            guard let box = boxes.min(by: { $0.width*$0.height < $1.width*$1.height }) else {
+                throw Failure("没有点中文字，请放大后重试或用消除笔")
+            }
+            mask = PhotoSelection.render(size) { ctx in
+                ctx.fill(box.insetBy(dx: -2, dy: -2).integral)
+            }
+        } else {
+            mask = PhotoSelection(size: size, strokes: [line], inverse: false).tint
+        }
+        try Task.checkCancellation()
+        if tool == .heal || tool == .text {
+            return try repair(cg, mask: mask)
+        }
+        let layer = PhotoSelection.render(size) { ctx in
+            if tool == .clone, let anchor {
+                image.draw(at: CGPoint(x: origin.x-anchor.x*size.width, y: origin.y-anchor.y*size.height))
+            } else if tool == .mosaic {
+                let small = CGSize(width: max(1, cg.width/block), height: max(1, cg.height/block))
+                let tiles = PhotoSelection.render(small) { _ in image.draw(in: CGRect(origin: .zero, size: small)) }
+                ctx.interpolationQuality = .none
+                tiles.draw(in: bounds)
+            } else {
+                ctx.setFillColor(color.cgColor)
+                ctx.fill(bounds)
+            }
+            mask.draw(in: bounds, blendMode: .destinationIn, alpha: 1)
+        }
+        return PhotoSelection.render(size) { _ in
+            image.draw(in: bounds)
+            layer.draw(in: bounds)
+        }
+    }
+
+    // Interpolate across each masked run. Shorter spans receive more weight at crossings.
+    private static func repair(_ image: CGImage, mask: UIImage) throws -> UIImage {
+        let w = image.width, h = image.height
+        let rect = CGRect(x: 0, y: 0, width: w, height: h)
+        func bitmap(_ input: CGImage) throws -> CGContext {
+            guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { throw Failure("图片过大") }
+            ctx.draw(input, in: rect)
+            return ctx
+        }
+        guard let tint = mask.cgImage else { throw Failure("选区不可用") }
+        let surface = try bitmap(image), stencil = try bitmap(tint)
+        guard let pixels = surface.data?.assumingMemoryBound(to: UInt8.self),
+              let alpha = stencil.data?.assumingMemoryBound(to: UInt8.self) else { throw Failure("读取失败") }
+        defer { withExtendedLifetime(stencil) {} }
+        var spans = [Int32](repeating: 0, count: w*h)
+        for vertical in [false, true] {
+            let length = vertical ? h : w, stride = vertical ? w : 1
+            for row in 0..<(vertical ? w : h) {
+                try Task.checkCancellation()
+                let base = vertical ? row : row*w
+                var x = 0
+                while x < length {
+                    if alpha[4*(base+x*stride)+3] == 0 { x += 1; continue }
+                    let first = x
+                    while x < length && alpha[4*(base+x*stride)+3] != 0 { x += 1 }
+                    if first == 0 && x == length { continue }
+                    let a = 4*(base+(first == 0 ? x : first-1)*stride)
+                    let b = x == length ? a : 4*(base+x*stride)
+                    let span = x-first+1
+                    for j in first..<x {
+                        let p = base+j*stride, weight = Int(spans[p])
+                        for c in 0..<4 {
+                            let sample = (Int(pixels[a+c])*(x-j) + Int(pixels[b+c])*(j-first+1))/span
+                            pixels[4*p+c] = UInt8(weight == 0 ? sample : (Int(pixels[4*p+c])*span + sample*weight)/(span+weight))
+                        }
+                        spans[p] = Int32(span)
+                    }
+                }
+            }
+        }
+        guard let output = surface.makeImage() else { throw Failure("修复失败") }
+        return UIImage(cgImage: output)
     }
 
     static func maskModels(_ provider: AIProviderKind) -> [String] {

@@ -47,7 +47,15 @@ struct PhotoStudioView: View {
     @State private var settings = false
     @State private var crop = false
     @State private var confirmExit = false
-    @State private var tool = PhotoTool.adjust
+    @State private var tool = PhotoTool.heal
+    @State private var sample: CGPoint?
+    @State private var ink = Color.red
+    @State private var block = 28.0
+    @State private var position = CGPoint(x: 0.5, y: 0.5)
+    @State private var sizeFactor = 0.08
+    @State private var ratio = 1.0
+    @State private var painting = false
+    @State private var exportOptions = false
     @State private var brightness = 0.0
     @State private var contrast = 1.0
     @State private var saturation = 1.0
@@ -69,7 +77,7 @@ struct PhotoStudioView: View {
     @State private var protect = true
     @FocusState private var typing: Bool
 
-    private var dirty: Bool { brightness != 0 || contrast != 1 || saturation != 1 }
+    private var dirty: Bool { (tool == .caption && !detail.isEmpty) || brightness != 0 || contrast != 1 || saturation != 1 }
     private var models: [String] { PhotoEditAgent.maskModels(store.selectedProvider) }
     private var config: AIProviderConfig {
         var value = store.activeConfig
@@ -95,8 +103,22 @@ struct PhotoStudioView: View {
                 Spacer()
             }
         }
-        .disabled(writing)
-        .overlay { if writing { ProgressView("正在保存编辑步骤…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
+        .preferredColorScheme(source == nil ? nil : .dark)
+        .tint(.mint)
+        .disabled(writing || painting)
+        .confirmationDialog("导出副本", isPresented: $exportOptions, titleVisibility: .visible) {
+            if let source {
+                Button("当前尺寸 · \(Int(source.size.width)) × \(Int(source.size.height))") { save(source) }
+                if max(source.size.width, source.size.height) > 1080 {
+                    Button("轻量 · 长边 1080") {
+                        let factor = 1080 / max(source.size.width, source.size.height)
+                        let size = CGSize(width: max(1, floor(source.size.width*factor)), height: max(1, floor(source.size.height*factor)))
+                        save(PhotoSelection.render(size) { _ in source.draw(in: CGRect(origin: .zero, size: size)) })
+                    }
+                }
+            }
+        }
+        .overlay { if writing || painting { ProgressView().padding().background(.regularMaterial, in: Circle()) } }
         .navigationTitle("图片编辑").navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(source != nil)
         .toolbar { toolbar }
@@ -145,7 +167,7 @@ struct PhotoStudioView: View {
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         if let source {
             ToolbarItem(placement: .topBarLeading) {
-                Button("退出") { confirmExit = true }
+                Button("退出") { confirmExit = true }.disabled(writing || painting)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { restore(-1) } label: { Image(systemName: "arrow.uturn.backward") }
@@ -160,7 +182,7 @@ struct PhotoStudioView: View {
                     }
                     Button("AI 配置") { settings = true }
                 } label: { Image(systemName: "ellipsis.circle") }.disabled(busy)
-                Button("保存") { save(source) }.disabled(busy)
+                Button("导出") { exportOptions = true }.buttonStyle(.borderedProminent).disabled(busy)
             }
         }
         ToolbarItemGroup(placement: .keyboard) {
@@ -169,11 +191,40 @@ struct PhotoStudioView: View {
         }
     }
 
-    private var busy: Bool { writing || job != nil || candidate != nil || dirty }
+    private var busy: Bool { writing || painting || job != nil || candidate != nil || dirty }
 
     @ViewBuilder private func canvas(_ image: UIImage) -> some View {
         if let candidate {
             CompareSliderView(originalImage: image, editedImage: candidate)
+        } else if tool == .caption || tool == .frame {
+            GeometryReader { geo in
+                let preview = decorated(image, preview: true)
+                let scale = min(geo.size.width/preview.size.width, geo.size.height/preview.size.height)
+                let w = preview.size.width*scale, h = preview.size.height*scale
+                Image(uiImage: preview).resizable().scaledToFit()
+                    .frame(width: w, height: h).contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                        if tool == .caption && w > 0 && h > 0 {
+                            position = CGPoint(x: min(1,max(0,value.location.x/w)), y: min(1,max(0,value.location.y/h)))
+                        }
+                    })
+                    .position(x: geo.size.width/2, y: geo.size.height/2)
+            }
+        } else if tool.localBrush {
+            BrushCanvas(image: image, tint: nil, pen: 0, width: width, sample: sample,
+                        traceColor: tool == .ink ? UIColor(ink) : .systemMint) { stroke in
+                if tool == .clone && sample == nil { sample = stroke.points.first; return }
+                guard !busy else { return }
+                painting = true
+                Task { @MainActor in
+                    defer { painting = false }
+                    do {
+                        let result = try await PhotoEditAgent.paint(image, tool: tool, line: stroke,
+                            anchor: sample, color: UIColor(ink), block: Int(block))
+                        if source === image { commit(result) }
+                    } catch { notice = error.localizedDescription }
+                }
+            }
         } else if tool.usesMask {
             BrushCanvas(image: image, tint: selection?.tint, pen: pen, width: width) { stroke in
                 strokes.append(stroke)
@@ -199,11 +250,13 @@ struct PhotoStudioView: View {
             }.padding(.bottom)
         } else {
             VStack(spacing: 8) {
-                Picker("工具", selection: $tool) {
-                    ForEach(PhotoTool.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).disabled(dirty)
-                    .onChange(of: tool) { _, _ in reset() }
-                if tool == .adjust {
+                if tool.localBrush {
+                    brushControls
+                } else if tool == .caption || tool == .frame {
+                    decorationControls(image)
+                } else if tool == .filters {
+                    filterControls(image)
+                } else if tool == .adjust {
                     adjustment("亮度", $brightness, -0.5...0.5)
                     adjustment("对比度", $contrast, 0...2)
                     adjustment("饱和度", $saturation, 0...2)
@@ -217,7 +270,113 @@ struct PhotoStudioView: View {
                 } else {
                     aiControls
                 }
+                if !typing {
+                    if tool.eraserGroup { toolStrip([.heal, .remove, .text, .clone], categories: false) }
+                    Divider()
+                    toolStrip([.heal, .caption, .filters, .ink, .mosaic, .frame, .adjust, .replace, .background, .global], categories: true)
+                }
             }.padding(.horizontal).padding(.bottom, 6)
+                .onChange(of: tool) { _, _ in reset(); sample = nil; position = CGPoint(x: 0.5, y: 0.5) }
+        }
+    }
+
+    private func decorated(_ image: UIImage, preview: Bool) -> UIImage {
+        PhotoEditAgent.decorate(image, frame: tool == .frame, color: UIColor(ink), text: detail,
+                                position: position, amount: sizeFactor, ratio: ratio, preview: preview)
+    }
+
+    private func decorationControls(_ image: UIImage) -> some View {
+        VStack(spacing: 6) {
+            if tool == .caption {
+                TextField("输入文字，在图上拖动定位", text: $detail).textFieldStyle(.roundedBorder).focused($typing)
+            } else {
+                Picker("比例", selection: $ratio) {
+                    Text("方形").tag(1.0)
+                    Text("3:4").tag(0.75)
+                    Text("9:16").tag(9.0/16)
+                    Text("16:9").tag(16.0/9)
+                }.pickerStyle(.segmented)
+            }
+            HStack {
+                ColorPicker("颜色", selection: $ink, supportsOpacity: false).labelsHidden()
+                Text(tool == .caption ? "字号" : "留白").font(.caption)
+                Slider(value: $sizeFactor, in: 0.02...0.32)
+                if tool == .caption { Button("清空") { detail = "" } }
+                Button("应用") {
+                    typing = false
+                    commit(decorated(image, preview: false))
+                }.disabled(tool == .caption && detail.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if tool == .caption && !typing {
+                NavigationLink("识别并修改原图文字") {
+                    OCRWorkspaceView(initialMode: .imageEdit, aiStore: store, historyStore: .shared,
+                                     preloadImage: image, returnPhoto: { candidate = $0 })
+                }.disabled(dirty)
+            }
+        }
+    }
+
+    private func filterControls(_ image: UIImage) -> some View {
+        VStack {
+            HStack {
+                Button("原图") { reset() }
+                Button("黑白") { brightness = 0; contrast = 1.2; saturation = 0 }
+                Button("鲜明") { brightness = 0.03; contrast = 1.15; saturation = 1.5 }
+                Button("柔光") { brightness = 0.09; contrast = 0.85; saturation = 0.8 }
+                Button("应用") {
+                    commit(PhotoEditAgent.adjusted(image, brightness: brightness, contrast: contrast, saturation: saturation))
+                }.disabled(!dirty).buttonStyle(.borderedProminent)
+            }
+            adjustment("饱和度", $saturation, 0...2)
+        }
+    }
+
+    private func toolStrip(_ tools: [PhotoTool], categories: Bool) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(tools, id: \.self) { item in
+                    let group = categories && item == .heal
+                    let selected = group ? tool.eraserGroup : tool == item
+                    Button {
+                        if !selected { tool = item }
+                    } label: {
+                        VStack(spacing: 5) {
+                            Image(systemName: item.symbol).font(categories ? .body : .title3)
+                            Text(group ? "消除" : item.rawValue).font(.subheadline.weight(selected ? .bold : .regular))
+                            if categories { Capsule().fill(selected ? Color.mint : Color.clear).frame(width: 22, height: 3) }
+                        }.frame(minWidth: categories ? 54 : 73, minHeight: 44)
+                            .foregroundStyle(selected ? Color.mint : Color.white)
+                    }
+                }
+            }
+        }.disabled(dirty)
+    }
+
+    private var brushControls: some View {
+        VStack(spacing: 4) {
+            if tool == .text {
+                Text("轻点一行文字，用周围背景覆盖整行").font(.footnote)
+            } else {
+                if tool == .clone {
+                    HStack {
+                        Text(sample == nil ? "先轻点取样，再涂抹到目标位置" : "从圆点取样，涂抹到目标位置")
+                        Button("重新取样") { sample = nil }
+                    }.font(.footnote)
+                }
+                HStack {
+                    if tool == .ink { ColorPicker("颜色", selection: $ink, supportsOpacity: false).labelsHidden() }
+                    Text("笔径").font(.caption)
+                    Slider(value: $width, in: 0.005...0.35)
+                    Text("\(Int(width*1000))‰").font(.caption.monospacedDigit())
+                }
+                if tool == .mosaic {
+                    HStack {
+                        Text("色块").font(.caption)
+                        Slider(value: $block, in: 6...96, step: 2)
+                        Text("\(Int(block)) px").font(.caption.monospacedDigit())
+                    }
+                }
+            }
         }
     }
 
@@ -418,6 +577,8 @@ private struct BrushCanvas: UIViewRepresentable {
     let tint: UIImage?
     let pen: Int
     let width: Double
+    var sample: CGPoint? = nil
+    var traceColor: UIColor = .systemPink
     let finish: (PhotoStroke) -> Void
 
     func makeUIView(context: Context) -> ZoomBoard { ZoomBoard() }
@@ -427,16 +588,18 @@ private struct BrushCanvas: UIViewRepresentable {
         private let photo = UIImageView()
         private let overlay = UIImageView()
         private let trace = CAShapeLayer()
+        private let marker = CAShapeLayer()
         private var points: [CGPoint] = []
         private var multitouch = false
         var input: BrushCanvas? {
             didSet {
                 if photo.image !== input?.image {
-                    zoomScale = 1
+                    if photo.image?.size != input?.image.size { zoomScale = 1 }
                     photo.image = input?.image
                     setNeedsLayout()
                 }
                 overlay.image = input?.tint
+                positionMarker()
             }
         }
 
@@ -449,6 +612,10 @@ private struct BrushCanvas: UIViewRepresentable {
             photo.addSubview(overlay)
             overlay.alpha = 0.48
             photo.layer.addSublayer(trace)
+            photo.layer.addSublayer(marker)
+            marker.strokeColor = UIColor.white.cgColor
+            marker.fillColor = UIColor.systemMint.withAlphaComponent(0.6).cgColor
+            marker.lineWidth = 2
             trace.lineCap = .round
             trace.lineJoin = .round
             trace.fillColor = UIColor.clear.cgColor
@@ -466,6 +633,12 @@ private struct BrushCanvas: UIViewRepresentable {
             true
         }
 
+        private func positionMarker() {
+            guard let sample = input?.sample else { marker.path = nil; return }
+            marker.path = UIBezierPath(ovalIn: CGRect(x: sample.x*photo.bounds.width-7,
+                y: sample.y*photo.bounds.height-7, width: 14, height: 14)).cgPath
+        }
+
         override func layoutSubviews() {
             super.layoutSubviews()
             guard let image = photo.image, zoomScale == 1 else { return }
@@ -474,6 +647,7 @@ private struct BrushCanvas: UIViewRepresentable {
             photo.frame = CGRect(x: (bounds.width-size.width)/2, y: (bounds.height-size.height)/2,
                                  width: size.width, height: size.height)
             overlay.frame = photo.bounds
+            positionMarker()
             contentSize = bounds.size
         }
 
@@ -499,7 +673,7 @@ private struct BrushCanvas: UIViewRepresentable {
                 let location = CGPoint(x: p.x*photo.bounds.width, y: p.y*photo.bounds.height)
                 if i == 0 { path.move(to: location) } else { path.addLine(to: location) }
             }
-            trace.strokeColor = (input.pen == 1 ? UIColor.white : UIColor.systemPink).withAlphaComponent(0.65).cgColor
+            trace.strokeColor = (input.pen == 1 ? UIColor.white : input.traceColor).withAlphaComponent(0.65).cgColor
             trace.lineWidth = input.pen == 2 ? 2 : input.width * min(photo.bounds.width, photo.bounds.height)
             trace.path = path.cgPath
             if gesture.state == .ended {
