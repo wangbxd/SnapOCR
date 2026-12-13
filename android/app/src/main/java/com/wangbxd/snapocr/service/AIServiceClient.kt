@@ -397,12 +397,20 @@ object AIServiceClient {
         renderImage(source, null, prompt, config, apiKey)
     }
 
+    internal suspend fun editMaskedPhoto(
+        image: Bitmap, mask: Bitmap, prompt: String, config: AIProviderConfig, apiKey: String
+    ): Bitmap = withContext(Dispatchers.IO) {
+        require(config.imageEditModel in PhotoEditAgent.models(config.provider) && apiKey.isNotBlank())
+        renderImage(image, null, prompt, config, apiKey, mask)
+    }
+
     private suspend fun renderImage(
         reference: Bitmap,
         editor: AIImageTextEditor?,
         prompt: String,
         config: AIProviderConfig,
-        apiKey: String
+        apiKey: String,
+        photoMask: Bitmap? = null
     ): Bitmap {
         return if (config.provider == AIProviderKind.DOUBAO) {
             val payload = JSONObject().apply {
@@ -426,7 +434,7 @@ object AIServiceClient {
         } else if (config.provider == AIProviderKind.WANX) {
             val route = DashScopeImageRoute.forModel(config.imageEditModel, config.baseURL)
             val mask = if (route == DashScopeImageRoute.LEGACY) {
-                editor?.requestMask(forWanx = true) ?: Bitmap.createBitmap(reference.width, reference.height,
+                photoMask ?: editor?.requestMask(forWanx = true) ?: Bitmap.createBitmap(reference.width, reference.height,
                     Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.WHITE) }
             } else null
             try {
@@ -435,7 +443,7 @@ object AIServiceClient {
                 mask?.recycle()
             }
         } else {
-            val mask = editor?.requestMask(forWanx = false)
+            val mask = photoMask ?: editor?.requestMask(forWanx = false)
             val imgBytes = ByteArrayOutputStream().also { reference.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
             val boundary = "Boundary-${UUID.randomUUID()}"
             val url = URL("${config.baseURL.trimEnd('/')}/images/edits")

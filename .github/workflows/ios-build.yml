@@ -21,8 +21,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Build SnapOCR for iOS Device (Unsigned)
+        shell: bash
         run: |
-          xcodebuild \
+          build_log="$(mktemp)"
+          if ! xcodebuild \
             -project SnapOCR.xcodeproj \
             -scheme SnapOCR \
             -configuration Release \
@@ -34,7 +36,12 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             SYMROOT="$(pwd)/build" \
-            build
+            build 2>&1 | tee "$build_log"; then
+            while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done < <(sed -n '/: error: /p' "$build_log" | head -20)
+            exit 1
+          fi
 
       - name: Package SnapOCR.ipa
         run: |

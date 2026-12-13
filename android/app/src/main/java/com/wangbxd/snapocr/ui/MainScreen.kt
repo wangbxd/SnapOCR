@@ -189,6 +189,13 @@ fun MainScreen(
     var bottomTab by remember { mutableIntStateOf(0) } // 0 = 工作台, 1 = AI中心, 2 = 我的
     var activeStudioMode by remember { mutableStateOf<Int?>(null) } // null = 工作台首页, 0 = 图片改字, 2 = 全图翻译
 
+    var studio by remember { mutableStateOf<PhotoSession?>(null) }
+    var returningToStudio by remember { mutableStateOf(false) }
+    fun openStudio(image: Bitmap? = null) {
+        studio = PhotoSession(context.cacheDir, image)
+        activeStudioMode = 3
+    }
+
     var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var currentBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var sessionVersions by remember { mutableStateOf<List<ImageEditVersion>>(emptyList()) }
@@ -322,6 +329,15 @@ fun MainScreen(
     }
 
     fun processImageUri(uri: Uri) {
+        if (activeStudioMode == 3) {
+            val session = studio ?: return
+            scope.launch {
+                runCatching { TextRecognizerService.loadUprightBitmap(context, uri) }
+                    .onSuccess { if (studio === session) session.source = it }
+                    .onFailure { toast("读取图片失败") }
+            }
+            return
+        }
         isProcessing = true
         processingHint = "正在激光扫描文字与位置..."
         scope.launch {
@@ -372,18 +388,34 @@ fun MainScreen(
         }
     }
 
+    androidx.activity.compose.BackHandler(enabled = returningToStudio) {
+        activeStudioMode = 3
+        returningToStudio = false
+    }
     Scaffold(
         topBar = {
-            if (activeStudioMode != null) {
+            if (activeStudioMode != null && activeStudioMode != 3) {
                 TopAppBar(
                     title = { Text(if (activeStudioMode == 2) "拍照全图翻译" else "图片改字", fontSize = 17.sp) },
                     navigationIcon = {
-                        IconButton(onClick = { activeStudioMode = null }) {
+                        IconButton(onClick = {
+                            activeStudioMode = if (returningToStudio) 3 else null
+                            returningToStudio = false
+                        }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                         }
                     },
                     actions = {
                         if (activeStudioMode == 0) {
+                            currentBitmap?.let { image ->
+                                TextButton(enabled = !isProcessing, onClick = {
+                                    if (returningToStudio) {
+                                        studio?.candidate = image
+                                        activeStudioMode = 3
+                                        returningToStudio = false
+                                    } else openStudio(image)
+                                }) { Text(if (returningToStudio) "带回" else "图片编辑") }
+                            }
                             IconButton(onClick = { feedbackSummary = feedbackLog.summary() }) {
                                 Icon(Icons.Default.Assessment, contentDescription = "改字反馈统计")
                             }
@@ -528,6 +560,15 @@ fun MainScreen(
                     )
                 }
 
+                HubToolCard(
+                    title = "图片编辑",
+                    subtitle = "本地调色、AI 消除、局部替换与换背景",
+                    badge = "AI",
+                    icon = Icons.Default.PhotoLibrary,
+                    colors = listOf(Color(0xFF3049B0), Color(0xFF00877C)),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { openStudio() }
+                )
                 Text("AI 与效率扩展", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     HubToolCard(
@@ -549,6 +590,22 @@ fun MainScreen(
                         onClick = { activeStudioMode = 2 }
                     )
                 }
+            }
+        } else if (mode == 3) {
+            studio?.let { session ->
+                PhotoStudioScreen(session, aiStore, showAISettings, innerPadding, currentBitmap,
+                    onCamera = { triggerCamera() }, onGallery = { galleryLauncher.launch("image/*") },
+                    onSettings = { showAISettings = true },
+                    onText = {
+                        returningToStudio = true
+                        currentBitmap = null
+                        processBitmap(it, 0)
+                    },
+                    onExit = {
+                        session.close()
+                        studio = null
+                        activeStudioMode = null
+                    })
             }
         } else {
             // Dedicated Darkroom Studio / OCR Extract Workspace
