@@ -378,7 +378,7 @@ final class EvalSampleService: ObservableObject {
             "outcome": outcome.rawValue,
             "style_note": String(styleNote.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300)),
             "session_history": historyPayload,
-            "consent_version": "v0.6.1",
+            "consent_version": sceneTag.isPhoto ? "v0.7.1-photo" : "v0.6.1",
             "status": "pending_review"
         ]
         if let resultPath {

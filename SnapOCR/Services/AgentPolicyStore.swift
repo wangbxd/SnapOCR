@@ -8,6 +8,24 @@ enum EvalSceneTag: String, CaseIterable, Identifiable, Codable {
     case receipt = "receipt"
     case signage = "signage"
     case translation = "translation"
+    case photoRemove = "photo_remove"
+    case photoReplace = "photo_replace"
+    case photoBackground = "photo_background"
+    case photoGlobal = "photo_global"
+    case photoLocal = "photo_local"
+
+    var isPhoto: Bool { rawValue.hasPrefix("photo_") }
+
+    var photoPrompt: String {
+        switch self {
+        case .photoRemove: return "清除目标及残影，延续周围纹理、光照和透视。"
+        case .photoReplace: return "按要求替换目标，保持比例、阴影和边缘自然。"
+        case .photoBackground: return "保护主体边缘、细节和标识，保持背景光影协调。"
+        case .photoGlobal: return "基于当前版本继续编辑，保留此前已完成的修改及未指定内容。"
+        case .photoLocal: return "保留用户已确认的本地调整。"
+        default: return ""
+        }
+    }
 
     var id: String { rawValue }
 
@@ -19,6 +37,11 @@ enum EvalSceneTag: String, CaseIterable, Identifiable, Codable {
         case .receipt: return "小票/票据"
         case .signage: return "招牌/艺术字"
         case .translation: return "全图无痕译图"
+        case .photoRemove: return "图片消除"
+        case .photoReplace: return "局部替换"
+        case .photoBackground: return "更换背景"
+        case .photoGlobal: return "整图精修"
+        case .photoLocal: return "本地修图"
         }
     }
 }
@@ -80,6 +103,9 @@ struct SceneAgentPolicy: Codable, Equatable {
                 recommendedModels: ["doubao-seedream-4-5-251128", "qwen-image-edit-plus", "gpt-image-1"],
                 timeoutSeconds: 45
             )
+        case .photoRemove, .photoReplace, .photoBackground, .photoGlobal, .photoLocal:
+            return SceneAgentPolicy(promptTemplate: scene.photoPrompt, cropMarginRatio: 0.33,
+                                    featherRatio: 0.1, recommendedModels: [], timeoutSeconds: 50)
         case .translation:
             return SceneAgentPolicy(
                 promptTemplate: "将图中文字无痕翻译并替换为目标语言，自动适配原有排版区域、字体风格、配色与背景纹理，严禁改变画面主体。",

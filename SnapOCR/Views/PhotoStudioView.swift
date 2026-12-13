@@ -2,22 +2,65 @@ import SwiftUI
 import Photos
 import Combine
 
+private struct PhotoRound {
+    let scene: EvalSceneTag
+    let step: EvalSessionStep
+    let area: CGRect?
+
+    init(tool: PhotoTool, number: Int, config: AIProviderConfig? = nil, instruction: String = "",
+         notice: String = "", area: CGRect? = nil) {
+        switch tool {
+        case .remove: scene = .photoRemove
+        case .replace: scene = .photoReplace
+        case .background: scene = .photoBackground
+        case .global: scene = .photoGlobal
+        default: scene = .photoLocal
+        }
+        step = EvalSessionStep(step: number, operation: tool.rawValue, provider: config?.provider.rawValue ?? "local",
+                               model: config?.imageEditModel ?? "", instruction: instruction, notice: notice)
+        self.area = area
+    }
+}
+
+private struct PhotoContribution: Identifiable {
+    let id = UUID()
+    let before: UIImage
+    let after: UIImage
+    let round: PhotoRound
+    let history: [EvalSessionStep]
+}
+
 private final class PhotoVersions: ObservableObject {
     private let directory = PhotoStudioView.historyRoot.appendingPathComponent(UUID().uuidString)
-    private var files: [URL] = []
+    private(set) var files: [URL] = []
+    private(set) var rounds: [PhotoRound?] = []
+    var history: [EvalSessionStep] { rounds.prefix(index+1).compactMap { $0?.step } }
+    var number: Int { (history.last?.step ?? 0) + 1 }
+
+    func image(at position: Int) -> UIImage? {
+        guard files.indices.contains(position) else { return nil }
+        return UIImage(contentsOfFile: files[position].path)
+    }
     @Published var index = -1
     var canRedo: Bool { index + 1 < files.count }
 
-    @MainActor func append(_ image: UIImage) async throws {
+    @MainActor func append(_ image: UIImage, round: PhotoRound?) async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent(UUID().uuidString + ".png")
         try await Task.detached(priority: .userInitiated) {
             guard let data = image.pngData() else { throw PhotoEditAgent.Failure("图片编码失败") }
             try data.write(to: url, options: [.atomic, .completeFileProtection])
         }.value
-        while files.count > index + 1 { try? FileManager.default.removeItem(at: files.removeLast()) }
+        while files.count > index + 1 {
+            try? FileManager.default.removeItem(at: files.removeLast())
+            rounds.removeLast()
+        }
         files.append(url)
-        if files.count > 7 { try? FileManager.default.removeItem(at: files.remove(at: 1)) }
+        rounds.append(round)
+        if files.count > 13 {
+            try? FileManager.default.removeItem(at: files.remove(at: 1))
+            rounds.remove(at: 1)
+        }
         index = files.count - 1
     }
 
@@ -71,8 +114,10 @@ struct PhotoStudioView: View {
     @State private var warning = ""
     @State private var job: Task<Void, Never>?
     @State private var requestID = UUID()
-    @State private var asking = false
-    @State private var suggest = false
+    @ObservedObject private var eval = EvalSampleService.shared
+    @State private var pendingRound: PhotoRound?
+    @State private var contribution: PhotoContribution?
+    @State private var showVersions = false
     @State private var compare = false
     @State private var protect = true
     @FocusState private var typing: Bool
@@ -119,7 +164,16 @@ struct PhotoStudioView: View {
             }
         }
         .overlay { if writing || painting { ProgressView().padding().background(.regularMaterial, in: Circle()) } }
-        .navigationTitle("图片编辑").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(source == nil ? "图片编辑" : "").navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .task { await eval.refreshInviteStatus() }
+        .sheet(isPresented: $showVersions) { versionGallery }
+        .sheet(item: $contribution) { sample in
+            EvalContributionSheet(sourceCrop: sample.before, resultCrop: sample.after,
+                originalText: "", targetText: "", engineUsed: sample.round.scene == .photoLocal ? "local" : "ai",
+                provider: sample.round.step.provider, model: sample.round.step.model,
+                defaultScene: sample.round.scene, sessionHistory: sample.history)
+        }
         .navigationBarBackButtonHidden(source != nil)
         .toolbar { toolbar }
         .onAppear { if source == nil, let initial { load(initial) } }
@@ -137,20 +191,70 @@ struct PhotoStudioView: View {
         .confirmationDialog("退出后将清除本次编辑历史", isPresented: $confirmExit, titleVisibility: .visible) {
             Button("退出", role: .destructive) { cancel(); dismiss() }
         }
-        .confirmationDialog("发送至 \(config.provider.displayName) · \(suggest ? config.visionModel : config.imageEditModel)",
-                            isPresented: $asking, titleVisibility: .visible) {
-            Button("确认发送") { run() }
-        } message: {
-            Text("\(scopeText)。调用可能计费，取消后服务商仍可能计费。")
-        }
+
     }
 
     private var scopeText: String {
-        if suggest || !tool.usesMask { return "将发送整张图片" }
+        if !tool.usesMask { return "将发送整张图片" }
         return selection?.area.size == source?.size ? "将发送整图和蒙版" : "将发送选区、周边画面和蒙版"
     }
 
+    private var versionGallery: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 128))], spacing: 16) {
+                    ForEach(versions.files.indices, id: \.self) { i in
+                        Button {
+                            restore(i-versions.index)
+                            showVersions = false
+                        } label: {
+                            VStack {
+                                if let image = versions.image(at: i) {
+                                    Image(uiImage: image).resizable().scaledToFit().frame(height: 128)
+                                }
+                                let step = versions.rounds[i]?.step
+                                Text(step.map { "第 \($0.step) 轮 · \($0.operation)" } ?? "原图").font(.caption)
+                                Text(i == versions.index ? "当前版本" : "从这里继续").font(.caption2)
+                            }.padding(8).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                }.padding()
+                Text("保留原图与最近 12 轮。回到早期版本后应用新修改，会替换后续版本。").font(.footnote).padding()
+                if let source {
+                    Button("保存当前图到本机作品") {
+                        HistoryStore.shared.save(image: source, recognizedText: "", editedCount: versions.index)
+                        showVersions = false
+                    }
+                }
+            }.navigationTitle("本次修改画廊").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("关闭") { showVersions = false } }
+        }
+    }
+
+    private var canShareRound: Bool {
+        guard eval.inviteStatus.invited else { return false }
+        if candidate != nil { return pendingRound != nil }
+        return versions.index > 1 || (versions.index == 1 && versions.history.last?.step == 1)
+    }
+
+    private func shareRound() {
+        guard let source, canShareRound else { return }
+        let pending = candidate != nil
+        guard let round = pending ? pendingRound : versions.rounds[versions.index],
+              let before = pending ? source : versions.image(at: versions.index-1) else { return }
+        let after = candidate ?? source
+        func cropped(_ image: UIImage) -> UIImage {
+            guard let area = round.area, let crop = image.cgImage?.cropping(to: area) else { return image }
+            return UIImage(cgImage: crop)
+        }
+        let steps = versions.history + (pending ? [round.step] : [])
+        contribution = PhotoContribution(before: cropped(before), after: cropped(after), round: round,
+                                         history: Array(steps.suffix(12)))
+    }
+
     private var recent: some View {
+        VStack {
+        Text("本机作品画廊").font(.headline)
         ScrollView(.horizontal) {
             HStack {
                 ForEach(HistoryStore.shared.localWorks(for: AuthManager.shared.currentUser?.id).prefix(6)) { record in
@@ -162,6 +266,7 @@ struct PhotoStudioView: View {
                 }
             }
         }.padding()
+        }
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -174,7 +279,10 @@ struct PhotoStudioView: View {
                     .disabled(versions.index < 1 || busy)
                 Button { restore(1) } label: { Image(systemName: "arrow.uturn.forward") }
                     .disabled(!versions.canRedo || busy)
+                Button { showVersions = true } label: { Image(systemName: "photo.stack") }
+                    .accessibilityLabel("修改画廊").disabled(busy)
                 Menu {
+                    if canShareRound { Button("贡献本轮脱敏案例") { shareRound() } }
                     Button("裁剪与旋转") { crop = true }
                     NavigationLink("原位改字") {
                         OCRWorkspaceView(initialMode: .imageEdit, aiStore: store, historyStore: .shared,
@@ -244,10 +352,14 @@ struct PhotoStudioView: View {
         } else if let candidate {
             Text(warning.isEmpty ? "拖动分隔线核对结果" : warning).font(.caption)
             HStack {
-                Button("放弃") { self.candidate = nil; generated = false; warning = "" }
-                if generated { Button("重新生成") { ask(false) } }
-                Button("应用") { commit(candidate) }.buttonStyle(.borderedProminent)
-            }.padding(.bottom)
+                Button("放弃") { self.candidate = nil; pendingRound = nil; generated = false; warning = "" }
+                if generated { Button("重试原指令") { ask(false) } }
+                Button(generated ? "用此图继续改" : "应用") { commit(candidate) }.buttonStyle(.borderedProminent)
+            }
+            if generated {
+                Text("\(config.provider.displayName) · \(scopeText) · 重试可能计费").font(.caption2)
+                if canShareRound { Button("贡献本轮脱敏案例") { shareRound() }.font(.footnote) }
+            }
         } else {
             VStack(spacing: 8) {
                 if tool.localBrush {
@@ -393,6 +505,15 @@ struct PhotoStudioView: View {
 
     private var aiControls: some View {
         VStack(spacing: 6) {
+            HStack {
+                Text("\(config.provider.displayName) · \(scopeText) · 可能计费").lineLimit(2)
+                Spacer()
+                if canShareRound { Button("贡献本轮") { shareRound() } }
+            }.font(.caption).foregroundStyle(Color.secondary)
+            if versions.index > 0 && !typing {
+                Button("第 \(versions.number) 轮 · 查看修改画廊") { showVersions = true }
+                    .font(.caption)
+            }
             if tool.usesMask && !typing {
                 Text(tool == .background ? "涂出要保留的主体，粉色背景将替换" : "涂选要修改的位置，双指缩放移动")
                     .font(.caption)
@@ -408,11 +529,11 @@ struct PhotoStudioView: View {
                 if pen != 2 { Slider(value: $width, in: 0.005...0.35) }
             }
             HStack {
-                TextField(tool == .remove ? "补充要求（选填）" : "描述想要的效果", text: $detail)
+                TextField(tool == .remove ? "补充要求（选填）" : (versions.index > 0 ? "基于当前图继续修改…" : "描述想要的效果"), text: $detail)
                     .textFieldStyle(.roundedBorder).focused($typing)
                 if tool == .global {
                     Menu("建议") {
-                        Button("发送整图获取建议") { ask(true) }
+                        Button("发送整图获取建议 · 可能计费") { ask(true) }
                         ForEach(suggestions, id: \.self) { item in Button(item) { detail = item } }
                     }
                 }
@@ -464,11 +585,10 @@ struct PhotoStudioView: View {
             notice = "请切换到消除或替换，涂选想改的位置"
             return
         }
-        suggest = advice
-        asking = true
+        run(suggest: advice)
     }
 
-    private func run() {
+    private func run(suggest: Bool) {
         guard let source, job == nil else { return }
         let id = UUID(), chosen = config, key = store.apiKey(for: chosen.provider)
         let currentTool = tool
@@ -487,7 +607,9 @@ struct PhotoStudioView: View {
                     if items.isEmpty { notice = "没有可用建议" }
                     return
                 }
-                let prompt = instruction + (checkText ? "。保留非目标区域的文字、字形和标识。" : "")
+                let round = PhotoRound(tool: currentTool, number: versions.number, config: chosen)
+                let policy = AgentPolicyStore.shared.policy(for: round.scene)
+                let prompt = policy.promptTemplate + "\n用户本轮要求：" + instruction + (checkText ? "。保留非目标区域的文字、字形和标识。" : "")
                 let output = try await PhotoEditAgent.edit(source, tool: currentTool, selection: mask,
                                                            detail: prompt, config: chosen, key: key)
                 guard id == requestID else { return }
@@ -501,6 +623,8 @@ struct PhotoStudioView: View {
                     } else { check = "无法核对文字，请检查预览" }
                 }
                 guard id == requestID else { return }
+                pendingRound = PhotoRound(tool: currentTool, number: versions.number, config: chosen,
+                                          instruction: instruction, notice: check, area: mask?.area)
                 generated = true
                 warning = check
                 candidate = output
@@ -531,10 +655,15 @@ struct PhotoStudioView: View {
         Task { @MainActor in
             defer { writing = false }
             do {
-                try await versions.append(image)
+                let local = PhotoRound(tool: tool.localBrush || tool == .caption || tool == .filters || tool == .frame ? tool : .adjust,
+                                       number: versions.number)
+                let round = source == nil ? nil : (pendingRound ?? local)
+                try await versions.append(image, round: round)
                 source = image
+                let continueTyping = generated && tool == .global
                 if tool == .frame { tool = .adjust }
                 reset()
+                if continueTyping { typing = true }
             } catch { notice = error.localizedDescription }
         }
     }
@@ -554,6 +683,7 @@ struct PhotoStudioView: View {
         strokes = []
         selection = nil
         candidate = nil
+        pendingRound = nil
         generated = false
         detail = ""
         suggestions = []

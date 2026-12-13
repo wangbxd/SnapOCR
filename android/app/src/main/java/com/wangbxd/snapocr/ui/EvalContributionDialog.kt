@@ -99,7 +99,7 @@ fun EvalContributionDialog(
     var outcome by remember { mutableStateOf(defaultOutcome) }
     var styleNote by remember { mutableStateOf("") }
     var includeResult by remember { mutableStateOf(resultCrop != null) }
-    var includeSessionHistory by remember { mutableStateOf(sessionHistory.isNotEmpty()) }
+    var includeSessionHistory by remember { mutableStateOf(!defaultScene.isPhoto && sessionHistory.isNotEmpty()) }
     var previewTarget by remember { mutableStateOf(0) } // 0 = 原图, 1 = 修改后
     var agreed by remember { mutableStateOf(false) }
     var brushRatio by remember { mutableFloatStateOf(0.045f) }
@@ -113,12 +113,10 @@ fun EvalContributionDialog(
         if (canvasSize.width <= 0 || canvasSize.height <= 0) {
             return android.graphics.RectF(0f, 0f, 1f, 1f)
         }
-        val scale = min(
-            canvasSize.width.toFloat() / sourceCrop.width.coerceAtLeast(1),
-            canvasSize.height.toFloat() / sourceCrop.height.coerceAtLeast(1)
-        )
-        val w = sourceCrop.width * scale
-        val h = sourceCrop.height * scale
+        val display = if (previewTarget == 1 && resultCrop != null) resultCrop else sourceCrop
+        val scale = min(canvasSize.width.toFloat()/display.width, canvasSize.height.toFloat()/display.height)
+        val w = display.width * scale
+        val h = display.height * scale
         val left = (canvasSize.width - w) / 2f
         val top = (canvasSize.height - h) / 2f
         return android.graphics.RectF(left, top, left + w, top + h)
@@ -160,7 +158,7 @@ fun EvalContributionDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    "1. 在最小局部裁剪图上手指涂抹，遮挡姓名/单号等敏感信息（涂抹同步应用到原图与修改后的图）：",
+                    if (defaultScene.isPhoto) "将提交下方画面，可能包含整图。请分别核对修改前后两张图，涂抹同步遮挡相同位置。" else "在局部裁剪图上涂抹遮挡敏感信息，修改前后同步遮挡。",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -170,12 +168,12 @@ fun EvalContributionDialog(
                         FilterChip(
                             selected = previewTarget == 0,
                             onClick = { previewTarget = 0 },
-                            label = { Text("原图（局部）", fontSize = 12.sp) }
+                            label = { Text("修改前", fontSize = 12.sp) }
                         )
                         FilterChip(
                             selected = previewTarget == 1,
                             onClick = { previewTarget = 1 },
-                            label = { Text("修改后（局部）", fontSize = 12.sp) }
+                            label = { Text("修改后", fontSize = 12.sp) }
                         )
                     }
                 }
@@ -189,7 +187,7 @@ fun EvalContributionDialog(
                         .clip(RoundedCornerShape(10.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .onSizeChanged { canvasSize = it }
-                        .pointerInput(brushRatio) {
+                        .pointerInput(brushRatio, previewTarget) {
                             detectDragGestures(
                                 onDragStart = { pos ->
                                     val rect = imageRectInCanvas()
@@ -217,7 +215,7 @@ fun EvalContributionDialog(
                 ) {
                     Image(
                         bitmap = activeCanvasBitmap.asImageBitmap(),
-                        contentDescription = "局部裁剪预览",
+                        contentDescription = "样本预览",
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit
                     )
@@ -319,13 +317,13 @@ fun EvalContributionDialog(
                 if (resultCrop != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = includeResult, onCheckedChange = { includeResult = it })
-                        Text("同步上传脱敏后的效果裁剪图", fontSize = 12.sp)
+                        Text("同步上传脱敏后的效果图", fontSize = 12.sp)
                     }
                 }
 
                 Text("2. 选择场景与结果评价：", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    EvalSceneTag.entries.chunked(3).forEach { row ->
+                    EvalSceneTag.entries.filter { if (defaultScene.isPhoto) it == defaultScene else !it.isPhoto }.chunked(3).forEach { row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             row.forEach { tag ->
                                 FilterChip(
@@ -395,7 +393,8 @@ fun EvalContributionDialog(
                 }
 
                 Text(
-                    "• 仅上传上方局部裁剪图与编排参数，绝不上传整图或 API Key。\n" +
+                    (if (defaultScene.isPhoto) "• 上传脱敏画面、操作类型、模型和评价。后台可能将所选内容交给百炼图文复盘或 DeepSeek 文本分析。\n"
+                     else "• 仅上传上方局部裁剪图与编排参数，绝不上传整图或 API Key。\n") +
                         "• 仅用于后台评测优化编排策略，可在「我的 → 我的贡献记录」随时撤回删除。\n" +
                         "• 本月剩余配额：${inviteStatus.remainingQuota} / ${inviteStatus.quotaPerMonth}",
                     fontSize = 11.sp,

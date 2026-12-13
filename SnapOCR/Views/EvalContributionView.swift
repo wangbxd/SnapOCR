@@ -60,6 +60,7 @@ struct EvalContributionSheet: View {
         self.defaultOutcome = defaultOutcome
         self.sessionHistory = sessionHistory
         _sceneTag = State(initialValue: defaultScene)
+        _includeSessionHistory = State(initialValue: !defaultScene.isPhoto)
         _outcome = State(initialValue: defaultOutcome)
     }
 
@@ -68,14 +69,14 @@ struct EvalContributionSheet: View {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("在下方最小局部裁剪图上直接手指涂抹，可遮挡姓名、单号、价格等敏感信息；涂抹将同步应用到原图与修改后的图。")
+                        Text(defaultScene.isPhoto ? "将提交下方展示的画面，可能包含整图。请分别核对修改前后两张图，涂抹会同步遮挡相同位置。" : "在局部裁剪图上涂抹遮挡敏感信息，修改前后同步遮挡。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
 
                         if resultCrop != nil {
                             Picker("当前画布", selection: $previewTarget) {
-                                Text("原图（局部）").tag(0)
-                                Text("修改后（局部）").tag(1)
+                                Text("修改前").tag(0)
+                                Text("修改后").tag(1)
                             }
                             .pickerStyle(.segmented)
                         }
@@ -117,18 +118,18 @@ struct EvalContributionSheet: View {
                         }
 
                         if resultCrop != nil {
-                            Toggle("同时上传脱敏后的效果裁剪图（同步涂抹遮挡）", isOn: $includeResultCrop)
+                            Toggle("同时上传脱敏后的效果图（同步涂抹遮挡）", isOn: $includeResultCrop)
                                 .font(.caption)
                         }
                     }
                     .padding(.vertical, 4)
                 } header: {
-                    Text("1. 核对并涂抹敏感信息（仅上传局部裁剪）")
+                    Text("1. 核对并涂抹敏感信息")
                 }
 
                 Section("2. 标注场景与效果") {
                     Picker("场景分类", selection: $sceneTag) {
-                        ForEach(EvalSceneTag.allCases) { tag in
+                        ForEach(EvalSceneTag.allCases.filter { defaultScene.isPhoto ? $0 == defaultScene : !$0.isPhoto }) { tag in
                             Text(tag.displayName).tag(tag)
                         }
                     }
@@ -182,9 +183,9 @@ struct EvalContributionSheet: View {
                     }
                 }
 
-                Section("3. 隐私与授权说明（v0.6.1）") {
+                Section("3. 隐私与授权说明") {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("• 仅上传上方展示的最小局部裁剪图与本次编排参数，绝不上传整张原图、相册历史或您的 API Key。")
+                        Text(defaultScene.isPhoto ? "• 上传上方脱敏画面、操作类型、模型和评价。后台可能将所选内容交给百炼图文复盘或 DeepSeek 文本分析。" : "• 仅上传上方展示的最小局部裁剪图与本次编排参数，绝不上传整张原图、相册历史或您的 API Key。")
                         Text("• 样本仅用于 SnapOCR 后台批量评测与轻量提示词/参数优化，不训练大模型权重。")
                         Text("• 数据保留于加密私有桶，您可随时在「我的 → 我的贡献记录」一键撤回并永久删除云端图片。")
                         Text("• 本月剩余贡献配额：\(service.inviteStatus.remainingQuota) / \(service.inviteStatus.quotaPerMonth)")
@@ -245,7 +246,7 @@ struct EvalContributionSheet: View {
             .alert("感谢贡献", isPresented: $submittedSuccess) {
                 Button("完成") { dismiss() }
             } message: {
-                Text("脱敏局部样本已加密提交，您随时可在「我的 → 我的贡献记录」中查看或撤回。")
+                Text("脱敏样本已提交，您随时可在「我的 → 我的贡献记录」中查看或撤回。")
             }
         }
     }

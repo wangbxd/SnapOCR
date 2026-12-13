@@ -276,7 +276,7 @@ object EvalSampleService {
             put("outcome", outcome.rawValue)
             put("style_note", styleNote.trim().take(300))
             put("session_history", historyArr)
-            put("consent_version", "v0.6.1")
+            put("consent_version", if (sceneTag.isPhoto) "v0.7.1-photo" else "v0.6.1")
             put("status", "pending_review")
         }
         val (insertCode, _) = authManager.authorizedSupabaseRequest(

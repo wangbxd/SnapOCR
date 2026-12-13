@@ -17,7 +17,22 @@ enum class EvalSceneTag(val rawValue: String, val displayName: String) {
     CURVED_PACK("curved_pack", "曲面包装"),
     RECEIPT("receipt", "小票/票据"),
     SIGNAGE("signage", "招牌/艺术字"),
-    TRANSLATION("translation", "全图无痕译图");
+    TRANSLATION("translation", "全图无痕译图"),
+    PHOTO_REMOVE("photo_remove", "图片消除"),
+    PHOTO_REPLACE("photo_replace", "局部替换"),
+    PHOTO_BACKGROUND("photo_background", "更换背景"),
+    PHOTO_GLOBAL("photo_global", "整图精修"),
+    PHOTO_LOCAL("photo_local", "本地修图");
+
+    val isPhoto get() = rawValue.startsWith("photo_")
+    val photoPrompt get() = when (this) {
+        PHOTO_REMOVE -> "清除目标及残影，延续周围纹理、光照和透视。"
+        PHOTO_REPLACE -> "按要求替换目标，保持比例、阴影和边缘自然。"
+        PHOTO_BACKGROUND -> "保护主体边缘、细节和标识，保持背景光影协调。"
+        PHOTO_GLOBAL -> "基于当前版本继续编辑，保留此前已完成的修改及未指定内容。"
+        PHOTO_LOCAL -> "保留用户已确认的本地调整。"
+        else -> ""
+    }
 
     companion object {
         fun fromRaw(raw: String): EvalSceneTag? = entries.firstOrNull { it.rawValue == raw }
@@ -111,6 +126,13 @@ data class SceneAgentPolicy(
                 recommendedModels = listOf("doubao-seedream-4-5-251128", "qwen-image-edit-plus", "gpt-image-1"),
                 timeoutSeconds = 45
             )
+            EvalSceneTag.PHOTO_REMOVE,
+            EvalSceneTag.PHOTO_REPLACE,
+            EvalSceneTag.PHOTO_BACKGROUND,
+            EvalSceneTag.PHOTO_GLOBAL,
+            EvalSceneTag.PHOTO_LOCAL ->
+                SceneAgentPolicy(promptTemplate = scene.photoPrompt, cropMarginRatio = 0.33,
+                    featherRatio = 0.1, recommendedModels = emptyList(), timeoutSeconds = 50)
             EvalSceneTag.TRANSLATION -> SceneAgentPolicy(
                 promptTemplate = "将图中文字无痕翻译并替换为目标语言，自动适配原有排版区域、字体风格、配色与背景纹理，严禁改变画面主体。",
                 cropMarginRatio = 0.40,

@@ -4,7 +4,10 @@ import datetime as dt
 import unittest
 
 from auto_tune import (
+    ALLOWED_SCENES,
+    PHOTO_PROMPTS,
     PendingSample,
+    photo_baseline,
     build_multimodal_user_content,
     heuristic_tune_scene,
     next_policy_version,
@@ -14,6 +17,19 @@ from auto_tune import (
 
 
 class TestAutoTune(unittest.TestCase):
+    def test_photo_scenes_tune_independently_without_text_replacement(self):
+        self.assertNotIn("photo_local", ALLOWED_SCENES)
+        for tag in PHOTO_PROMPTS:
+            self.assertIn(tag, ALLOWED_SCENES)
+            baseline = photo_baseline(tag)
+            samples = [PendingSample(str(i), tag, "", "", "ai", "", "", outcome, "")
+                       for i, outcome in enumerate(("wrong_text", "style_mismatch", "failed"))]
+            result, _ = heuristic_tune_scene(tag, samples, baseline)
+            self.assertIn("非目标文字", result["prompt_template"])
+            self.assertIn("残影", result["prompt_template"])
+            self.assertNotIn("渲染目标文字", result["prompt_template"])
+            self.assertEqual(result["crop_margin_ratio"], baseline["crop_margin_ratio"])
+
     def test_sanitize_blocks_urls_keys_and_clamps_bounds(self):
         baseline = {
             "prompt_template": "安全基线提示词",
