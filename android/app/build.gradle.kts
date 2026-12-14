@@ -12,8 +12,8 @@ android {
         applicationId = "com.wangbxd.snapocr"
         minSdk = 24
         targetSdk = 35
-        versionCode = 29
-        versionName = "1.6.7"
+        versionCode = 30
+        versionName = "1.6.8"
         val phoneAuthEnabled = providers.environmentVariable("SNAPOCR_PHONE_AUTH_ENABLED").orNull == "true"
         buildConfigField("boolean", "PHONE_AUTH_ENABLED", phoneAuthEnabled.toString())
     }

@@ -559,6 +559,32 @@ object EvalSampleService {
             )
         )
 
+    suspend fun adminComparisonConfigs(auth: AuthManager): JSONArray =
+        JSONArray(comparisonRequest(auth, "snapocr_admin_comparison_configs", JSONObject()))
+
+    suspend fun adminUpsertComparisonConfig(
+        auth: AuthManager,
+        agent: String,
+        enabled: Boolean,
+        ceilingCny: Double,
+        totalCny: Double,
+        validDays: Int = 30,
+        manifestSha: String = ""
+    ): JSONObject {
+        val payload = JSONObject()
+            .put("p_agent", agent)
+            .put("p_enabled", enabled)
+            .put("p_ceiling_cny", ceilingCny)
+            .put("p_total_cny", totalCny)
+            .put("p_call_cny", 0.50)
+            .put("p_valid_days", validDays)
+            .put("p_timeout_seconds", 300)
+        if (manifestSha.trim().isNotEmpty()) {
+            payload.put("p_manifest_sha", manifestSha.trim())
+        }
+        return JSONObject(comparisonRequest(auth, "snapocr_admin_upsert_comparison_config", payload))
+    }
+
     private suspend fun comparisonRequest(auth: AuthManager, rpc: String, payload: JSONObject): String {
         val owner = auth.loadCurrentUser()?.id ?: error("请先登录管理员账号。")
         val (code, body) = auth.authorizedSupabaseRequest(

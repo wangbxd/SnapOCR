@@ -487,6 +487,43 @@ def test_v077():
     print("PostgreSQL V0.7.7 admin AI config tests passed")
 
 
+def test_v078():
+    run(migration("*v078_admin_comparison_config.sql"))
+    admin_uid = "00000000-0000-0000-0000-000000000001"
+    other_uid = "00000000-0000-0000-0000-000000000002"
+
+    # Non-admin blocked.
+    run("select set_config('app.uid',%s,false)", (other_uid,))
+    try:
+        one("select snapocr_admin_comparison_configs()")
+        raise AssertionError("non-admin read comparison configs")
+    except psycopg.errors.InsufficientPrivilege:
+        pass
+
+    run("select set_config('app.uid',%s,false)", (admin_uid,))
+    # Save CNY budget while keeping switch OFF (placeholder SHA allowed when disabled).
+    run("delete from snapocr_comparison_config where agent='text'")
+    cfgs = one("select snapocr_admin_comparison_configs()")
+    t_cfg = next(c for c in cfgs if c["agent"] == "text")
+    assert t_cfg["enabled"] is False and t_cfg["ceiling_microcny"] == 18_000_000
+
+    res_off = one("select snapocr_admin_upsert_comparison_config('text', false, 20, 50, 0.50, 30, '', null, 300)")
+    assert res_off["enabled"] is False and res_off["ceiling_microcny"] == 20_000_000 and res_off["total_microcny"] == 50_000_000
+
+    # Turning ON without valid 64-hex SHA MUST fail.
+    try:
+        one("select snapocr_admin_upsert_comparison_config('text', true, 20, 50, 0.50, 30, '', null, 300)")
+        raise AssertionError("enabled without manifest_sha")
+    except psycopg.errors.RaiseException:
+        pass
+
+    # Turning ON with valid 64-hex SHA succeeds and converts CNY -> microcny.
+    valid_sha = "a" * 64
+    res_on = one("select snapocr_admin_upsert_comparison_config('text', true, 18, 36, 0.50, 45, %s, 'mobile-test', 300)", (valid_sha,))
+    assert res_on["enabled"] is True and res_on["ceiling_microcny"] == 18_000_000 and res_on["total_microcny"] == 36_000_000
+    print("PostgreSQL V0.7.8 admin comparison config tests passed")
+
+
 try:
     setup()
     test()
@@ -494,6 +531,7 @@ try:
     test_v075()
     test_v076()
     test_v077()
+    test_v078()
 except Exception as exc:
     import traceback
     tb = traceback.format_exc()

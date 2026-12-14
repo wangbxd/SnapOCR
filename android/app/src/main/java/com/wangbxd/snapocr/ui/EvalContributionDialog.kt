@@ -1052,19 +1052,80 @@ private fun AgentComparisonDialog(auth: AuthManager, head: LearningHead, close: 
     val scope = rememberCoroutineScope()
     var reports by remember { mutableStateOf<List<JSONObject>?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
+    var infoMsg by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var switchEnabled by remember { mutableStateOf(false) }
+    var ceilingCnyText by remember { mutableStateOf(if (head.agent == "photo") "12" else "18") }
+    var totalCnyText by remember { mutableStateOf(if (head.agent == "photo") "12" else "18") }
+    var validDaysText by remember { mutableStateOf("30") }
+    var manifestSha by remember { mutableStateOf("") }
+    var savingConfig by remember { mutableStateOf(false) }
 
     suspend fun reload() {
         runCatching { EvalSampleService.comparisonReports(auth, head.agent).comparisonRows() }
             .onSuccess { reports = it; problem = null }
             .onFailure { problem = it.message }
+        runCatching { EvalSampleService.adminComparisonConfigs(auth).comparisonRows().firstOrNull { it.optString("agent") == head.agent } }
+            .onSuccess { cfg ->
+                if (cfg != null) {
+                    switchEnabled = cfg.optBoolean("enabled", false)
+                    ceilingCnyText = String.format(Locale.US, "%.2f", cfg.optLong("ceiling_microcny", 18_000_000L) / 1_000_000.0)
+                    totalCnyText = String.format(Locale.US, "%.2f", cfg.optLong("total_microcny", 18_000_000L) / 1_000_000.0)
+                    manifestSha = cfg.optString("manifest_sha", "")
+                }
+            }
     }
 
     LaunchedEffect(head.agent) { reload() }
     if (selected == null) {
         AlertDialog(onDismissRequest = close, title = { Text("对照实测与审核") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                infoMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFF16A34A)) }
                 problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("实测总开关与预算上限（人民币元）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = switchEnabled, enabled = !savingConfig, onCheckedChange = { switchEnabled = it })
+                        Text("开启百炼生图对照实测", fontSize = 12.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(value = ceilingCnyText, onValueChange = { ceilingCnyText = it }, label = { Text("单批上限(元)") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = totalCnyText, onValueChange = { totalCnyText = it }, label = { Text("总上限(元)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    OutlinedTextField(value = validDaysText, onValueChange = { validDaysText = it }, label = { Text("有效天数(1-365)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = manifestSha, onValueChange = { manifestSha = it }, label = { Text("64位固定集SHA-256(开启必填)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Button(
+                        enabled = !savingConfig,
+                        onClick = {
+                            val ceiling = ceilingCnyText.trim().toDoubleOrNull()
+                            val total = totalCnyText.trim().toDoubleOrNull()
+                            val days = validDaysText.trim().toIntOrNull() ?: 30
+                            if (ceiling == null || total == null || ceiling <= 0 || total < ceiling) {
+                                problem = "请输入有效预算（总上限须 ≥ 单批上限且 > 0）。"
+                                return@Button
+                            }
+                            savingConfig = true; infoMsg = null; problem = null
+                            scope.launch {
+                                runCatching {
+                                    EvalSampleService.adminUpsertComparisonConfig(
+                                        auth, head.agent, switchEnabled, ceiling, total, days.coerceIn(1, 365), manifestSha
+                                    )
+                                }.onSuccess {
+                                    infoMsg = if (switchEnabled) "已开启实测并保存预算上限。" else "已关闭实测并保存预算配置。"
+                                    reload()
+                                }.onFailure { problem = it.message }
+                                savingConfig = false
+                            }
+                        }
+                    ) { Text("保存实测开关与预算", fontSize = 12.sp) }
+                }
                 if (reports == null && problem == null) CircularProgressIndicator()
                 if (reports?.isEmpty() == true) Text("暂无实测。授权与预算配置完成后，后台会自动领取草稿。")
                 reports.orEmpty().forEach { report ->

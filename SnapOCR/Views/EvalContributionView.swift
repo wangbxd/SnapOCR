@@ -1183,13 +1183,54 @@ private struct AgentComparisonReportsView: View {
     @ObservedObject private var auth = AuthManager.shared
     @State private var reports: [AgentComparisonReport] = []
     @State private var problem: String?
+    @State private var infoMessage: String?
     @State private var loaded = false
     @State private var confirmTrial: String?
+    @State private var switchEnabled = false
+    @State private var ceilingCnyText = "18"
+    @State private var totalCnyText = "18"
+    @State private var validDays = 30
+    @State private var manifestSha = ""
+    @State private var savingConfig = false
 
     var body: some View {
         NavigationStack {
             List {
-                if let problem { Text(problem).foregroundStyle(.red) }
+                if let infoMessage { Text(infoMessage).font(.caption).foregroundStyle(Color.green) }
+                if let problem { Text(problem).foregroundStyle(Color.red) }
+
+                Section("实测总开关与预算上限（人民币）") {
+                    Toggle("开启百炼生图对照实测", isOn: $switchEnabled)
+                    HStack {
+                        Text("单批上限（元）").font(.footnote)
+                        Spacer()
+                        TextField("18", text: $ceilingCnyText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 90)
+                    }
+                    HStack {
+                        Text("累计总上限（元）").font(.footnote)
+                        Spacer()
+                        TextField("30", text: $totalCnyText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 90)
+                    }
+                    Stepper("授权有效天数：\(validDays) 天", value: $validDays, in: 1...365)
+                        .font(.footnote)
+                    TextField("64 位固定集 SHA-256（开启实测时必填）", text: $manifestSha)
+                        .font(.caption)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    Button("保存实测开关与预算") {
+                        saveComparisonConfig()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(savingConfig)
+                }
+
                 if !loaded { ProgressView() }
                 if loaded && reports.isEmpty { Text("暂无实测。授权与预算配置完成后，后台会自动领取草稿。") }
                 ForEach(reports) { report in
@@ -1246,12 +1287,49 @@ private struct AgentComparisonReportsView: View {
 
     private func load() async {
         do {
-            reports = try await EvalSampleService.shared.comparisonReports(agent: head.agent)
+            async let r = EvalSampleService.shared.comparisonReports(agent: head.agent)
+            async let cfgs = EvalSampleService.shared.fetchAdminComparisonConfigs()
+            reports = try await r
+            if let cfg = try? await cfgs.first(where: { $0.agent == head.agent }) {
+                switchEnabled = cfg.enabled
+                ceilingCnyText = String(format: "%.2f", Double(cfg.ceilingMicrocny) / 1_000_000.0)
+                totalCnyText = String(format: "%.2f", Double(cfg.totalMicrocny) / 1_000_000.0)
+                manifestSha = cfg.manifestSha
+            }
             problem = nil
         } catch {
             problem = error.localizedDescription
         }
         loaded = true
+    }
+
+    private func saveComparisonConfig() {
+        guard let ceiling = Double(ceilingCnyText.trimmingCharacters(in: .whitespaces)),
+              let total = Double(totalCnyText.trimmingCharacters(in: .whitespaces)),
+              ceiling > 0, total >= ceiling else {
+            problem = "请输入有效的人民币预算（总上限须 ≥ 单批上限且 > 0）。"
+            return
+        }
+        savingConfig = true
+        infoMessage = nil
+        problem = nil
+        Task {
+            defer { savingConfig = false }
+            do {
+                try await EvalSampleService.shared.upsertAdminComparisonConfig(
+                    agent: head.agent,
+                    enabled: switchEnabled,
+                    ceilingCny: ceiling,
+                    totalCny: total,
+                    validDays: validDays,
+                    manifestSha: manifestSha
+                )
+                infoMessage = switchEnabled ? "已开启实测并保存预算上限（¥\(ceilingCnyText) / 总 ¥\(totalCnyText)）。" : "已关闭实测并保存预算配置。"
+                await load()
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
     }
 
     private func cny(_ units: Int) -> String {

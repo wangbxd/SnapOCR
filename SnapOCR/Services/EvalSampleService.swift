@@ -821,6 +821,37 @@ extension EvalSampleService {
         ])
     }
 
+    func fetchAdminComparisonConfigs() async throws -> [AdminComparisonConfigItem] {
+        let data = try await comparisonRequest("snapocr_admin_comparison_configs", [:])
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode([AdminComparisonConfigItem].self, from: data)
+    }
+
+    func upsertAdminComparisonConfig(
+        agent: String,
+        enabled: Bool,
+        ceilingCny: Double,
+        totalCny: Double,
+        validDays: Int = 30,
+        manifestSha: String = ""
+    ) async throws {
+        var payload: [String: Any] = [
+            "p_agent": agent,
+            "p_enabled": enabled,
+            "p_ceiling_cny": ceilingCny,
+            "p_total_cny": totalCny,
+            "p_call_cny": 0.50,
+            "p_valid_days": validDays,
+            "p_timeout_seconds": 300
+        ]
+        let trimmedSha = manifestSha.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSha.isEmpty {
+            payload["p_manifest_sha"] = trimmedSha
+        }
+        _ = try await comparisonRequest("snapocr_admin_upsert_comparison_config", payload)
+    }
+
     private func comparisonRequest(_ rpc: String, _ payload: [String: Any]) async throws -> Data {
         let auth = AuthManager.shared
         guard let user = auth.currentUser, user.isCloudVerified else {
@@ -979,4 +1010,19 @@ struct AdminBackendAIConfig: Decodable {
     let textSecretMask: String
     let vaultAvailable: Bool
     let revision: String
+}
+
+struct AdminComparisonConfigItem: Decodable, Identifiable {
+    let agent: String
+    let configured: Bool
+    let enabled: Bool
+    let manifestSha: String
+    let approvalRef: String
+    let expiresAt: String?
+    let ceilingMicrocny: Int
+    let totalMicrocny: Int
+    let callMicrocny: Int
+    let model: String
+    let timeoutSeconds: Int
+    var id: String { agent }
 }
