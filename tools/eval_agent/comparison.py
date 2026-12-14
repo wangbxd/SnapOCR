@@ -14,6 +14,7 @@ import subprocess
 import time
 from collections import Counter
 from urllib.error import HTTPError
+from uuid import uuid4
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 import numpy as np
@@ -257,7 +258,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def openai_edit(api_key, timeout, prepared):
+def openai_edit(api_key, timeout, prepared, request_id):
     canvas, mask, prompt, *_ = prepared
     boundary = hashlib.sha256(os.urandom(32)).hexdigest()
     fields = {"model": MODEL, "size": "1024x1024", "quality": "medium", "n": "1",
@@ -272,7 +273,7 @@ def openai_edit(api_key, timeout, prepared):
                         'Content-Type: image/png\r\n\r\n'.encode() + png(image) + b"\r\n")
     body.append(("--" + boundary + "--\r\n").encode())
     request = Request("https://api.openai.com/v1/images/edits", data=b"".join(body),
-                      headers={"Authorization": f"Bearer {api_key}",
+                      headers={"Authorization": f"Bearer {api_key}", "X-Client-Request-Id": str(request_id),
                                "Content-Type": f"multipart/form-data; boundary={boundary}"})
     started = time.monotonic()
     try:
@@ -336,7 +337,7 @@ def claim(db, cfg, set_name, cases):
         return job, {row["version"]: row["policy_json"] for row in policies}
 
 
-def reserve(db, cfg, job, sample, side):
+def reserve(db, cfg, job, sample, side, request_id):
     with db.transaction():
         head = db.execute("select live,draft,trial from public.snapocr_agent_heads where agent=%s for share",
                           (job["agent"],)).fetchone()
@@ -353,8 +354,9 @@ def reserve(db, cfg, job, sample, side):
             returning id""", (cfg["call_microusd"], job["id"], cfg["call_microusd"])).fetchone()
         if not touched:
             return "budget"
-        db.execute("insert into public.snapocr_comparison_calls(batch,sample,side,reserved_microusd) values(%s,%s,%s,%s)",
-                   (job["id"], sample, side, cfg["call_microusd"]))
+        db.execute("""insert into public.snapocr_comparison_calls
+                   (batch,sample,side,reserved_microusd,client_request_id) values(%s,%s,%s,%s,%s)""",
+                   (job["id"], sample, side, cfg["call_microusd"], request_id))
         return None
 
 
@@ -390,11 +392,12 @@ def process(db, cfg, job, policies, cases, generate, recognize):
             except (KeyError, TypeError, ValueError, OverflowError):
                 missing = True
                 break
-            stop = reserve(db, cfg, job, sample, side)
+            client_request_id = uuid4()
+            stop = reserve(db, cfg, job, sample, side, client_request_id)
             if stop:
                 break
             try:
-                request_id, payload = generate(cfg["timeout_seconds"], prepared)
+                request_id, payload = generate(cfg["timeout_seconds"], prepared, client_request_id)
             except (OSError, ValueError, TimeoutError):
                 # An upstream request may have been billed. Never replay the debit.
                 stop = "uncertain"
@@ -488,7 +491,7 @@ def main():
     while True:
         try:
             with open_db(os.environ["SUPABASE_DB_URL"]) as connection:
-                poll(connection, args.pack_dir, lambda timeout, prepared: openai_edit(key, timeout, prepared))
+                poll(connection, args.pack_dir, lambda timeout, prepared, request_id: openai_edit(key, timeout, prepared, request_id))
         except Exception as error:
             # Request errors and fixture contents may contain sensitive material.
             print(f"Comparison worker: {type(error).__name__}", flush=True)

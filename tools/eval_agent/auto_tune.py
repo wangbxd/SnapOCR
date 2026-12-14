@@ -393,8 +393,8 @@ def run_auto_tune(
 
     if not 1 <= daily_cap <= 500:
         raise ValueError("Invalid daily batch budget")
-    if target_stage not in {"draft", "canary_invited"}:
-        raise ValueError("Auto-tune may only publish to 'draft' or 'canary_invited', never directly to 'production'.")
+    if target_stage != "draft":
+        raise ValueError("Auto-tune only creates drafts; promotion requires a reviewed comparison.")
 
     ssl_ctx = database_ssl_context()
     conn = pg8000.native.Connection(**parse_db_url(db_url), ssl_context=ssl_ctx)
@@ -567,9 +567,8 @@ def run_auto_tune(
                 rollback=base_version,
                 notes=notes,
             )
-            pointer = "trial" if target_stage == "canary_invited" else "draft"
-            changed = conn.run(f"""
-                update public.snapocr_agent_heads h set {pointer}=:candidate, revision=gen_random_uuid()
+            changed = conn.run("""
+                update public.snapocr_agent_heads h set draft=:candidate, revision=gen_random_uuid()
                 from public.snapocr_learning q where q.agent=h.agent and q.scene=:scene
                   and q.state='running' and q.token=:token and h.revision=:revision
                   and h.draft is null and h.trial is null
@@ -577,12 +576,6 @@ def run_auto_tune(
             """, candidate=candidate_version, scene=scene, token=token, revision=revision)
             if not changed:
                 raise RuntimeError("Stale Agent version or expired job")
-            if pointer == "trial":
-                conn.run("""
-                    update public.snapocr_agent_policies set rollout_stage='rolled_back'
-                    where version=:base and not exists(
-                      select 1 from public.snapocr_agent_heads where live=:base or trial=:base)
-                """, base=expected_base)
             diff_payload = {
                 "agent": changed[0][0],
                 "threshold": min_samples,
@@ -630,7 +623,7 @@ def run_auto_tune(
                 cnt=len(consumed_ids),
                 summary=notes,
                 diff=json.dumps(diff_payload, ensure_ascii=False),
-                st="published_canary" if target_stage == "canary_invited" else "published_draft",
+                st="published_draft",
             )
             for sid in consumed_ids:
                 conn.run(

@@ -92,7 +92,7 @@ def test():
     run("rollback")
     photo_rev=head('photo')
     with patch.object(auto_tune,'database_ssl_context',return_value=False):
-        outcome=auto_tune.run_auto_tune(url, target_stage='canary_invited')
+        outcome=auto_tune.run_auto_tune(url)
         assert outcome['consumed_sample_count']==2
         assert not auto_tune.run_auto_tune(url)['triggered']
     version=outcome['candidate_version']
@@ -103,6 +103,7 @@ def test():
     except psycopg.errors.InsufficientPrivilege:
         pass
     run('insert into snapocr_eval_invites(user_id) values(auth.uid())')
+    update('text','trial',version,head('text'))
     assert version in one("select snapocr_get_active_policy()")['version']
     loaded=one("select snapocr_get_active_policy()")['version']
     for rating in (1,-1,0,1):
@@ -193,8 +194,9 @@ def test_v074():
             run("""update snapocr_comparison_config set enabled=true, ceiling_microusd=%s where agent='photo'""",
                 (200 if expected == "budget" else 500,))
 
-            def generate(timeout, prepared):
+            def generate(timeout, prepared, request_id):
                 assert timeout == 15
+                assert one("select count(*) from snapocr_comparison_calls where client_request_id=%s", (request_id,)) == 1
                 calls.append(prepared)
                 if expected == "uncertain":
                     raise TimeoutError

@@ -70,6 +70,7 @@ create table public.snapocr_comparison_calls (
  reserved_microusd bigint not null check(reserved_microusd > 0),
  started_at timestamptz not null default now(),
  acknowledged_at timestamptz,
+ client_request_id uuid not null unique,
  request_id text,
  usage jsonb,
  estimated_microusd bigint check(estimated_microusd >= 0),

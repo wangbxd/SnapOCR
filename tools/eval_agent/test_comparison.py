@@ -85,10 +85,11 @@ class ComparisonTests(unittest.TestCase):
             response.headers = {"x-request-id": "test"}
             payload = {"data": [{"b64_json": base64.b64encode(b"test").decode()}]}
             response.read1.side_effect = [json.dumps(payload).encode(), b""]
-            self.assertEqual(comparison.openai_edit("synthetic-key", 15, prepared), ("test", payload))
+            self.assertEqual(comparison.openai_edit("synthetic-key", 15, prepared, "fixture-request"), ("test", payload))
             requestor.open.assert_called_once()
             request = requestor.open.call_args.args[0]
             self.assertEqual(request.full_url, "https://api.openai.com/v1/images/edits")
+            self.assertEqual(request.get_header("X-client-request-id"), "fixture-request")
             for value in (comparison.MODEL, "1024x1024", 'name="mask"', 'name="n"\r\n\r\n1'):
                 self.assertIn(value.encode(), request.data)
 
