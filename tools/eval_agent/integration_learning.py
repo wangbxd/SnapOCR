@@ -366,11 +366,88 @@ def test_v075():
     print("PostgreSQL V0.7.5 memory tests passed")
 
 
+def test_v076():
+    run(migration("*v076_hybrid_review.sql"))
+    admin_uid = "00000000-0000-0000-0000-000000000001"
+    other_uid = "00000000-0000-0000-0000-000000000002"
+    run("select set_config('app.uid',%s,false)", (other_uid,))
+
+    # 1. Non-admin blocked from hybrid overview & actions.
+    try:
+        one("select snapocr_admin_hybrid_overview()")
+        raise AssertionError("non-admin read hybrid overview")
+    except psycopg.errors.InsufficientPrivilege:
+        pass
+
+    run("select set_config('app.uid',%s,false)", (admin_uid,))
+    overview = one("select snapocr_admin_hybrid_overview()")
+    text_cfg = next(c for c in overview["configs"] if c["agent"] == "text")
+    assert text_cfg["global_sample_threshold"] == 100
+
+    # 2. Text Agent reaches 99 -> 100 triggers global review; Photo Agent stays untouched.
+    run("update snapocr_hybrid_config set learned_since_global=99, total_learned_samples=99 where agent='text'")
+    s100 = one("""insert into snapocr_eval_samples(id,user_id,scene_tag,source_crop_path,outcome,allow_memory_reuse)
+                  values(gen_random_uuid(),%s,'document','synthetic','success',true) returning id""", (admin_uid,))
+    res = one("select snapocr_credit_learned_samples('text', array[%s::uuid])", (s100,))
+    assert res["credited"] == 1 and res["learned_since_global"] == 100 and res["global_run_id"] is not None
+    assert one("select learned_since_global from snapocr_hybrid_config where agent='photo'") == 0
+
+    # Re-crediting the same sample_id does NOT double count.
+    dup = one("select snapocr_credit_learned_samples('text', array[%s::uuid])", (s100,))
+    assert dup["credited"] == 0 and dup["learned_since_global"] == 100
+
+    # 3. 4 new samples arrive DURING global review; completion preserves 4, failure does NOT reset.
+    mid_ids = [
+        one("""insert into snapocr_eval_samples(id,user_id,scene_tag,source_crop_path,outcome,allow_memory_reuse)
+               values(gen_random_uuid(),%s,'document','synthetic','success',true) returning id""", (admin_uid,))
+        for _ in range(4)
+    ]
+    mid_res = one("select snapocr_credit_learned_samples('text', %s::uuid[])", (mid_ids,))
+    assert mid_res["credited"] == 4 and mid_res["learned_since_global"] == 104
+
+    run("select snapocr_finish_review_run(%s::uuid, 'completed', '2026.12.9', '')", (res["global_run_id"],))
+    assert one("select learned_since_global from snapocr_hybrid_config where agent='text'") == 4
+
+    # Manual global review preview + trigger + failure preserves count.
+    rev = one("select revision from snapocr_hybrid_config where agent='text'")
+    preview = one("select snapocr_admin_hybrid_action('preview_manual_global','text',%s,'{}'::jsonb)", (rev,))
+    assert preview["learned_since_global"] == 4 and preview["estimated_microcny"] > 0
+    manual = one("select snapocr_admin_hybrid_action('trigger_manual_global','text',%s,'{}'::jsonb)", (rev,))
+    run("select snapocr_finish_review_run(%s::uuid, 'failed', null, 'timeout')", (manual["run_id"],))
+    assert one("select learned_since_global from snapocr_hybrid_config where agent='text'") == 4
+
+    # 4. Special review deduplicates same-session retries, triggers once for 3 independent cases.
+    for i in range(4):
+        sid = one("""insert into snapocr_eval_samples(id,user_id,scene_tag,source_crop_path,outcome,allow_memory_reuse)
+                     values(gen_random_uuid(),%s,'photo_background','synthetic','style_mismatch',true) returning id""", (admin_uid,))
+        run("""insert into snapocr_failure_memories(sample_id,owner_user_id,agent,scene,session_key,failure_type,attribution,title,failure_summary,guard_rule)
+               values(%s,%s,'photo','photo_background','same-session','mis_edit','correction','误删标志','同会话重试','保护绿色标志')""", (sid, admin_uid))
+    assert one("select snapocr_check_special_review('photo','photo_background','mis_edit')") is None
+
+    for i in range(2):
+        sid = one("""insert into snapocr_eval_samples(id,user_id,scene_tag,source_crop_path,outcome,allow_memory_reuse)
+                     values(gen_random_uuid(),%s,'photo_background','synthetic','style_mismatch',true) returning id""", (admin_uid,))
+        run("""insert into snapocr_failure_memories(sample_id,owner_user_id,agent,scene,session_key,failure_type,attribution,title,failure_summary,guard_rule)
+               values(%s,%s,'photo','photo_background',%s,'mis_edit','correction','误删标志','独立案例','保护绿色标志')""", (sid, admin_uid, f'indep-{i}'))
+    sp_run_1 = one("select snapocr_check_special_review('photo','photo_background','mis_edit')")
+    sp_run_2 = one("select snapocr_check_special_review('photo','photo_background','mis_edit')")
+    assert sp_run_1 is not None and sp_run_1 == sp_run_2
+
+    # 5. Withdrawing a source sample invalidates the affected core summary.
+    run("""insert into snapocr_core_summaries(agent,version,status,baseline_policy,summary_text,protection_rules,source_sample_ids)
+           values('text',1,'active','2026.12.1','保护文档排版','["保护原行距"]'::jsonb,array[%s::uuid])""", (s100,))
+    run("update snapocr_eval_samples set status='withdrawn' where id=%s", (s100,))
+    assert one("select status from snapocr_core_summaries where agent='text' and version=1") == "invalidated"
+    assert one("select needs_regeneration from snapocr_core_summaries where agent='text' and version=1") is True
+    print("PostgreSQL V0.7.6 hybrid learning tests passed")
+
+
 try:
     setup()
     test()
     test_v074()
     test_v075()
+    test_v076()
 except Exception as exc:
     import traceback
     tb = traceback.format_exc()

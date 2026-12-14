@@ -782,6 +782,26 @@ extension EvalSampleService {
         AgentPolicyStore.shared.invalidateMemoryCache()
     }
 
+    func fetchAdminHybridOverview() async throws -> AdminHybridOverview {
+        let response = try await comparisonRequest("snapocr_admin_hybrid_overview", [:])
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(AdminHybridOverview.self, from: response)
+    }
+
+    func performAdminHybridAction(action: String, agent: String, revision: String, payload: [String: Any] = [:]) async throws -> Data {
+        try await comparisonRequest("snapocr_admin_hybrid_action", [
+            "p_action": action, "p_agent": agent, "p_revision": revision, "p_payload": payload
+        ])
+    }
+
+    func previewManualGlobalReview(agent: String, revision: String) async throws -> AdminHybridManualPreview {
+        let data = try await performAdminHybridAction(action: "preview_manual_global", agent: agent, revision: revision)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(AdminHybridManualPreview.self, from: data)
+    }
+
     private func comparisonRequest(_ rpc: String, _ payload: [String: Any]) async throws -> Data {
         let auth = AuthManager.shared
         guard let user = auth.currentUser, user.isCloudVerified else {
@@ -861,4 +881,64 @@ struct AdminMemoryOverview: Decodable {
     let uncertainAttributions: [UncertainAttribution]
     let memories: [CaseMemoryItem]
     let recentCleanups: [CleanupLogItem]
+}
+
+struct AdminHybridOverview: Decodable {
+    struct Config: Decodable, Identifiable {
+        let agent: String
+        let historyRetrievalEnabled: Bool
+        let specialReviewEnabled: Bool
+        let globalReviewEnabled: Bool
+        let successRefLimit: Int
+        let failureRefLimit: Int
+        let specialWindowDays: Int
+        let specialRepeatThreshold: Int
+        let specialCooldownHours: Int
+        let globalSampleThreshold: Int
+        let learnedSinceGlobal: Int
+        let totalLearnedSamples: Int
+        let lastGlobalReviewAt: String?
+        let revision: String
+        let activeFailureCount: Int
+        let summaryVersion: Int?
+        let summaryNeedsRegen: Bool
+        var id: String { agent }
+    }
+
+    struct ReviewRun: Decodable, Identifiable {
+        let id: String
+        let agent: String
+        let mode: String
+        let triggerReasons: [String]
+        let targetScenes: [String]
+        let baselineVersion: String
+        let candidateVersion: String?
+        let status: String
+        let newSampleCount: Int
+        let successRefCount: Int
+        let failureRefCount: Int
+        let rangeEndLearned: Int
+        let estimatedMicrocny: Int
+        let blockReason: String
+        let createdAt: String
+
+        var modeLabel: String {
+            switch mode {
+            case "global": return "全局复盘"
+            case "special": return "专项复盘"
+            default: return "混合增量"
+            }
+        }
+    }
+
+    let configs: [Config]
+    let runs: [ReviewRun]
+}
+
+struct AdminHybridManualPreview: Decodable {
+    let agent: String
+    let scenes: [String]
+    let learnedSinceGlobal: Int
+    let globalSampleThreshold: Int
+    let estimatedMicrocny: Int
 }

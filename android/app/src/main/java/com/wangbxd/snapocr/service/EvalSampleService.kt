@@ -517,6 +517,27 @@ object EvalSampleService {
         AgentPolicyStore.invalidateAllMemoryCaches()
     }
 
+    suspend fun adminHybridOverview(auth: AuthManager): JSONObject =
+        JSONObject(comparisonRequest(auth, "snapocr_admin_hybrid_overview", JSONObject()))
+
+    suspend fun adminHybridAction(
+        auth: AuthManager,
+        action: String,
+        agent: String,
+        revision: String,
+        payload: JSONObject = JSONObject()
+    ): JSONObject = JSONObject(
+        comparisonRequest(
+            auth,
+            "snapocr_admin_hybrid_action",
+            JSONObject()
+                .put("p_action", action)
+                .put("p_agent", agent)
+                .put("p_revision", revision)
+                .put("p_payload", payload)
+        )
+    )
+
     private suspend fun comparisonRequest(auth: AuthManager, rpc: String, payload: JSONObject): String {
         val owner = auth.loadCurrentUser()?.id ?: error("请先登录管理员账号。")
         val (code, body) = auth.authorizedSupabaseRequest(

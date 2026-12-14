@@ -909,6 +909,7 @@ private data class LearningChange(val subject: String, val revision: String, val
 private fun LearningCenter(auth: AuthManager, data: AdminOverviewData, enabled: Boolean, save: (LearningChange) -> Unit) {
     var comparisonHead by remember { mutableStateOf<LearningHead?>(null) }
     var memoryAgent by remember { mutableStateOf<String?>(null) }
+    var hybridAgent by remember { mutableStateOf<String?>(null) }
     var confirmation by remember { mutableStateOf<LearningChange?>(null) }
     if (data.heads.isEmpty()) Text("学习中心尚未连接，请检查后台版本并刷新。")
     data.heads.forEach { head ->
@@ -933,9 +934,10 @@ private fun LearningCenter(auth: AuthManager, data: AdminOverviewData, enabled: 
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(enabled = enabled, onClick = { comparisonHead = head }) { Text("对照实测与审核") }
-                TextButton(enabled = enabled, onClick = { memoryAgent = head.agent }) { Text("经验记忆与归因") }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(enabled = enabled, onClick = { comparisonHead = head }) { Text("对照实测", fontSize = 12.sp) }
+                TextButton(enabled = enabled, onClick = { memoryAgent = head.agent }) { Text("记忆归因", fontSize = 12.sp) }
+                TextButton(enabled = enabled, onClick = { hybridAgent = head.agent }) { Text("混合复盘", fontSize = 12.sp) }
             }
             val trial = head.trial
             if (trial != null) {
@@ -968,6 +970,9 @@ private fun LearningCenter(auth: AuthManager, data: AdminOverviewData, enabled: 
     }
     memoryAgent?.let { agent ->
         AdminMemoryCenterDialog(auth = auth, agent = agent, close = { memoryAgent = null })
+    }
+    hybridAgent?.let { agent ->
+        AdminHybridReviewDialog(auth = auth, agent = agent, close = { hybridAgent = null })
     }
     confirmation?.let { change ->
         AlertDialog(onDismissRequest = { confirmation = null }, title = { Text("确认更改") },
@@ -1376,4 +1381,167 @@ private fun AdminMemoryCenterDialog(auth: AuthManager, agent: String, close: () 
             TextButton(onClick = close) { Text("关闭") }
         }
     )
+}
+
+@Composable
+private fun AdminHybridReviewDialog(auth: AuthManager, agent: String, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var overview by remember { mutableStateOf<JSONObject?>(null) }
+    var manualPreview by remember { mutableStateOf<JSONObject?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    val title = if (agent == "photo") "图片 Agent" else "文字 Agent"
+
+    fun reload() {
+        scope.launch {
+            runCatching { EvalSampleService.adminHybridOverview(auth) }
+                .onSuccess { overview = it; errorMsg = null }
+                .onFailure { errorMsg = it.message }
+        }
+    }
+
+    fun runAction(action: String, revision: String, payload: JSONObject = JSONObject()) {
+        busy = true
+        errorMsg = null
+        scope.launch {
+            runCatching { EvalSampleService.adminHybridAction(auth, action, agent, revision, payload) }
+                .onSuccess { reload() }
+                .onFailure { errorMsg = it.message }
+            busy = false
+        }
+    }
+
+    LaunchedEffect(agent) { reload() }
+
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("$title · 混合学习与复盘") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                errorMsg?.let { Text(it, fontSize = 12.sp, color = Color.Red) }
+                val root = overview
+                val cfg = root?.optJSONArray("configs").comparisonRows().firstOrNull { it.optString("agent") == agent }
+                if (cfg == null) {
+                    Text("正在加载混合学习配置…", fontSize = 12.sp)
+                } else {
+                    val rev = cfg.optString("revision")
+                    val learned = cfg.optInt("learned_since_global", 0)
+                    val threshold = cfg.optInt("global_sample_threshold", 100).coerceAtLeast(1)
+                    val totalLearned = cfg.optInt("total_learned_samples", 0)
+                    val summaryVer = if (cfg.isNull("summary_version")) "冷启动（暂无）" else "v${cfg.optInt("summary_version")}"
+                    val needsRegen = if (cfg.optBoolean("summary_needs_regen", false)) " · 待重建" else ""
+
+                    Text("全局复盘进度：$learned / $threshold（历史总计 $totalLearned 条）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    LinearProgressIndicator(
+                        progress = { (learned.toFloat() / threshold.toFloat()).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("核心摘要：$summaryVer$needsRegen · 典型失败库 ${cfg.optInt("active_failure_count")} 条", fontSize = 11.sp, color = Color.Gray)
+
+                    val histOn = cfg.optBoolean("history_retrieval_enabled", true)
+                    val specOn = cfg.optBoolean("special_review_enabled", true)
+                    val globOn = cfg.optBoolean("global_review_enabled", true)
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = histOn, enabled = !busy, onCheckedChange = {
+                            runAction("update_config", rev, JSONObject().put("history_retrieval_enabled", it))
+                        })
+                        Text("历史经验检索（成功 ${cfg.optInt("success_ref_limit")} / 失败 ${cfg.optInt("failure_ref_limit")}）", fontSize = 11.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = specOn, enabled = !busy, onCheckedChange = {
+                            runAction("update_config", rev, JSONObject().put("special_review_enabled", it))
+                        })
+                        Text("专项复盘（${cfg.optInt("special_window_days")} 天内满 ${cfg.optInt("special_repeat_threshold")} 独立案例）", fontSize = 11.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = globOn, enabled = !busy, onCheckedChange = {
+                            runAction("update_config", rev, JSONObject().put("global_review_enabled", it))
+                        })
+                        Text("全局复盘（满 $threshold 条新样本自动触发）", fontSize = 11.sp)
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            enabled = !busy && globOn,
+                            onClick = {
+                                busy = true
+                                scope.launch {
+                                    runCatching { EvalSampleService.adminHybridAction(auth, "preview_manual_global", agent, rev) }
+                                        .onSuccess { manualPreview = it; errorMsg = null }
+                                        .onFailure { errorMsg = it.message }
+                                    busy = false
+                                }
+                            }
+                        ) { Text("手动全局复盘预览", fontSize = 12.sp) }
+
+                        if (!cfg.isNull("summary_version")) {
+                            TextButton(enabled = !busy, onClick = { runAction("rollback_summary", rev) }) {
+                                Text("回滚摘要", fontSize = 12.sp, color = Color.Red)
+                            }
+                        }
+                    }
+
+                    val runs = root.optJSONArray("runs").comparisonRows().filter { it.optString("agent") == agent }
+                    Text("复盘与混合学习记录（${runs.size}）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    if (runs.isEmpty()) {
+                        Text("暂无复盘任务记录。", fontSize = 11.sp, color = Color.Gray)
+                    } else {
+                        runs.forEach { run ->
+                            val modeLabel = when (run.optString("mode")) {
+                                "global" -> "全局复盘"
+                                "special" -> "专项复盘"
+                                else -> "混合增量"
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text("$modeLabel · ${run.optString("status")} · ${comparisonCny(run.optLong("estimated_microcny"))}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text("新增 ${run.optInt("new_sample_count")} · 成功引用 ${run.optInt("success_ref_count")} · 失败引用 ${run.optInt("failure_ref_count")}", fontSize = 11.sp, color = Color.Gray)
+                                val blockReason = run.optString("block_reason")
+                                if (blockReason.isNotBlank()) {
+                                    Text("拦截/失败原因：$blockReason", fontSize = 11.sp, color = Color.Red)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = close) { Text("关闭") }
+        }
+    )
+
+    manualPreview?.let { preview ->
+        val rev = overview?.optJSONArray("configs").comparisonRows()
+            .firstOrNull { it.optString("agent") == agent }?.optString("revision").orEmpty()
+        AlertDialog(
+            onDismissRequest = { manualPreview = null },
+            title = { Text("确认发起手动全局复盘？") },
+            text = {
+                Text("覆盖 ${preview.optJSONArray("scenes")?.length() ?: 0} 个场景，当前累计新样本 ${preview.optInt("learned_since_global")} 条，预计费用约 ${comparisonCny(preview.optLong("estimated_microcny"))}。仅影响$title。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    manualPreview = null
+                    if (rev.isNotBlank()) runAction("trigger_manual_global", rev)
+                }) { Text("确认入队") }
+            },
+            dismissButton = {
+                TextButton(onClick = { manualPreview = null }) { Text("取消") }
+            }
+        )
+    }
 }

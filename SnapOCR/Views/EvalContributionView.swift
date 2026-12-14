@@ -1058,6 +1058,7 @@ private struct AgentVersionActions: View {
     @State private var pending: (String, String, String)?
     @State private var showingReports = false
     @State private var showingMemory = false
+    @State private var showingHybrid = false
 
     private func action(_ label: String, _ key: String, _ version: String) -> some View {
         Button(label) { pending = (label, key, version) }
@@ -1079,10 +1080,12 @@ private struct AgentVersionActions: View {
                     }.frame(maxWidth: .infinity)
                 }
             }.font(.caption2)
-            HStack(spacing: 8) {
-                Button("对照实测与审核") { showingReports = true }
+            HStack(spacing: 6) {
+                Button("对照实测") { showingReports = true }
                     .buttonStyle(.bordered).controlSize(.small)
-                Button("经验记忆与归因") { showingMemory = true }
+                Button("记忆归因") { showingMemory = true }
+                    .buttonStyle(.bordered).controlSize(.small)
+                Button("混合复盘") { showingHybrid = true }
                     .buttonStyle(.bordered).controlSize(.small)
             }
             if let trial = head.trial {
@@ -1102,6 +1105,7 @@ private struct AgentVersionActions: View {
         }
         .sheet(isPresented: $showingReports) { AgentComparisonReportsView(head: head, apply: apply) }
         .sheet(isPresented: $showingMemory) { AdminMemoryCenterView(agent: head.agent) }
+        .sheet(isPresented: $showingHybrid) { AdminHybridReviewView(agent: head.agent) }
         .alert("确认修改\(head.title)？", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
         ), presenting: pending) { item in
@@ -1499,6 +1503,156 @@ private struct AdminMemoryCenterView: View {
             defer { busy = false }
             do {
                 try await EvalSampleService.shared.performAdminMemoryAction(action: action, target: target, value: value)
+                await reload()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct AdminHybridReviewView: View {
+    let agent: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var overview: AdminHybridOverview?
+    @State private var manualPreview: AdminHybridManualPreview?
+    @State private var busy = false
+    @State private var errorMessage: String?
+
+    private var agentTitle: String { agent == "photo" ? "图片 Agent" : "文字 Agent" }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let errorMessage {
+                    Section { Text(errorMessage).font(.caption).foregroundStyle(Color.red) }
+                }
+                if let overview, let cfg = overview.configs.first(where: { $0.agent == agent }) {
+                    Section("全局复盘进度与核心摘要") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("累计新样本 \(cfg.learnedSinceGlobal) / \(cfg.globalSampleThreshold)（历史总计 \(cfg.totalLearnedSamples) 条）")
+                                .font(.subheadline.weight(.semibold))
+                            ProgressView(value: Double(min(cfg.learnedSinceGlobal, cfg.globalSampleThreshold)), total: Double(max(1, cfg.globalSampleThreshold)))
+                            Text("核心摘要：\(cfg.summaryVersion.map { "v\($0)" } ?? "冷启动（暂无）")\(cfg.summaryNeedsRegen ? " · 待重建" : "") · 典型失败库 \(cfg.activeFailureCount) 条")
+                                .font(.caption2)
+                                .foregroundStyle(Color.secondary)
+                        }
+                        HStack(spacing: 10) {
+                            Button("手动全局复盘预览") {
+                                busy = true
+                                errorMessage = nil
+                                Task {
+                                    defer { busy = false }
+                                    do {
+                                        manualPreview = try await EvalSampleService.shared.previewManualGlobalReview(agent: agent, revision: cfg.revision)
+                                    } catch {
+                                        errorMessage = error.localizedDescription
+                                    }
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(busy || !cfg.globalReviewEnabled)
+
+                            if cfg.summaryVersion != nil {
+                                Button("回滚摘要", role: .destructive) {
+                                    runHybridAction("rollback_summary", revision: cfg.revision)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(busy)
+                            }
+                        }
+                    }
+
+                    Section("独立功能开关（关闭可退回纯增量模式）") {
+                        Toggle("历史经验检索（成功 \(cfg.successRefLimit) / 失败 \(cfg.failureRefLimit)）", isOn: Binding(
+                            get: { cfg.historyRetrievalEnabled },
+                            set: { runHybridAction("update_config", revision: cfg.revision, payload: ["history_retrieval_enabled": $0]) }
+                        ))
+                        .disabled(busy)
+                        Toggle("专项复盘（\(cfg.specialWindowDays) 天内满 \(cfg.specialRepeatThreshold) 独立案例）", isOn: Binding(
+                            get: { cfg.specialReviewEnabled },
+                            set: { runHybridAction("update_config", revision: cfg.revision, payload: ["special_review_enabled": $0]) }
+                        ))
+                        .disabled(busy)
+                        Toggle("全局复盘（满 \(cfg.globalSampleThreshold) 条新样本自动触发）", isOn: Binding(
+                            get: { cfg.globalReviewEnabled },
+                            set: { runHybridAction("update_config", revision: cfg.revision, payload: ["global_review_enabled": $0]) }
+                        ))
+                        .disabled(busy)
+                    }
+
+                    let runs = overview.runs.filter { $0.agent == agent }
+                    Section("复盘与混合学习记录（\(runs.count)）") {
+                        if runs.isEmpty {
+                            Text("暂无复盘任务记录。").font(.caption).foregroundStyle(Color.secondary)
+                        } else {
+                            ForEach(runs) { run in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text("\(run.modeLabel) · \(run.status)").font(.caption.weight(.semibold))
+                                        Spacer()
+                                        Text(String(format: "¥%.4f", Double(run.estimatedMicrocny) / 1_000_000.0))
+                                            .font(.caption2).foregroundStyle(Color.secondary)
+                                    }
+                                    Text("新增 \(run.newSampleCount) · 成功引用 \(run.successRefCount) · 失败引用 \(run.failureRefCount) · 基线 \(run.baselineVersion)")
+                                        .font(.caption2).foregroundStyle(Color.secondary)
+                                    if !run.triggerReasons.isEmpty {
+                                        Text("触发原因：\(run.triggerReasons.joined(separator: "、"))")
+                                            .font(.caption2).foregroundStyle(Color.secondary)
+                                    }
+                                    if !run.blockReason.isEmpty {
+                                        Text("拦截/失败原因：\(run.blockReason)").font(.caption2).foregroundStyle(Color.orange)
+                                    }
+                                }
+                                .padding(.vertical, 3)
+                            }
+                        }
+                    }
+                } else {
+                    ProgressView("正在加载混合学习配置…")
+                }
+            }
+            .navigationTitle("\(agentTitle) · 混合与复盘")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            }
+            .task { await reload() }
+            .refreshable { await reload() }
+            .alert("确认发起手动全局复盘？", isPresented: Binding(
+                get: { manualPreview != nil }, set: { if !$0 { manualPreview = nil } }
+            ), presenting: manualPreview) { preview in
+                Button("确认入队") {
+                    if let rev = overview?.configs.first(where: { $0.agent == agent })?.revision {
+                        runHybridAction("trigger_manual_global", revision: rev)
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: { preview in
+                let cost = String(format: "¥%.4f", Double(preview.estimatedMicrocny) / 1_000_000.0)
+                Text("覆盖 \(preview.scenes.count) 个场景，当前累计新样本 \(preview.learnedSinceGlobal) 条，预计摘要/归并费用约 \(cost)。仅影响\(agentTitle)。")
+            }
+        }
+    }
+
+    private func reload() async {
+        do {
+            overview = try await EvalSampleService.shared.fetchAdminHybridOverview()
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func runHybridAction(_ action: String, revision: String, payload: [String: Any] = [:]) {
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await EvalSampleService.shared.performAdminHybridAction(action: action, agent: agent, revision: revision, payload: payload)
                 await reload()
             } catch {
                 errorMessage = error.localizedDescription
