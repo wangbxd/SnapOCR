@@ -3,7 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from PIL import Image
 
@@ -92,13 +92,17 @@ class ComparisonTests(unittest.TestCase):
                          usage={"image_count": 1})
         acknowledgements = []
         with patch.object(comparison, "read_response", side_effect=[
-            json.dumps(submitted).encode(), json.dumps(succeeded).encode(), b"fake-png"
-        ]) as request, patch.object(comparison.time, "sleep"):
+            json.dumps(submitted).encode(), json.dumps(succeeded).encode()
+        ]) as request, patch.object(comparison.time, "sleep"), patch.object(comparison, "build_opener") as opener:
+            response = opener.return_value.open.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b"fake-png"
             content, usage = comparison.dashscope_edit("test-key", comparison.DASHSCOPE_HOST, 15,
                                                        preparation, "fixed-case", lambda *row: acknowledgements.append(row))
             self.assertEqual((content, usage), (b"fake-png", {"image_count": 1}))
         self.assertEqual(acknowledgements, [("request-1", task)])
-        submit, poll, download = [call.args[1] for call in request.call_args_list]
+        submit, poll = [call.args[1] for call in request.call_args_list]
+        download = opener.return_value.open.call_args.args[0]
         self.assertEqual(submit.get_method(), "POST")
         self.assertTrue(submit.full_url.endswith("/image-generation/generation"))
         self.assertEqual(submit.get_header("X-dashscope-async"), "enable")
@@ -110,6 +114,23 @@ class ComparisonTests(unittest.TestCase):
         self.assertTrue(poll.full_url.endswith("/tasks/" + task))
         self.assertEqual(download.full_url, url)
         self.assertIsNone(download.get_header("Authorization"))
+
+    def test_oss_download_resumes_from_last_completed_byte_after_timeout(self):
+        def partial(span, data):
+            wrapper = MagicMock()
+            response = wrapper.__enter__.return_value
+            response.status = 206
+            response.headers = {"Content-Range": span, "ETag": "same-blob"}
+            response.read.return_value = data
+            return wrapper
+        opener = MagicMock()
+        opener.open.side_effect = [partial("bytes 0-2/6", b"abc"), TimeoutError(),
+                                   partial("bytes 3-5/6", b"def")]
+        data = comparison.read_oss_image(opener, "https://oss.example.invalid/result", float("inf"))
+        self.assertEqual(data, b"abcdef")
+        requests = [call.args[0] for call in opener.open.call_args_list]
+        self.assertTrue(requests[0].get_header("Range").startswith("bytes=0-"))
+        self.assertTrue(all(req.get_header("Range").startswith("bytes=3-") for req in requests[1:]))
 
     def test_dashscope_poll_failure_retains_task_id_without_second_submit(self):
         preparation = (Image.new("RGB", (32, 32)), None, "synthetic", None)

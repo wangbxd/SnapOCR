@@ -295,7 +295,60 @@ def read_dashscope_get(opener, request, deadline, limit):
         time.sleep(min(2 ** attempt, remaining))
 
 
+def read_oss_image(opener, url, deadline):
+    # OSS can finish generation even when a large signed download stalls. Range reads
+    # bound each transfer and keep bytes already recovered without submitting again.
+    chunks, offset, total, etag = [], 0, None, None
+    step = 256 * 1024
+    while total is None or offset < total:
+        size = step
+        for attempt in range(3):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("DashScope image download deadline exceeded")
+            end = offset + size - 1
+            request = Request(url, headers={"Range": f"bytes={offset}-{end}", "Cache-Control": "no-cache"})
+            try:
+                with opener.open(request, timeout=min(45, remaining)) as response:
+                    if response.status == 200 and offset == 0:
+                        content = response.read(MAX_RESPONSE + 1)
+                        if not content or len(content) > MAX_RESPONSE:
+                            raise ValueError("Invalid DashScope image size")
+                        return content
+                    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
+                    if response.status != 206 or match is None:
+                        raise ValueError("Invalid DashScope image range")
+                    first, last, full_length = (int(value) for value in match.groups())
+                    current_etag = response.headers.get("ETag")
+                    if (first != offset or not first <= last <= end or not last < full_length <= MAX_RESPONSE
+                            or (total is not None and full_length != total)
+                            or (etag is not None and current_etag != etag)):
+                        raise ValueError("Inconsistent DashScope image range")
+                    length = last - first + 1
+                    chunk = response.read(length + 1)
+                    if len(chunk) != length:
+                        raise HTTPException("Incomplete DashScope image range")
+                chunks.append(chunk)
+                offset, total, etag = last + 1, full_length, current_etag
+                step = size
+                break
+            except HTTPError as error:
+                if error.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                    raise
+            except (OSError, HTTPException):
+                if attempt == 2:
+                    raise
+            size = max(128 * 1024, size // 2)
+    return b"".join(chunks)
+
+
 def dashscope_edit(api_key, host, timeout, prepared, sample, accepted):
+    deadline = time.monotonic() + timeout
+    task = dashscope_submit(api_key, host, prepared, sample, accepted, deadline)
+    return dashscope_task(api_key, host, task, deadline) if task else (None, None)
+
+
+def dashscope_submit(api_key, host, prepared, sample, accepted, deadline):
     if host != DASHSCOPE_HOST and not re.fullmatch(r"[a-z0-9-]+\.cn-beijing\.maas\.aliyuncs\.com", host):
         raise ValueError("Invalid DashScope Beijing host")
     canvas, mask, prompt, *_ = prepared
@@ -314,13 +367,12 @@ def dashscope_edit(api_key, host, timeout, prepared, sample, accepted):
     request = Request(base + "/services/aigc/image-generation/generation",
                       data=json.dumps(payload).encode("utf-8"), headers={**headers, "X-DashScope-Async": "enable"})
     opener = build_opener(NoRedirect())
-    deadline = time.monotonic() + timeout
     try:
         data = json.loads(read_response(opener, request, deadline, 2_000_000))
     except HTTPError as error:
         if error.code in (400, 401, 403, 404, 413, 415, 422, 429):
             accepted(error.headers.get("x-request-id"), None)
-            return None, None
+            return None
         raise
 
     output = data.get("output") or {}
@@ -328,10 +380,9 @@ def dashscope_edit(api_key, host, timeout, prepared, sample, accepted):
     accepted(data.get("request_id"), task if isinstance(task, str) else None)
     if not isinstance(task, str) or not re.fullmatch(r"[a-fA-F0-9-]{36}", task):
         if data.get("code") and not task:
-            return None, None
+            return None
         raise ValueError("Expected DashScope task ID")
-
-    return dashscope_task(api_key, host, task, deadline)
+    return task
 
 
 def dashscope_task(api_key, host, task, deadline):
@@ -370,7 +421,7 @@ def dashscope_task(api_key, host, task, deadline):
             or not re.fullmatch(r"dashscope[-a-z0-9]*\.oss-[a-z0-9-]+\.aliyuncs\.com", url.hostname or "")):
         return None, usage
     # The signed OSS URL is used in memory and receives no DashScope credentials.
-    return read_dashscope_get(opener, Request(urls[0]), deadline, MAX_RESPONSE), usage
+    return read_oss_image(opener, urls[0], deadline), usage
 
 
 def open_db(url):
