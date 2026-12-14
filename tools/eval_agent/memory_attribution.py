@@ -25,6 +25,15 @@ NEW_REQUEST_CUES = (
 )
 VAGUE_CUES = ("再改一下", "再试下", "调整一下", "优化一下", "不太行", "换一个")
 
+SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("标志", "logo", "商标", "徽标", "图标"),
+    ("残影", "重影", "痕迹", "印子"),
+    ("背景", "底色", "底图"),
+    ("浮雕", "钢印", "压印", "凹凸"),
+    ("字体", "字形", "字重", "笔画"),
+    ("边缘", "轮廓", "接缝", "发虚"),
+)
+
 EMAIL_PATTERN = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 PHONE_PATTERN = re.compile(r"(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)")
 LONG_NUM_PATTERN = re.compile(r"\b\d{6,}\b")
@@ -102,6 +111,19 @@ def classify_session_turns(
 
     prev = turns[-2]
     curr = turns[-1]
+    curr_op = str(curr.get("operation", "")).strip().lower()
+    if curr_op == "undo":
+        return TurnAttributionResult(
+            "undo", 0.95, turn_count,
+            sanitize_memory_text(f"第 {turn_count} 轮客户端显式标记为撤销操作"),
+            False, "structured_undo_op",
+        )
+    if curr_op in ("retry_same_model", "retry_switch_model"):
+        return TurnAttributionResult(
+            "retry", 0.93, turn_count,
+            sanitize_memory_text(f"第 {turn_count} 轮客户端显式标记为重试（{curr_op}）"),
+            False, "structured_retry_op",
+        )
     prev_instr = str(prev.get("instruction", "")).strip()
     curr_instr = str(curr.get("instruction", "")).strip()
     prev_notice = str(prev.get("notice", "")).strip()
@@ -166,16 +188,24 @@ def classify_session_turns(
 
 
 def _extract_keywords(scene: str, text: str) -> list[str]:
-    cleaned = QUOTED_TEXT_PATTERN.sub(" ", sanitize_memory_text(text, 200))
+    cleaned = QUOTED_TEXT_PATTERN.sub(" ", sanitize_memory_text(text, 200)).lower()
     candidates = [
-        "标志", "logo", "边缘", "阴影", "反光", "浮雕", "曲面", "包装", "背景",
+        "标志", "logo", "商标", "边缘", "阴影", "反光", "浮雕", "曲面", "包装", "背景",
         "残影", "纹理", "透视", "字体", "字重", "对齐", "小票", "招牌", "译图",
         "暖色", "主体", "比例", "高光",
     ]
-    found = [kw for kw in candidates if kw in cleaned.lower()]
+    found: list[str] = []
+    for kw in candidates:
+        if kw in cleaned and kw not in found:
+            found.append(kw)
+    for group in SYNONYM_GROUPS:
+        if any(term in cleaned for term in group):
+            for term in group:
+                if term not in found:
+                    found.append(term)
     if scene not in found:
         found.insert(0, scene)
-    return found[:8]
+    return found[:12]
 
 
 def extract_sanitized_memory(

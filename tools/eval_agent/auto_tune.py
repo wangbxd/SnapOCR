@@ -375,6 +375,213 @@ def parse_db_url(url: str) -> dict[str, Any]:
     }
 
 
+def load_backend_ai_runtime(
+    conn: Any,
+    dashscope_api_key: str,
+    dashscope_base_url: str,
+    dashscope_model: str,
+    deepseek_api_key: str,
+    deepseek_base_url: str,
+    deepseek_model: str,
+) -> dict[str, Any]:
+    """Load admin-managed backend AI config (with optional Vault key overrides); fall back to env defaults."""
+    runtime = {
+        "vlm_enabled": True,
+        "vlm_base_url": dashscope_base_url,
+        "vlm_model": dashscope_model,
+        "vlm_api_key": dashscope_api_key,
+        "text_fallback_enabled": True,
+        "text_base_url": deepseek_base_url,
+        "text_model": deepseek_model,
+        "text_api_key": deepseek_api_key,
+        "max_visual_pairs": 5,
+        "request_timeout_seconds": 45,
+    }
+    try:
+        rows = conn.run("select public.snapocr_resolve_backend_ai_runtime()")
+        if rows and isinstance(rows[0][0], dict):
+            cfg = rows[0][0]
+            runtime["vlm_enabled"] = bool(cfg.get("vlm_enabled", True))
+            runtime["vlm_base_url"] = str(cfg.get("vlm_base_url") or dashscope_base_url)
+            runtime["vlm_model"] = str(cfg.get("vlm_model") or dashscope_model)
+            if str(cfg.get("vlm_api_key") or "").strip():
+                runtime["vlm_api_key"] = str(cfg["vlm_api_key"]).strip()
+            runtime["text_fallback_enabled"] = bool(cfg.get("text_fallback_enabled", True))
+            runtime["text_base_url"] = str(cfg.get("text_base_url") or deepseek_base_url)
+            runtime["text_model"] = str(cfg.get("text_model") or deepseek_model)
+            if str(cfg.get("text_api_key") or "").strip():
+                runtime["text_api_key"] = str(cfg["text_api_key"]).strip()
+            runtime["max_visual_pairs"] = int(cfg.get("max_visual_pairs", 5))
+            runtime["request_timeout_seconds"] = int(cfg.get("request_timeout_seconds", 45))
+    except Exception:
+        # Table/RPC not yet applied in older schemas; keep env defaults.
+        pass
+    return runtime
+
+
+def _sync_v075_v076_post_commit(conn: Any, agent: str, scene_tag: str, samples: list[PendingSample]) -> None:
+    """Persist V0.7.5 attributions/memories and advance V0.7.6 hybrid counters & review triggers."""
+    try:
+        from memory_attribution import classify_session_turns, extract_sanitized_memory
+    except Exception:
+        return
+    try:
+        ids = [s.sample_id for s in samples]
+        meta_rows = conn.run(
+            """
+            select id::text, user_id::text, coalesce(allow_memory_reuse, false)
+            from public.snapocr_eval_samples
+            where id = any(cast(:ids as uuid[]))
+            """,
+            ids=ids,
+        )
+        meta = {r[0]: (r[1], bool(r[2])) for r in meta_rows if isinstance(r, (list, tuple)) and len(r) == 3}
+    except Exception:
+        return
+
+    failure_types_seen: set[str] = set()
+    for s in samples:
+        info = meta.get(s.sample_id)
+        if not info:
+            continue
+        uid, allow_reuse = info
+        attr = classify_session_turns(s.session_history, outcome=s.outcome, style_note=s.style_note)
+        try:
+            conn.run(
+                """
+                insert into public.snapocr_turn_attributions(
+                  sample_id, user_id, agent, scene, attribution, confidence, turn_count, summary, needs_review
+                )
+                values(cast(:sid as uuid), cast(:uid as uuid), :agent, :scene, :attr, :conf, :turns, :summary, :review)
+                on conflict (sample_id) do nothing
+                """,
+                sid=s.sample_id, uid=uid, agent=agent, scene=scene_tag,
+                attr=attr.attribution, conf=round(attr.confidence, 3),
+                turns=attr.turn_count, summary=attr.summary[:300], review=attr.needs_review,
+            )
+            if allow_reuse and s.outcome == "success":
+                mem = extract_sanitized_memory({
+                    "scene_tag": scene_tag,
+                    "allow_memory_reuse": True,
+                    "outcome": s.outcome,
+                    "status": "approved",
+                    "style_note": s.style_note,
+                    "session_history": s.session_history,
+                }, attr)
+                if mem:
+                    conn.run(
+                        """
+                        insert into public.snapocr_case_memories(
+                          sample_id, owner_user_id, agent, scene, attribution, scope, status,
+                          title, trigger_keywords, lesson, avoid_pitfall
+                        )
+                        values(
+                          cast(:sid as uuid), cast(:uid as uuid), :agent, :scene, :attr, :scope, 'pending_review',
+                          :title, :kws, :lesson, :avoid
+                        )
+                        on conflict (sample_id) do nothing
+                        """,
+                        sid=s.sample_id, uid=uid, agent=mem["agent"], scene=mem["scene"],
+                        attr=mem["attribution"], scope=mem["scope"], title=mem["title"],
+                        kws=mem["trigger_keywords"], lesson=mem["lesson"], avoid=mem["avoid_pitfall"],
+                    )
+            elif attr.attribution == "correction" and s.outcome in ("wrong_text", "style_mismatch"):
+                ftype = "wrong_text" if s.outcome == "wrong_text" else "style_mismatch"
+                failure_types_seen.add(ftype)
+                conn.run(
+                    """
+                    insert into public.snapocr_failure_memories(
+                      sample_id, owner_user_id, agent, scene, session_key, failure_type,
+                      attribution, title, failure_summary, guard_rule
+                    )
+                    values(
+                      cast(:sid as uuid), cast(:uid as uuid), :agent, :scene, :sid, :ftype,
+                      'correction', :title, :fsum, :grule
+                    )
+                    on conflict (sample_id) do nothing
+                    """,
+                    sid=s.sample_id, uid=uid, agent=agent, scene=scene_tag, ftype=ftype,
+                    title=f"{scene_tag} {ftype}", fsum=attr.summary[:220] or f"{scene_tag} 需纠错",
+                    grule="优先保护非目标区域与文字样式一致性。",
+                )
+        except Exception:
+            pass
+
+    try:
+        conn.run("select public.snapocr_credit_learned_samples(:agent, cast(:ids as uuid[]))", agent=agent, ids=ids)
+        for ftype in failure_types_seen:
+            conn.run("select public.snapocr_check_special_review(:agent, :scene, :ftype)", agent=agent, scene=scene_tag, ftype=ftype)
+    except Exception:
+        pass
+
+
+def process_pending_review_runs(conn: Any) -> int:
+    """Consume queued V0.7.6 global/special review runs and refresh core experience summaries."""
+    try:
+        from hybrid_learning import plan_global_review
+        queued = conn.run(
+            """
+            select id::text, agent, mode, baseline_version
+            from public.snapocr_review_runs
+            where status = 'queued' and mode in ('global', 'special')
+            order by created_at asc limit 4
+            """
+        )
+    except Exception:
+        return 0
+
+    completed = 0
+    for row in queued:
+        if not isinstance(row, (list, tuple)) or len(row) != 4:
+            continue
+        run_id, agent, mode, baseline = row
+        try:
+            conn.run("update public.snapocr_review_runs set status='running' where id=cast(:rid as uuid)", rid=run_id)
+            mems = conn.run(
+                """
+                select scene, attribution, lesson, sample_id::text
+                from public.snapocr_case_memories
+                where agent=:agent and status='active'
+                order by hit_count desc, created_at desc limit 30
+                """,
+                agent=agent,
+            )
+            exps = [{"agent": agent, "scene": r[0], "attribution": r[1], "lesson": r[2], "status": "active"} for r in mems]
+            source_ids = [r[3] for r in mems if r[3]]
+            plan = plan_global_review(agent, exps)
+            next_ver = conn.run(
+                "select coalesce(max(version), 0) + 1 from public.snapocr_core_summaries where agent=:agent",
+                agent=agent,
+            )[0][0]
+            summary_text = "；".join(plan["merged_protection_rules"][:6]) or f"{agent} 暂无可归并经验，保持基线保护策略。"
+            conn.run(
+                "update public.snapocr_core_summaries set status='rolled_back' where agent=:agent and status='active'",
+                agent=agent,
+            )
+            conn.run(
+                """
+                insert into public.snapocr_core_summaries(
+                  agent, version, status, baseline_policy, summary_text, protection_rules, source_sample_ids
+                )
+                values(:agent, :ver, 'active', :base, :stext, cast(:rules as jsonb), cast(:sids as uuid[]))
+                """,
+                agent=agent, ver=next_ver, base=baseline, stext=summary_text[:1100],
+                rules=json.dumps(plan["merged_protection_rules"], ensure_ascii=False),
+                sids=source_ids,
+            )
+            conn.run("select public.snapocr_finish_review_run(cast(:rid as uuid), 'completed', null, '')", rid=run_id)
+            completed += 1
+        except Exception as exc:
+            try:
+                conn.run(
+                    "select public.snapocr_finish_review_run(cast(:rid as uuid), 'failed', null, :err)",
+                    rid=run_id, err=str(exc)[:180],
+                )
+            except Exception:
+                pass
+    return completed
+
+
 def run_auto_tune(
     db_url: str,
     daily_cap: int = 20,
@@ -467,7 +674,24 @@ def run_auto_tune(
         summaries: list[str] = []
         consumed_ids: list[str] = []
 
+        runtime = load_backend_ai_runtime(
+            conn,
+            dashscope_api_key=dashscope_api_key,
+            dashscope_base_url=dashscope_base_url,
+            dashscope_model=dashscope_model,
+            deepseek_api_key=deepseek_api_key,
+            deepseek_base_url=deepseek_base_url,
+            deepseek_model=deepseek_model,
+        )
+        active_vlm_key = runtime["vlm_api_key"] if runtime["vlm_enabled"] else ""
+        active_vlm_url = runtime["vlm_base_url"]
+        active_vlm_model = runtime["vlm_model"]
+        active_text_key = runtime["text_api_key"] if runtime["text_fallback_enabled"] else ""
+        active_text_url = runtime["text_base_url"]
+        active_text_model = runtime["text_model"]
+
         analysis: dict[str, dict[str, Any]] = {}
+        consumed_by_scene: dict[str, list[PendingSample]] = {}
         for scene_tag, pending in sorted(eligible.items()):
             # Leave overflow pending for later runs. Avoid stranding a short final batch.
             limit = BATCH_SIZE
@@ -486,15 +710,15 @@ def run_auto_tune(
             tuned_scene: dict[str, Any] | None = None
             summary = ""
 
-            if dashscope_api_key.strip():
+            if active_vlm_key.strip():
                 try:
                     tuned_scene, summary = call_openai_compat_tune_scene(
                         scene_tag=scene_tag,
                         samples=samples,
                         baseline=baseline_scene,
-                        api_key=dashscope_api_key.strip(),
-                        base_url=dashscope_base_url,
-                        model=dashscope_model,
+                        api_key=active_vlm_key.strip(),
+                        base_url=active_vlm_url,
+                        model=active_vlm_model,
                         provider_label="dashscope",
                         supabase_url=supabase_url,
                         service_role_key=supabase_service_role_key,
@@ -503,15 +727,15 @@ def run_auto_tune(
                 except Exception as exc:
                     summary = f"(DashScope fallback: {type(exc).__name__})"
 
-            if tuned_scene is None and deepseek_api_key.strip():
+            if tuned_scene is None and active_text_key.strip():
                 try:
                     tuned_scene, ds_summary = call_openai_compat_tune_scene(
                         scene_tag=scene_tag,
                         samples=samples,
                         baseline=baseline_scene,
-                        api_key=deepseek_api_key.strip(),
-                        base_url=deepseek_base_url,
-                        model=deepseek_model,
+                        api_key=active_text_key.strip(),
+                        base_url=active_text_url,
+                        model=active_text_model,
                         provider_label="deepseek",
                         enable_vision=False, evidence=evidence,
                     )
@@ -528,6 +752,7 @@ def run_auto_tune(
             scenes_map[scene_tag] = tuned_scene
             summaries.append(summary)
             consumed_ids.extend(s.sample_id for s in samples)
+            consumed_by_scene[scene_tag] = samples
 
         if not consumed_ids:
             raise RuntimeError("No eligible scene has a baseline")
@@ -635,6 +860,10 @@ def run_auto_tune(
             conn.run("select public.snapocr_reconcile(:scene)", scene=scene)
             conn.run("commit")
             token = None
+            tuned_agent = changed[0][0]
+            for s_tag, s_list in consumed_by_scene.items():
+                _sync_v075_v076_post_commit(conn, tuned_agent, s_tag, s_list)
+            process_pending_review_runs(conn)
 
         return {
             "triggered": True,

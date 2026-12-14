@@ -538,6 +538,27 @@ object EvalSampleService {
         )
     )
 
+    suspend fun adminBackendAIConfig(auth: AuthManager): JSONObject =
+        JSONObject(comparisonRequest(auth, "snapocr_admin_backend_ai_config", JSONObject()))
+
+    suspend fun adminUpdateBackendAIConfig(auth: AuthManager, revision: String, payload: JSONObject): JSONObject =
+        JSONObject(
+            comparisonRequest(
+                auth,
+                "snapocr_admin_update_backend_ai_config",
+                JSONObject().put("p_revision", revision).put("p_payload", payload)
+            )
+        )
+
+    suspend fun adminSetBackendSecret(auth: AuthManager, slot: String, secret: String, revision: String): JSONObject =
+        JSONObject(
+            comparisonRequest(
+                auth,
+                "snapocr_admin_set_backend_secret",
+                JSONObject().put("p_slot", slot).put("p_secret", secret).put("p_revision", revision)
+            )
+        )
+
     private suspend fun comparisonRequest(auth: AuthManager, rpc: String, payload: JSONObject): String {
         val owner = auth.loadCurrentUser()?.id ?: error("请先登录管理员账号。")
         val (code, body) = auth.authorizedSupabaseRequest(

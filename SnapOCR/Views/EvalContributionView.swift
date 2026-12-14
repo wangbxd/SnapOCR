@@ -683,6 +683,7 @@ struct AdminConsoleView: View {
     @State private var infoMessage: String?
     @State private var expandedLogIDs: Set<String> = []
     @State private var expandedPolicyVersions: Set<String> = []
+    @State private var showingBackendAIConfig = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -740,10 +741,20 @@ struct AdminConsoleView: View {
         .task {
             await reload()
         }
+        .sheet(isPresented: $showingBackendAIConfig) {
+            AdminBackendAIConfigView()
+        }
     }
 
     @ViewBuilder
     private var learningCenter: some View {
+        Section("后台模型路由（管理员纳管）") {
+            Button {
+                showingBackendAIConfig = true
+            } label: {
+                Label("后台 AI 模型与 Vault 密钥配置", systemImage: "slider.horizontal.3")
+            }
+        }
         if overview.heads.isEmpty {
             Text("学习中心尚未连接，请检查后台版本并刷新。")
         }
@@ -1653,6 +1664,141 @@ private struct AdminHybridReviewView: View {
             defer { busy = false }
             do {
                 _ = try await EvalSampleService.shared.performAdminHybridAction(action: action, agent: agent, revision: revision, payload: payload)
+                await reload()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct AdminBackendAIConfigView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var cfg: AdminBackendAIConfig?
+    @State private var vlmEnabled = true
+    @State private var vlmModel = "qwen-vl-max"
+    @State private var vlmBaseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    @State private var textEnabled = true
+    @State private var textModel = "deepseek-chat"
+    @State private var textBaseUrl = "https://api.deepseek.com/v1"
+    @State private var comparisonModel = "wan2.7-image-pro"
+    @State private var maxVisualPairs = 5
+    @State private var timeoutSeconds = 45
+    @State private var newDashscopeKey = ""
+    @State private var newDeepseekKey = ""
+    @State private var busy = false
+    @State private var infoMessage: String?
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let infoMessage {
+                    Section { Text(infoMessage).font(.caption).foregroundStyle(Color.green) }
+                }
+                if let errorMessage {
+                    Section { Text(errorMessage).font(.caption).foregroundStyle(Color.red) }
+                }
+                if let cfg {
+                    Section("百炼图文复盘（VLM 主通道）") {
+                        Toggle("启用图文复盘", isOn: $vlmEnabled)
+                        TextField("VLM 模型名（如 qwen-vl-max）", text: $vlmModel).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        TextField("HTTPS 接口地址", text: $vlmBaseUrl).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    }
+                    Section("DeepSeek 文本回退通道") {
+                        Toggle("启用文本回退", isOn: $textEnabled)
+                        TextField("文本模型名（如 deepseek-chat）", text: $textModel).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        TextField("HTTPS 接口地址", text: $textBaseUrl).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    }
+                    Section("对照修图与执行参数") {
+                        TextField("对照修图模型", text: $comparisonModel).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        Stepper("单批最多附图：\(maxVisualPairs) 组", value: $maxVisualPairs, in: 0...10)
+                        Stepper("请求超时：\(timeoutSeconds) 秒", value: $timeoutSeconds, in: 15...180, step: 5)
+                        Button("保存模型与参数配置") { saveConfig(revision: cfg.revision) }
+                            .disabled(busy)
+                    }
+                    Section("API Key 安全托管（只写不回传，默认走服务器 Secrets）") {
+                        Text("百炼密钥：\(cfg.vlmSecretMask.isEmpty ? "使用服务器环境变量" : "Vault \(cfg.vlmSecretMask)")")
+                            .font(.caption).foregroundStyle(Color.secondary)
+                        SecureField("输入新百炼 API Key（留空点清除回退环境变量）", text: $newDashscopeKey)
+                        Button("更新/清除百炼密钥") { rotateSecret(slot: "dashscope_api_key", secret: newDashscopeKey, revision: cfg.revision) }
+                            .disabled(busy || !cfg.vaultAvailable)
+
+                        Text("DeepSeek 密钥：\(cfg.textSecretMask.isEmpty ? "使用服务器环境变量" : "Vault \(cfg.textSecretMask)")")
+                            .font(.caption).foregroundStyle(Color.secondary)
+                        SecureField("输入新 DeepSeek API Key（留空点清除回退环境变量）", text: $newDeepseekKey)
+                        Button("更新/清除 DeepSeek 密钥") { rotateSecret(slot: "deepseek_api_key", secret: newDeepseekKey, revision: cfg.revision) }
+                            .disabled(busy || !cfg.vaultAvailable)
+                    }
+                } else {
+                    ProgressView("正在加载后台 AI 配置…")
+                }
+            }
+            .navigationTitle("后台 AI 模型配置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            }
+            .task { await reload() }
+        }
+    }
+
+    private func reload() async {
+        do {
+            let loaded = try await EvalSampleService.shared.fetchAdminBackendAIConfig()
+            cfg = loaded
+            vlmEnabled = loaded.vlmEnabled
+            vlmModel = loaded.vlmModel
+            vlmBaseUrl = loaded.vlmBaseUrl
+            textEnabled = loaded.textFallbackEnabled
+            textModel = loaded.textModel
+            textBaseUrl = loaded.textBaseUrl
+            comparisonModel = loaded.comparisonModel
+            maxVisualPairs = loaded.maxVisualPairs
+            timeoutSeconds = loaded.requestTimeoutSeconds
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveConfig(revision: String) {
+        busy = true
+        infoMessage = nil
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await EvalSampleService.shared.updateAdminBackendAIConfig(revision: revision, payload: [
+                    "vlm_enabled": vlmEnabled,
+                    "vlm_model": vlmModel.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "vlm_base_url": vlmBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "text_fallback_enabled": textEnabled,
+                    "text_model": textModel.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "text_base_url": textBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "comparison_model": comparisonModel.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "max_visual_pairs": maxVisualPairs,
+                    "request_timeout_seconds": timeoutSeconds
+                ])
+                infoMessage = "后台 AI 配置已保存，下次自动巡检立即生效。"
+                await reload()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func rotateSecret(slot: String, secret: String, revision: String) {
+        busy = true
+        infoMessage = nil
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await EvalSampleService.shared.setAdminBackendSecret(slot: slot, secret: secret, revision: revision)
+                newDashscopeKey = ""
+                newDeepseekKey = ""
+                infoMessage = secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "已清除 Vault 密钥，回退服务器环境变量。" : "密钥已加密写入 Supabase Vault。"
                 await reload()
             } catch {
                 errorMessage = error.localizedDescription

@@ -442,12 +442,58 @@ def test_v076():
     print("PostgreSQL V0.7.6 hybrid learning tests passed")
 
 
+def test_v077():
+    run(migration("*v077_admin_ai_config.sql"))
+    admin_uid = "00000000-0000-0000-0000-000000000001"
+    other_uid = "00000000-0000-0000-0000-000000000002"
+
+    # 1. Non-admin cannot read or modify backend AI config.
+    run("select set_config('app.uid',%s,false)", (other_uid,))
+    try:
+        one("select snapocr_admin_backend_ai_config()")
+        raise AssertionError("non-admin read backend ai config")
+    except psycopg.errors.InsufficientPrivilege:
+        pass
+
+    # 2. Admin reads defaults and updates model routing with optimistic lock.
+    run("select set_config('app.uid',%s,false)", (admin_uid,))
+    cfg = one("select snapocr_admin_backend_ai_config()")
+    assert cfg["vlm_model"] == "qwen-vl-max" and cfg["text_model"] == "deepseek-chat"
+    assert "vlm_api_key" not in cfg and "text_api_key" not in cfg
+
+    upd = one(
+        "select snapocr_admin_update_backend_ai_config(%s::uuid, %s::jsonb)",
+        (cfg["revision"], '{"vlm_model":"qwen2.5-vl-72b-instruct","text_model":"deepseek-reasoner","max_visual_pairs":4}'),
+    )
+    assert upd["revision"] != cfg["revision"]
+
+    # Stale revision rejected.
+    try:
+        one("select snapocr_admin_update_backend_ai_config(%s::uuid, %s::jsonb)", (cfg["revision"], '{"vlm_model":"qwen-vl-max"}'))
+        raise AssertionError("stale revision allowed")
+    except psycopg.errors.SerializationFailure:
+        pass
+
+    # Insecure HTTP base_url rejected by CHECK constraint.
+    try:
+        one("select snapocr_admin_update_backend_ai_config(%s::uuid, %s::jsonb)", (upd["revision"], '{"vlm_base_url":"http://evil.example/v1"}'))
+        raise AssertionError("http base_url allowed")
+    except psycopg.errors.CheckViolation:
+        pass
+
+    # Runtime resolver returns updated models without leaking keys to client RPC.
+    rt = one("select snapocr_resolve_backend_ai_runtime()")
+    assert rt["vlm_model"] == "qwen2.5-vl-72b-instruct" and rt["text_model"] == "deepseek-reasoner" and rt["max_visual_pairs"] == 4
+    print("PostgreSQL V0.7.7 admin AI config tests passed")
+
+
 try:
     setup()
     test()
     test_v074()
     test_v075()
     test_v076()
+    test_v077()
 except Exception as exc:
     import traceback
     tb = traceback.format_exc()

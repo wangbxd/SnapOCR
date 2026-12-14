@@ -910,7 +910,11 @@ private fun LearningCenter(auth: AuthManager, data: AdminOverviewData, enabled: 
     var comparisonHead by remember { mutableStateOf<LearningHead?>(null) }
     var memoryAgent by remember { mutableStateOf<String?>(null) }
     var hybridAgent by remember { mutableStateOf<String?>(null) }
+    var showBackendAI by remember { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf<LearningChange?>(null) }
+    OutlinedButton(enabled = enabled, onClick = { showBackendAI = true }, modifier = Modifier.fillMaxWidth()) {
+        Text("后台 AI 模型与 Vault 密钥配置", fontSize = 12.sp)
+    }
     if (data.heads.isEmpty()) Text("学习中心尚未连接，请检查后台版本并刷新。")
     data.heads.forEach { head ->
         val title = if (head.agent == "photo") "图片 Agent" else "文字 Agent"
@@ -973,6 +977,9 @@ private fun LearningCenter(auth: AuthManager, data: AdminOverviewData, enabled: 
     }
     hybridAgent?.let { agent ->
         AdminHybridReviewDialog(auth = auth, agent = agent, close = { hybridAgent = null })
+    }
+    if (showBackendAI) {
+        AdminBackendAIConfigDialog(auth = auth, close = { showBackendAI = false })
     }
     confirmation?.let { change ->
         AlertDialog(onDismissRequest = { confirmation = null }, title = { Text("确认更改") },
@@ -1544,4 +1551,128 @@ private fun AdminHybridReviewDialog(auth: AuthManager, agent: String, close: () 
             }
         )
     }
+}
+
+@Composable
+private fun AdminBackendAIConfigDialog(auth: AuthManager, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var cfg by remember { mutableStateOf<JSONObject?>(null) }
+    var vlmEnabled by remember { mutableStateOf(true) }
+    var vlmModel by remember { mutableStateOf("qwen-vl-max") }
+    var vlmBaseUrl by remember { mutableStateOf("https://dashscope.aliyuncs.com/compatible-mode/v1") }
+    var textEnabled by remember { mutableStateOf(true) }
+    var textModel by remember { mutableStateOf("deepseek-chat") }
+    var textBaseUrl by remember { mutableStateOf("https://api.deepseek.com/v1") }
+    var comparisonModel by remember { mutableStateOf("wan2.7-image-pro") }
+    var newDashscopeKey by remember { mutableStateOf("") }
+    var newDeepseekKey by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var infoMsg by remember { mutableStateOf<String?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun reload() {
+        scope.launch {
+            runCatching { EvalSampleService.adminBackendAIConfig(auth) }
+                .onSuccess { obj ->
+                    cfg = obj
+                    vlmEnabled = obj.optBoolean("vlm_enabled", true)
+                    vlmModel = obj.optString("vlm_model", "qwen-vl-max")
+                    vlmBaseUrl = obj.optString("vlm_base_url", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+                    textEnabled = obj.optBoolean("text_fallback_enabled", true)
+                    textModel = obj.optString("text_model", "deepseek-chat")
+                    textBaseUrl = obj.optString("text_base_url", "https://api.deepseek.com/v1")
+                    comparisonModel = obj.optString("comparison_model", "wan2.7-image-pro")
+                    errorMsg = null
+                }
+                .onFailure { errorMsg = it.message }
+        }
+    }
+
+    LaunchedEffect(Unit) { reload() }
+
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("后台 AI 模型与密钥配置") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                infoMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFF16A34A)) }
+                errorMsg?.let { Text(it, fontSize = 12.sp, color = Color.Red) }
+                val current = cfg
+                if (current == null) {
+                    Text("正在加载后台 AI 配置…", fontSize = 12.sp)
+                } else {
+                    val rev = current.optString("revision")
+                    val vaultReady = current.optBoolean("vault_available", false)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = vlmEnabled, enabled = !busy, onCheckedChange = { vlmEnabled = it })
+                        Text("启用百炼图文复盘（VLM）", fontSize = 12.sp)
+                    }
+                    OutlinedTextField(value = vlmModel, onValueChange = { vlmModel = it }, label = { Text("VLM 模型名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = vlmBaseUrl, onValueChange = { vlmBaseUrl = it }, label = { Text("VLM HTTPS 地址") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = textEnabled, enabled = !busy, onCheckedChange = { textEnabled = it })
+                        Text("启用 DeepSeek 文本回退", fontSize = 12.sp)
+                    }
+                    OutlinedTextField(value = textModel, onValueChange = { textModel = it }, label = { Text("文本模型名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = textBaseUrl, onValueChange = { textBaseUrl = it }, label = { Text("文本 HTTPS 地址") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = comparisonModel, onValueChange = { comparisonModel = it }, label = { Text("对照修图模型") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                    Button(
+                        enabled = !busy,
+                        onClick = {
+                            busy = true; infoMsg = null; errorMsg = null
+                            scope.launch {
+                                val payload = JSONObject()
+                                    .put("vlm_enabled", vlmEnabled)
+                                    .put("vlm_model", vlmModel.trim())
+                                    .put("vlm_base_url", vlmBaseUrl.trim())
+                                    .put("text_fallback_enabled", textEnabled)
+                                    .put("text_model", textModel.trim())
+                                    .put("text_base_url", textBaseUrl.trim())
+                                    .put("comparison_model", comparisonModel.trim())
+                                runCatching { EvalSampleService.adminUpdateBackendAIConfig(auth, rev, payload) }
+                                    .onSuccess { infoMsg = "后台 AI 配置已保存。"; reload() }
+                                    .onFailure { errorMsg = it.message }
+                                busy = false
+                            }
+                        }
+                    ) { Text("保存模型配置") }
+
+                    val vlmMask = current.optString("vlm_secret_mask")
+                    val textMask = current.optString("text_secret_mask")
+                    Text("百炼密钥：${if (vlmMask.isBlank()) "使用服务器环境变量" else "Vault $vlmMask"}", fontSize = 11.sp, color = Color.Gray)
+                    OutlinedTextField(value = newDashscopeKey, onValueChange = { newDashscopeKey = it }, label = { Text("新百炼 Key（留空清除）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedButton(enabled = !busy && vaultReady, onClick = {
+                        busy = true; infoMsg = null; errorMsg = null
+                        scope.launch {
+                            runCatching { EvalSampleService.adminSetBackendSecret(auth, "dashscope_api_key", newDashscopeKey, rev) }
+                                .onSuccess { newDashscopeKey = ""; infoMsg = "百炼密钥状态已更新。"; reload() }
+                                .onFailure { errorMsg = it.message }
+                            busy = false
+                        }
+                    }) { Text("更新/清除百炼 Vault 密钥", fontSize = 12.sp) }
+
+                    Text("DeepSeek 密钥：${if (textMask.isBlank()) "使用服务器环境变量" else "Vault $textMask"}", fontSize = 11.sp, color = Color.Gray)
+                    OutlinedTextField(value = newDeepseekKey, onValueChange = { newDeepseekKey = it }, label = { Text("新 DeepSeek Key（留空清除）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedButton(enabled = !busy && vaultReady, onClick = {
+                        busy = true; infoMsg = null; errorMsg = null
+                        scope.launch {
+                            runCatching { EvalSampleService.adminSetBackendSecret(auth, "deepseek_api_key", newDeepseekKey, rev) }
+                                .onSuccess { newDeepseekKey = ""; infoMsg = "DeepSeek 密钥状态已更新。"; reload() }
+                                .onFailure { errorMsg = it.message }
+                            busy = false
+                        }
+                    }) { Text("更新/清除 DeepSeek Vault 密钥", fontSize = 12.sp) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = close) { Text("关闭") } }
+    )
 }

@@ -172,6 +172,43 @@ class TestV075Memory(unittest.TestCase):
         self.assertLess(summary.on_unintended_edit_rate, summary.off_unintended_edit_rate)
         self.assertLess(summary.max_extra_latency_ms, 50.0)
 
+    def test_v077_structured_ops_and_synonym_recall(self):
+        # Structured client operation tags avoid uncertain attribution.
+        undo_op = classify_session_turns([
+            {"step": 1, "operation": "photo_remove", "instruction": "去掉水印"},
+            {"step": 2, "operation": "undo", "instruction": "再改一下"},
+        ], outcome="success")
+        self.assertEqual(undo_op.attribution, "undo")
+        self.assertFalse(undo_op.needs_review)
+
+        retry_op = classify_session_turns([
+            {"step": 1, "operation": "text_ai", "instruction": "改数字"},
+            {"step": 2, "operation": "retry_switch_model", "instruction": "换模型再试"},
+        ], outcome="success")
+        self.assertEqual(retry_op.attribution, "retry")
+        self.assertFalse(retry_op.needs_review)
+
+        # Synonym expansion: memory extracted from "标志" matches user query saying "商标".
+        corr = classify_session_turns([
+            {"step": 1, "operation": "photo_background", "instruction": "换背景"},
+            {"step": 2, "operation": "photo_background", "instruction": "恢复绿色标志"},
+        ], outcome="success")
+        extracted = extract_sanitized_memory({
+            "scene_tag": "photo_background",
+            "allow_memory_reuse": True,
+            "outcome": "success",
+            "status": "approved",
+            "style_note": "保护绿色标志",
+            "session_history": [
+                {"step": 1, "operation": "photo_background", "instruction": "换背景"},
+                {"step": 2, "operation": "photo_background", "instruction": "恢复绿色标志"},
+            ],
+        }, corr)
+        self.assertIsNotNone(extracted)
+        assert extracted is not None
+        self.assertIn("商标", extracted["trigger_keywords"])
+        self.assertIn("logo", extracted["trigger_keywords"])
+
 
 if __name__ == "__main__":
     unittest.main()

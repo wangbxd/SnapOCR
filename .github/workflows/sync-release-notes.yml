@@ -25,7 +25,7 @@ jobs:
             [[ -n "$notes" && -f "$notes" ]] || continue
             tag=${notes##*/}
             tag=${tag%.md}
-            if git show-ref --verify --quiet "refs/tags/$tag"; then
+            if gh release view "$tag" >/dev/null 2>&1; then
               gh release edit "$tag" --notes-file "$notes"
             fi
           done <<< "$changed"

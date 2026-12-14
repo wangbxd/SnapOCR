@@ -802,6 +802,25 @@ extension EvalSampleService {
         return try decoder.decode(AdminHybridManualPreview.self, from: data)
     }
 
+    func fetchAdminBackendAIConfig() async throws -> AdminBackendAIConfig {
+        let data = try await comparisonRequest("snapocr_admin_backend_ai_config", [:])
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(AdminBackendAIConfig.self, from: data)
+    }
+
+    func updateAdminBackendAIConfig(revision: String, payload: [String: Any]) async throws {
+        _ = try await comparisonRequest("snapocr_admin_update_backend_ai_config", [
+            "p_revision": revision, "p_payload": payload
+        ])
+    }
+
+    func setAdminBackendSecret(slot: String, secret: String, revision: String) async throws {
+        _ = try await comparisonRequest("snapocr_admin_set_backend_secret", [
+            "p_slot": slot, "p_secret": secret, "p_revision": revision
+        ])
+    }
+
     private func comparisonRequest(_ rpc: String, _ payload: [String: Any]) async throws -> Data {
         let auth = AuthManager.shared
         guard let user = auth.currentUser, user.isCloudVerified else {
@@ -941,4 +960,23 @@ struct AdminHybridManualPreview: Decodable {
     let learnedSinceGlobal: Int
     let globalSampleThreshold: Int
     let estimatedMicrocny: Int
+}
+
+struct AdminBackendAIConfig: Decodable {
+    let vlmEnabled: Bool
+    let vlmProvider: String
+    let vlmBaseUrl: String
+    let vlmModel: String
+    let textFallbackEnabled: Bool
+    let textProvider: String
+    let textBaseUrl: String
+    let textModel: String
+    let comparisonModel: String
+    let comparisonHost: String
+    let maxVisualPairs: Int
+    let requestTimeoutSeconds: Int
+    let vlmSecretMask: String
+    let textSecretMask: String
+    let vaultAvailable: Bool
+    let revision: String
 }
