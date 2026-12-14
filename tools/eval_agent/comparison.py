@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+from http.client import HTTPException
 import io
 import json
 import math
@@ -277,6 +278,23 @@ def read_response(opener, request, deadline, limit):
         return b"".join(chunks)
 
 
+def read_dashscope_get(opener, request, deadline, limit):
+    # Only retry read-only operations. The preceding POST can be billed and is never repeated.
+    for attempt in range(3):
+        try:
+            return read_response(opener, request, min(deadline, time.monotonic() + 20), limit)
+        except HTTPError as error:
+            if error.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                raise
+        except (OSError, HTTPException):
+            if attempt == 2:
+                raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("DashScope GET deadline exceeded")
+        time.sleep(min(2 ** attempt, remaining))
+
+
 def dashscope_edit(api_key, host, timeout, prepared, sample, accepted):
     if host != DASHSCOPE_HOST and not re.fullmatch(r"[a-z0-9-]+\.cn-beijing\.maas\.aliyuncs\.com", host):
         raise ValueError("Invalid DashScope Beijing host")
@@ -313,14 +331,25 @@ def dashscope_edit(api_key, host, timeout, prepared, sample, accepted):
             return None, None
         raise ValueError("Expected DashScope task ID")
 
-    while output.get("task_status") in ("PENDING", "RUNNING"):
+    return dashscope_task(api_key, host, task, deadline)
+
+
+def dashscope_task(api_key, host, task, deadline):
+    if host != DASHSCOPE_HOST and not re.fullmatch(r"[a-z0-9-]+\.cn-beijing\.maas\.aliyuncs\.com", host):
+        raise ValueError("Invalid DashScope Beijing host")
+    if not re.fullmatch(r"[a-fA-F0-9-]{36}", task):
+        raise ValueError("Invalid DashScope task ID")
+    opener = build_opener(NoRedirect())
+    poll = Request(f"https://{host}/api/v1/tasks/{task}", headers={"Authorization": f"Bearer {api_key}"})
+    while True:
+        data = json.loads(read_dashscope_get(opener, poll, deadline, 2_000_000))
+        output = data.get("output") or {}
+        if output.get("task_status") not in ("PENDING", "RUNNING"):
+            break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("DashScope task pending")
         time.sleep(min(3, remaining))
-        poll = Request(base + "/tasks/" + task, headers=headers)
-        data = json.loads(read_response(opener, poll, deadline, 2_000_000))
-        output = data.get("output") or {}
 
     status = output.get("task_status")
     if status in ("FAILED", "CANCELED"):
@@ -341,7 +370,7 @@ def dashscope_edit(api_key, host, timeout, prepared, sample, accepted):
             or not re.fullmatch(r"dashscope[-a-z0-9]*\.oss-[a-z0-9-]+\.aliyuncs\.com", url.hostname or "")):
         return None, usage
     # The signed OSS URL is used in memory and receives no DashScope credentials.
-    return read_response(opener, Request(urls[0]), deadline, MAX_RESPONSE), usage
+    return read_dashscope_get(opener, Request(urls[0]), deadline, MAX_RESPONSE), usage
 
 
 def open_db(url):
@@ -413,7 +442,7 @@ def reserve(db, cfg, job, sample, side, request_id):
         return None
 
 
-def process(db, cfg, job, policies, cases, generate, recognize):
+def process(db, cfg, job, policies, cases, generate, recognize, *, recover=None, finish=True):
     from psycopg.types.json import Jsonb
 
     if job["status"] != "running":
@@ -428,10 +457,19 @@ def process(db, cfg, job, policies, cases, generate, recognize):
             except (KeyError, TypeError, ValueError, OverflowError):
                 missing = True
                 break
-            client_request_id = uuid4()
-            stop = reserve(db, cfg, job, sample, side, client_request_id)
-            if stop:
+            debit = None
+            if recover:
+                debit = db.execute("""select client_request_id,provider_task_id from public.snapocr_comparison_calls
+                                       where batch=%s and sample=%s and side=%s""", (batch, sample, side)).fetchone()
+            client_request_id = debit["client_request_id"] if debit else uuid4()
+            if debit and not debit["provider_task_id"]:
+                stop = "uncertain"
                 break
+            if not debit:
+                stop = reserve(db, cfg, job, sample, side, client_request_id)
+                if stop:
+                    break
+
             def accepted(request_id, task_id):
                 db.execute("""
                     update public.snapocr_comparison_calls set request_id=%s,provider_task_id=%s
@@ -440,8 +478,11 @@ def process(db, cfg, job, policies, cases, generate, recognize):
                       str(task_id)[:128] if task_id else None, client_request_id))
 
             try:
-                content, usage = generate(cfg["timeout_seconds"], prepared, sample, accepted)
-            except (OSError, ValueError, TimeoutError):
+                if debit:
+                    content, usage = recover(cfg["timeout_seconds"], debit["provider_task_id"])
+                else:
+                    content, usage = generate(cfg["timeout_seconds"], prepared, sample, accepted)
+            except (OSError, ValueError, HTTPException):
                 # The request may have been billed. Reconcile the recorded task before taking action.
                 stop = "uncertain"
                 break
@@ -487,8 +528,9 @@ def process(db, cfg, job, policies, cases, generate, recognize):
         if stop:
             break
     outcome = stop or ("missing" if missing else "regression" if regression else "review")
-    db.execute("""update public.snapocr_comparisons set status=%s,finished_at=clock_timestamp()
-                  where id=%s and status='running'""", (outcome, batch))
+    if finish:
+        db.execute("""update public.snapocr_comparisons set status=%s,finished_at=clock_timestamp()
+                      where id=%s and status='running'""", (outcome, batch))
     return outcome
 
 

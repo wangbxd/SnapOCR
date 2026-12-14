@@ -117,13 +117,13 @@ class ComparisonTests(unittest.TestCase):
         submitted = dict(request_id="request-1", output=dict(task_status="PENDING", task_id=task))
         acknowledgements = []
         with patch.object(comparison, "read_response", side_effect=[
-            json.dumps(submitted).encode(), TimeoutError()
+            json.dumps(submitted).encode(), TimeoutError(), TimeoutError(), TimeoutError()
         ]) as request, patch.object(comparison.time, "sleep"):
             with self.assertRaises(TimeoutError):
                 comparison.dashscope_edit("test-key", comparison.DASHSCOPE_HOST, 15, preparation, "fixed-case",
                                           lambda *row: acknowledgements.append(row))
         self.assertEqual(acknowledgements, [("request-1", task)])
-        self.assertEqual([call.args[1].get_method() for call in request.call_args_list], ["POST", "GET"])
+        self.assertEqual([call.args[1].get_method() for call in request.call_args_list], ["POST", "GET", "GET", "GET"])
 
 
 if __name__ == "__main__":

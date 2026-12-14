@@ -225,6 +225,28 @@ def test_v074():
                 assert one("""select count(*) from snapocr_comparison_calls
                               where batch=%s and provider_task_id is not null and acknowledged_at is null""",
                            (report["id"],)) == 1
+                cfg = worker.execute("select * from snapocr_comparison_config where agent='photo'").fetchone()
+                run("update snapocr_comparisons set status='running' where id=%s", (report["id"],))
+                job = worker.execute("select * from snapocr_comparisons where id=%s", (report["id"],)).fetchone()
+                _, fixtures = comparison.load_pack(folder / (digest + ".json"), "photo", digest)
+                calls_before_resume = len(calls)
+                resumed = []
+
+                def recover(timeout, task):
+                    assert timeout == 15 and task.startswith("isolated-")
+                    resumed.append(task)
+                    return comparison.png(calls[0][0]), {"image_count": 1}
+
+                def continue_pair(timeout, prepared, sample, accepted):
+                    calls.append(prepared)
+                    accepted("resume-test", "resume-new-task")
+                    return comparison.png(prepared[0]), {"image_count": 1}
+
+                assert comparison.process(worker, cfg, job, {job["baseline"]: {}, job["candidate"]: {}},
+                    fixtures[:1], continue_pair, lambda *_: "NEW", recover=recover, finish=False) == "review"
+                assert len(resumed) == 1 and len(calls) == calls_before_resume + 1
+                assert one("select count(*) from snapocr_comparison_calls where batch=%s", (report["id"],)) == 2
+                run("update snapocr_comparisons set status='uncertain' where id=%s", (report["id"],))
             forbid(candidate)
             batch = report["id"]
             if expected == "review":

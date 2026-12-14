@@ -10,7 +10,7 @@ create table public.snapocr_comparison_config (
  total_microcny bigint not null check (total_microcny >= ceiling_microcny),
  call_microcny bigint not null check (call_microcny between 1 and ceiling_microcny),
  model text not null check (model = 'wan2.7-image-pro'),
- timeout_seconds int not null check (timeout_seconds between 10 and 180)
+ timeout_seconds int not null check (timeout_seconds between 10 and 600)
 );
 
 create table public.snapocr_comparisons (
