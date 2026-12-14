@@ -999,7 +999,7 @@ private fun comparisonStatus(report: JSONObject): String = when (val state = rep
     else -> state
 }
 
-private fun comparisonUsd(units: Long): String = String.format(Locale.US, "US$%.4f", units / 1_000_000.0)
+private fun comparisonCny(units: Long): String = String.format(Locale.US, "¥%.4f", units / 1_000_000.0)
 
 private fun comparisonDelta(row: JSONObject, field: String): String =
     if (row.isNull(field)) "—" else String.format(Locale.US, "%+.3f", row.getDouble(field))
@@ -1030,11 +1030,11 @@ private fun AgentComparisonDialog(auth: AuthManager, head: LearningHead, close: 
                     Text(comparisonStatus(report), fontWeight = FontWeight.Bold)
                     Text("$baseline → $candidate", fontSize = 12.sp)
                     Text(report.getString("set_name") + " · " + report.getString("model"), fontSize = 12.sp)
-                    Text("预算预留 " + comparisonUsd(report.getLong("reserved_microusd")) +
-                        " / " + comparisonUsd(report.getLong("ceiling_microusd")), fontSize = 12.sp)
+                    Text("预算预留 " + comparisonCny(report.getLong("reserved_microcny")) +
+                        " / " + comparisonCny(report.getLong("ceiling_microcny")), fontSize = 12.sp)
                     val unpriced = report.getInt("unpriced")
-                    if (!report.isNull("estimated_microusd")) {
-                        Text("用量估算 " + comparisonUsd(report.getLong("estimated_microusd")) + " · $unpriced 次待核账", fontSize = 12.sp)
+                    if (!report.isNull("estimated_microcny")) {
+                        Text("用量估算 " + comparisonCny(report.getLong("estimated_microcny")) + " · $unpriced 次待核账", fontSize = 12.sp)
                     } else if (unpriced > 0) {
                         Text("$unpriced 次待核账", fontSize = 12.sp)
                     }
@@ -1051,7 +1051,7 @@ private fun AgentComparisonDialog(auth: AuthManager, head: LearningHead, close: 
                             " · 失败 ${scene.getInt("failures")} · 已评 ${scene.getInt("reviewed")}", fontSize = 12.sp)
                         if (expanded) {
                             Text("累计耗时 ${scene.optLong("elapsed_ms") / 1000} 秒 · 预留 " +
-                                comparisonUsd(scene.optLong("reserved_microusd")), fontSize = 12.sp)
+                                comparisonCny(scene.optLong("reserved_microcny")), fontSize = 12.sp)
                             Text("新版减旧版 · OCR " + comparisonDelta(scene, "ocr_delta") +
                                 " · SSIM " + comparisonDelta(scene, "ssim_delta") +
                                 " · 盲评分 " + comparisonDelta(scene, "review_delta"), fontSize = 12.sp)

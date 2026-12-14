@@ -1,4 +1,3 @@
-import base64
 import hashlib
 import json
 import tempfile
@@ -84,26 +83,47 @@ class ComparisonTests(unittest.TestCase):
         self.assertTrue(comparison.regressed(stable, dict(stable, style="undetermined")))
         self.assertFalse(comparison.regressed(dict(ssim=None, ocr=None, style=None), dict(ssim=None, ocr=None, style=None)))
 
-    def test_missing_billing_breakdown_is_not_zero_cost(self):
-        self.assertEqual(comparison.estimate_usage({"usage": {"output_tokens": 20}}), ({"output_tokens": 20}, None))
-        usage = {"input_tokens": 15, "input_tokens_details": {"image_tokens": 10, "text_tokens": 5}, "output_tokens": 20}
-        self.assertEqual(comparison.estimate_usage({"usage": usage})[1], 705)
+    def test_dashscope_submits_once_then_polls_saved_task_and_downloads_without_key(self):
+        preparation = (Image.new("RGB", (32, 32)), None, "synthetic", None)
+        task = "0385dc79-5ff8-4d82-bcb6-691f4256a72c"
+        url = "https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/generated.png?signature=test"
+        submitted = dict(request_id="request-1", output=dict(task_status="PENDING", task_id=task))
+        succeeded = dict(output=dict(task_status="SUCCEEDED", choices=[{"message": {"content": [{"image": url}]}}]),
+                         usage={"image_count": 1})
+        acknowledgements = []
+        with patch.object(comparison, "read_response", side_effect=[
+            json.dumps(submitted).encode(), json.dumps(succeeded).encode(), b"fake-png"
+        ]) as request, patch.object(comparison.time, "sleep"):
+            content, usage = comparison.dashscope_edit("test-key", comparison.DASHSCOPE_HOST, 15,
+                                                       preparation, "fixed-case", lambda *row: acknowledgements.append(row))
+            self.assertEqual((content, usage), (b"fake-png", {"image_count": 1}))
+        self.assertEqual(acknowledgements, [("request-1", task)])
+        submit, poll, download = [call.args[1] for call in request.call_args_list]
+        self.assertEqual(submit.get_method(), "POST")
+        self.assertTrue(submit.full_url.endswith("/image-generation/generation"))
+        self.assertEqual(submit.get_header("X-dashscope-async"), "enable")
+        body = json.loads(submit.data)
+        self.assertEqual(body["model"], "wan2.7-image-pro")
+        self.assertEqual(body["parameters"]["size"], "1024*1024")
+        self.assertEqual(body["parameters"]["n"], 1)
+        self.assertEqual(poll.get_method(), "GET")
+        self.assertTrue(poll.full_url.endswith("/tasks/" + task))
+        self.assertEqual(download.full_url, url)
+        self.assertIsNone(download.get_header("Authorization"))
 
-    def test_provider_uses_single_request_and_pinned_parameters(self):
-        prepared = (Image.new("RGB", (32, 32)), Image.new("RGBA", (32, 32)), "synthetic", None)
-        with patch.object(comparison, "build_opener") as build:
-            requestor = build.return_value
-            response = requestor.open.return_value.__enter__.return_value
-            response.headers = {"x-request-id": "test"}
-            payload = {"data": [{"b64_json": base64.b64encode(b"test").decode()}]}
-            response.read1.side_effect = [json.dumps(payload).encode(), b""]
-            self.assertEqual(comparison.openai_edit("synthetic-key", 15, prepared, "fixture-request"), ("test", payload))
-            requestor.open.assert_called_once()
-            request = requestor.open.call_args.args[0]
-            self.assertEqual(request.full_url, "https://api.openai.com/v1/images/edits")
-            self.assertEqual(request.get_header("X-client-request-id"), "fixture-request")
-            for value in (comparison.MODEL, "1024x1024", 'name="mask"', 'name="n"\r\n\r\n1'):
-                self.assertIn(value.encode(), request.data)
+    def test_dashscope_poll_failure_retains_task_id_without_second_submit(self):
+        preparation = (Image.new("RGB", (32, 32)), None, "synthetic", None)
+        task = "0385dc79-5ff8-4d82-bcb6-691f4256a72c"
+        submitted = dict(request_id="request-1", output=dict(task_status="PENDING", task_id=task))
+        acknowledgements = []
+        with patch.object(comparison, "read_response", side_effect=[
+            json.dumps(submitted).encode(), TimeoutError()
+        ]) as request, patch.object(comparison.time, "sleep"):
+            with self.assertRaises(TimeoutError):
+                comparison.dashscope_edit("test-key", comparison.DASHSCOPE_HOST, 15, preparation, "fixed-case",
+                                          lambda *row: acknowledgements.append(row))
+        self.assertEqual(acknowledgements, [("request-1", task)])
+        self.assertEqual([call.args[1].get_method() for call in request.call_args_list], ["POST", "GET"])
 
 
 if __name__ == "__main__":

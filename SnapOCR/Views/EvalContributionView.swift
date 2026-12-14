@@ -1150,10 +1150,10 @@ private struct AgentComparisonReportsView: View {
                     Section(report.statusLabel) {
                         Text("\(report.baseline) → \(report.candidate)")
                         Text("\(report.setName) · \(report.model)").font(.caption)
-                        Text("预算预留 \(usd(report.reservedMicrousd)) / \(usd(report.ceilingMicrousd))")
+                        Text("预算预留 \(cny(report.reservedMicrocny)) / \(cny(report.ceilingMicrocny))")
                             .font(.caption)
-                        if let amount = report.estimatedMicrousd {
-                            Text("用量估算 \(usd(amount)) · \(report.unpriced) 次待核账").font(.caption)
+                        if let amount = report.estimatedMicrocny {
+                            Text("用量估算 \(cny(amount)) · \(report.unpriced) 次待核账").font(.caption)
                         } else if report.unpriced > 0 {
                             Text("\(report.unpriced) 次待核账").font(.caption)
                         }
@@ -1163,7 +1163,7 @@ private struct AgentComparisonReportsView: View {
                         ForEach(report.scenes) { scene in
                             DisclosureGroup(scene.title) {
                                 Text("有效配对 \(scene.paired)/\(scene.expected) · 失败 \(scene.failures) · 已评 \(scene.reviewed)")
-                                Text("累计耗时 \((scene.elapsedMs ?? 0) / 1000) 秒 · 预留 \(usd(scene.reservedMicrousd ?? 0))")
+                                Text("累计耗时 \((scene.elapsedMs ?? 0) / 1000) 秒 · 预留 \(cny(scene.reservedMicrocny ?? 0))")
                                 Text("新版减旧版 · OCR \(delta(scene.ocrDelta)) · SSIM \(delta(scene.ssimDelta)) · 盲评分 \(delta(scene.reviewDelta))")
                                 ForEach(report.cases.filter { $0.scene == scene.scene }) { sample in
                                     if sample.status == "complete" {
@@ -1208,8 +1208,8 @@ private struct AgentComparisonReportsView: View {
         loaded = true
     }
 
-    private func usd(_ units: Int) -> String {
-        (Double(units) / 1_000_000).formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
+    private func cny(_ units: Int) -> String {
+        (Double(units) / 1_000_000).formatted(.currency(code: "CNY").precision(.fractionLength(2...4)))
     }
 
     private func delta(_ value: Double?) -> String {

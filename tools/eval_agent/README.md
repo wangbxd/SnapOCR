@@ -46,4 +46,4 @@ python -m unittest discover -s tools/eval_agent -p "test_*.py" -v
 
 ## V0.7.4 真实配对实测
 
-使用独立固定集和后台进程。先按 [版本方案](../../docs/V0.7.4-plan.md) 完成素材授权、预算和隔离库准备。合成固定集由 make_comparison_fixtures.py 本地生成。启用付费调用需要专用项目密钥和数据库额度配置。
+使用独立固定集和后台进程。先按 [版本方案](../../docs/V0.7.4-plan.md) 完成素材授权、预算和隔离库准备。合成固定集由 make_comparison_fixtures.py 本地生成。启用百炼付费生成使用既有 DASHSCOPE_API_KEY 和独立评测额度配置。

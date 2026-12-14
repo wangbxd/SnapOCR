@@ -141,7 +141,6 @@ def test():
     print('PostgreSQL learning tests passed')
 
 def test_v074():
-    import base64
     import tempfile
     from PIL import Image
     import comparison
@@ -180,7 +179,8 @@ def test_v074():
         run("""insert into snapocr_eval_samples(id,user_id,scene_tag,source_crop_path,outcome)
                values(gen_random_uuid(),auth.uid(),'photo_remove','synthetic','wrong_text')""")
 
-    with tempfile.TemporaryDirectory() as temp, psycopg.connect(url, autocommit=True, row_factory=dict_row) as worker:
+    with (tempfile.TemporaryDirectory() as temp, psycopg.connect(url, autocommit=True, row_factory=dict_row) as worker,
+          patch.object(comparison, "PRICE_MICROCNY", 10)):
         folder = Path(temp)
         digest = make_pack(folder)
         run("""insert into snapocr_comparison_config
@@ -191,34 +191,40 @@ def test_v074():
             candidate = draft()
             forbid(candidate)
             calls = []
-            run("""update snapocr_comparison_config set enabled=true, ceiling_microusd=%s where agent='photo'""",
+            run("""update snapocr_comparison_config set enabled=true, ceiling_microcny=%s where agent='photo'""",
                 (200 if expected == "budget" else 500,))
 
-            def generate(timeout, prepared, request_id):
+            def generate(timeout, prepared, sample, accepted):
                 assert timeout == 15
-                assert one("select count(*) from snapocr_comparison_calls where client_request_id=%s", (request_id,)) == 1
+                task = f"isolated-{sample}-{len(calls)}"
+                accepted("request-test", task)
+                assert one("select count(*) from snapocr_comparison_calls where provider_task_id=%s", (task,)) >= 1
                 calls.append(prepared)
                 if expected == "uncertain":
                     raise TimeoutError
                 if expected == "stopped":
                     run("update snapocr_comparison_config set enabled=false where agent='photo'")
                 if expected == "missing":
-                    return "isolated", {"data": []}
+                    return None, {"image_count": 1}
                 result = prepared[0]
                 if expected == "regression" and len(calls) % 2 == 0:
                     result = Image.new("RGB", (comparison.SIDE, comparison.SIDE), "white")
-                return "isolated", {"data": [{"b64_json": base64.b64encode(comparison.png(result)).decode()}]}
+                return comparison.png(result), {"image_count": 1}
 
             comparison.poll(worker, folder, generate, lambda *_: "NEW")
             report = one("select snapocr_admin_comparisons('photo')")[0]
             assert report["candidate"] == candidate and report["status"] == expected, report["status"]
             reserved = {"review": 240, "regression": 240, "missing": 120,
                         "budget": 0, "uncertain": 10, "stopped": 10}
-            assert report["reserved_microusd"] == reserved[expected]
-            assert sum(row["reserved_microusd"] for row in report["scenes"]) == report["reserved_microusd"]
+            assert report["reserved_microcny"] == reserved[expected]
+            assert sum(row["reserved_microcny"] for row in report["scenes"]) == report["reserved_microcny"]
             original_count = len(calls)
             comparison.poll(worker, folder, generate, lambda *_: "NEW")
             assert len(calls) == original_count
+            if expected == "uncertain":
+                assert one("""select count(*) from snapocr_comparison_calls
+                              where batch=%s and provider_task_id is not null and acknowledged_at is null""",
+                           (report["id"],)) == 1
             forbid(candidate)
             batch = report["id"]
             if expected == "review":

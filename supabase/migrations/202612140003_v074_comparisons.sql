@@ -6,10 +6,10 @@ create table public.snapocr_comparison_config (
  manifest_sha text not null check (manifest_sha ~ '^[a-f0-9]{64}$'),
  approval_ref text not null check (length(approval_ref) between 1 and 100),
  expires_at timestamptz not null,
- ceiling_microusd bigint not null check (ceiling_microusd > 0),
- total_microusd bigint not null check (total_microusd >= ceiling_microusd),
- call_microusd bigint not null check (call_microusd between 1 and ceiling_microusd),
- model text not null check (model = 'gpt-image-2.5-flare-2026-09-08'),
+ ceiling_microcny bigint not null check (ceiling_microcny > 0),
+ total_microcny bigint not null check (total_microcny >= ceiling_microcny),
+ call_microcny bigint not null check (call_microcny between 1 and ceiling_microcny),
+ model text not null check (model = 'wan2.7-image-pro'),
  timeout_seconds int not null check (timeout_seconds between 10 and 180)
 );
 
@@ -28,8 +28,8 @@ create table public.snapocr_comparisons (
  expected int not null check (expected between 3 and 30),
  status text not null default 'running' check (status in
    ('running','review','regression','missing','budget','uncertain','stopped','approved','rejected')),
- ceiling_microusd bigint not null,
- reserved_microusd bigint not null default 0 check (reserved_microusd >= 0 and reserved_microusd <= ceiling_microusd),
+ ceiling_microcny bigint not null,
+ reserved_microcny bigint not null default 0 check (reserved_microcny >= 0 and reserved_microcny <= ceiling_microcny),
  unique(agent,baseline,candidate,manifest_sha)
 );
 
@@ -67,13 +67,14 @@ create table public.snapocr_comparison_calls (
  batch uuid,
  sample text,
  side text check(side in ('old','new')),
- reserved_microusd bigint not null check(reserved_microusd > 0),
+ reserved_microcny bigint not null check(reserved_microcny > 0),
  started_at timestamptz not null default now(),
  acknowledged_at timestamptz,
  client_request_id uuid not null unique,
  request_id text,
+ provider_task_id text,
  usage jsonb,
- estimated_microusd bigint check(estimated_microusd >= 0),
+ estimated_microcny bigint check(estimated_microcny >= 0),
  primary key(batch,sample,side),
  foreign key(batch,sample) references public.snapocr_comparison_cases(batch,sample)
 );
@@ -113,8 +114,8 @@ language plpgsql security definer set search_path='' as $$
 begin
  perform public.snapocr_comparison_check_admin();
  return coalesce((select jsonb_agg((to_jsonb(b)-'approval_ref') || jsonb_build_object(
-  'estimated_microusd',(select sum(estimated_microusd) from public.snapocr_comparison_calls where batch=b.id),
-  'unpriced',(select count(*) from public.snapocr_comparison_calls where batch=b.id and estimated_microusd is null),'ready',b.status='approved' and exists(
+  'estimated_microcny',(select sum(estimated_microcny) from public.snapocr_comparison_calls where batch=b.id),
+  'unpriced',(select count(*) from public.snapocr_comparison_calls where batch=b.id and estimated_microcny is null),'ready',b.status='approved' and exists(
   select 1 from public.snapocr_comparison_config cfg where cfg.agent=b.agent
     and cfg.manifest_sha=b.manifest_sha and cfg.approval_ref=b.approval_ref and cfg.model=b.model
     and least(cfg.expires_at,b.expires_at)>clock_timestamp()
@@ -123,8 +124,8 @@ begin
     select scene,count(*) expected,count(*) filter(where status='complete') paired,
       count(*) filter(where status in ('missing','uncertain')) failures,
       count(*) filter(where reviewed_at is not null) reviewed,sum(elapsed_ms) elapsed_ms,
-      coalesce(sum((select sum(r.reserved_microusd) from public.snapocr_comparison_calls r
-        where r.batch=c.batch and r.sample=c.sample)),0) reserved_microusd,
+      coalesce(sum((select sum(r.reserved_microcny) from public.snapocr_comparison_calls r
+        where r.batch=c.batch and r.sample=c.sample)),0) reserved_microcny,
       round(avg(new_score-old_score),3) review_delta,
       round(avg((new_metrics->>'ocr')::numeric-(old_metrics->>'ocr')::numeric)
         filter(where reviewed_at is not null or b.status<>'review'),4) ocr_delta,

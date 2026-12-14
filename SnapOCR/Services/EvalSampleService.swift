@@ -662,7 +662,7 @@ struct AgentComparisonReport: Decodable, Identifiable {
     struct Scene: Decodable, Identifiable {
         let scene: String
         let expected, paired, failures, reviewed: Int
-        let elapsedMs, reservedMicrousd: Int?
+        let elapsedMs, reservedMicrocny: Int?
         let reviewDelta, ocrDelta, ssimDelta: Double?
         var id: String { scene }
         var title: String { EvalSceneTag(rawValue: scene)?.displayName ?? scene }
@@ -675,8 +675,8 @@ struct AgentComparisonReport: Decodable, Identifiable {
     }
 
     let id, baseline, candidate, setName, model, status: String
-    let ceilingMicrousd, reservedMicrousd, unpriced: Int
-    let estimatedMicrousd: Int?
+    let ceilingMicrocny, reservedMicrocny, unpriced: Int
+    let estimatedMicrocny: Int?
     let ready: Bool
     let scenes: [Scene]
     let cases: [Sample]

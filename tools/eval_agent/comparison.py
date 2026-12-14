@@ -15,6 +15,7 @@ import time
 from collections import Counter
 from urllib.error import HTTPError
 from uuid import uuid4
+from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 import numpy as np
@@ -31,7 +32,9 @@ TEXT = {
     "signage": ("只编辑目标位置，逐字模仿招牌艺术字的字体风格、描边、立体阴影、材质肌理与透视角度，周边背景严禁改动。", .52, .14),
 }
 SCENES = {"text": {*TEXT, "translation"}, "photo": set(PHOTO_PROMPTS)}
-MODEL = "gpt-image-2.5-flare-2026-09-08"
+MODEL = "wan2.7-image-pro"
+DASHSCOPE_HOST = "dashscope.aliyuncs.com"
+PRICE_MICROCNY = 500_000  # Beijing standard rate per output image.
 SIDE = 1024
 MAX_RESPONSE = 24 * 1024 * 1024
 RESAMPLE = Image.Resampling.LANCZOS
@@ -200,8 +203,10 @@ def prepare(case, policy):
 
 def restore(case, prepared, generated):
     _, _, _, crop, viewport, edit, feather = prepared
-    if generated.size != (SIDE, SIDE):
+    if abs(generated.width - SIDE) > 8 or abs(generated.height - SIDE) > 8:
         raise ValueError("Provider output size mismatch")
+    if generated.size != (SIDE, SIDE):
+        generated = generated.resize((SIDE, SIDE), RESAMPLE)
     source = case["source"]
     new_crop = generated.crop(viewport).resize((crop[2] - crop[0], crop[3] - crop[1]), RESAMPLE)
     if case["scene"] in TEXT:
@@ -258,37 +263,85 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def openai_edit(api_key, timeout, prepared, request_id):
+def read_response(opener, request, deadline, limit):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("DashScope deadline exceeded")
+    with opener.open(request, timeout=remaining) as response:
+        chunks, length = [], 0
+        while chunk := response.read1(65536):
+            length += len(chunk)
+            if length > limit or time.monotonic() >= deadline:
+                raise TimeoutError("DashScope response exceeded request limits")
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+
+def dashscope_edit(api_key, host, timeout, prepared, sample, accepted):
+    if host != DASHSCOPE_HOST and not re.fullmatch(r"[a-z0-9-]+\.cn-beijing\.maas\.aliyuncs\.com", host):
+        raise ValueError("Invalid DashScope Beijing host")
     canvas, mask, prompt, *_ = prepared
-    boundary = hashlib.sha256(os.urandom(32)).hexdigest()
-    fields = {"model": MODEL, "size": "1024x1024", "quality": "medium", "n": "1",
-              "output_format": "png", "prompt": prompt}
-    start = ("--" + boundary + "\r\n").encode()
-    body = []
-    for name, value in fields.items():
-        body.append(start + f'Content-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
-    for name, image in (("image", canvas), ("mask", mask)):
-        if image is not None:
-            body.append(start + f'Content-Disposition: form-data; name="{name}"; filename="{name}.png"\r\n'
-                        'Content-Type: image/png\r\n\r\n'.encode() + png(image) + b"\r\n")
-    body.append(("--" + boundary + "--\r\n").encode())
-    request = Request("https://api.openai.com/v1/images/edits", data=b"".join(body),
-                      headers={"Authorization": f"Bearer {api_key}", "X-Client-Request-Id": str(request_id),
-                               "Content-Type": f"multipart/form-data; boundary={boundary}"})
-    started = time.monotonic()
+    seed = int.from_bytes(hashlib.sha256(sample.encode()).digest()[:4], "big") & 0x7fffffff
+    parameters = {"size": f"{SIDE}*{SIDE}", "n": 1, "watermark": False,
+                  "enable_sequential": False, "seed": seed}
+    if mask:
+        selection = ImageOps.invert(mask.getchannel("A")).getbbox()
+        if selection and selection != (0, 0, SIDE, SIDE):
+            parameters["bbox_list"] = [[selection]]
+    image_url = "data:image/png;base64," + base64.b64encode(png(canvas)).decode("ascii")
+    payload = {"model": MODEL, "input": {"messages": [{"role": "user",
+               "content": [{"image": image_url}, {"text": prompt}]}]}, "parameters": parameters}
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    base = f"https://{host}/api/v1"
+    request = Request(base + "/services/aigc/image-generation/generation",
+                      data=json.dumps(payload).encode("utf-8"), headers={**headers, "X-DashScope-Async": "enable"})
+    opener = build_opener(NoRedirect())
+    deadline = time.monotonic() + timeout
     try:
-        with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
-            chunks, length = [], 0
-            while chunk := response.read1(65536):
-                length += len(chunk)
-                if length > MAX_RESPONSE or time.monotonic() - started > timeout:
-                    raise TimeoutError("Response exceeded request limits")
-                chunks.append(chunk)
-            return response.headers.get("x-request-id"), json.loads(b"".join(chunks))
+        data = json.loads(read_response(opener, request, deadline, 2_000_000))
     except HTTPError as error:
         if error.code in (400, 401, 403, 404, 413, 415, 422, 429):
-            return error.headers.get("x-request-id"), {}
+            accepted(error.headers.get("x-request-id"), None)
+            return None, None
         raise
+
+    output = data.get("output") or {}
+    task = output.get("task_id")
+    accepted(data.get("request_id"), task if isinstance(task, str) else None)
+    if not isinstance(task, str) or not re.fullmatch(r"[a-fA-F0-9-]{36}", task):
+        if data.get("code") and not task:
+            return None, None
+        raise ValueError("Expected DashScope task ID")
+
+    while output.get("task_status") in ("PENDING", "RUNNING"):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("DashScope task pending")
+        time.sleep(min(3, remaining))
+        poll = Request(base + "/tasks/" + task, headers=headers)
+        data = json.loads(read_response(opener, poll, deadline, 2_000_000))
+        output = data.get("output") or {}
+
+    status = output.get("task_status")
+    if status in ("FAILED", "CANCELED"):
+        return None, {"image_count": 0}
+    if status != "SUCCEEDED":
+        raise ValueError("DashScope task outcome unknown")
+
+    usage = data.get("usage")
+    image_count = usage.get("image_count") if isinstance(usage, dict) else None
+    usage = {"image_count": image_count} if type(image_count) is int and image_count >= 0 else None
+    urls = [item["image"] for choice in output.get("choices", [])
+            for item in choice.get("message", {}).get("content", [])
+            if isinstance(item.get("image"), str)]
+    if len(urls) != 1 or image_count not in (None, 1):
+        return None, usage
+    url = urlsplit(urls[0])
+    if (url.scheme != "https" or url.username or url.password or url.port not in (None, 443)
+            or not re.fullmatch(r"dashscope[-a-z0-9]*\.oss-[a-z0-9-]+\.aliyuncs\.com", url.hostname or "")):
+        return None, usage
+    # The signed OSS URL is used in memory and receives no DashScope credentials.
+    return read_response(opener, Request(urls[0]), deadline, MAX_RESPONSE), usage
 
 
 def open_db(url):
@@ -313,21 +366,21 @@ def claim(db, cfg, set_name, cases):
             return None
         policies = db.execute("select version,policy_json from public.snapocr_agent_policies where version in (%s,%s)",
                               (head["live"], head["draft"])).fetchall()
-        spent = db.execute("""select coalesce(sum(reserved_microusd),0) amount
+        spent = db.execute("""select coalesce(sum(reserved_microcny),0) amount
              from public.snapocr_comparisons where agent=%s and approval_ref=%s""",
                            (cfg["agent"], cfg["approval_ref"])).fetchone()["amount"]
-        required = len(cases) * 2 * cfg["call_microusd"]
-        over_budget = required > min(cfg["ceiling_microusd"], cfg["total_microusd"] - spent)
+        required = len(cases) * 2 * cfg["call_microcny"]
+        over_budget = required > min(cfg["ceiling_microcny"], cfg["total_microcny"] - spent)
         job = db.execute("""
             insert into public.snapocr_comparisons
-              (agent,baseline,candidate,manifest_sha,approval_ref,set_name,model,expires_at,expected,ceiling_microusd,status,finished_at)
+              (agent,baseline,candidate,manifest_sha,approval_ref,set_name,model,expires_at,expected,ceiling_microcny,status,finished_at)
             select %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
               case when %s then 'budget' else 'running' end,case when %s then now() end
             where not exists(select 1 from public.snapocr_comparisons where agent=%s and status='running')
              and %s > clock_timestamp()
             on conflict(agent,baseline,candidate,manifest_sha) do nothing returning *
         """, (cfg["agent"], head["live"], head["draft"], cfg["manifest_sha"], cfg["approval_ref"], set_name, MODEL,
-              cfg["expires_at"], len(cases), cfg["ceiling_microusd"],
+              cfg["expires_at"], len(cases), cfg["ceiling_microcny"],
               over_budget, over_budget, cfg["agent"], cfg["expires_at"])).fetchone()
         if not job:
             return None
@@ -349,32 +402,15 @@ def reserve(db, cfg, job, sample, side, request_id):
         if current is None or not current.pop("in_time") or current != cfg:
             return "stopped"
         touched = db.execute("""update public.snapocr_comparisons
-            set reserved_microusd=reserved_microusd+%s
-            where id=%s and status='running' and reserved_microusd+%s<=ceiling_microusd
-            returning id""", (cfg["call_microusd"], job["id"], cfg["call_microusd"])).fetchone()
+            set reserved_microcny=reserved_microcny+%s
+            where id=%s and status='running' and reserved_microcny+%s<=ceiling_microcny
+            returning id""", (cfg["call_microcny"], job["id"], cfg["call_microcny"])).fetchone()
         if not touched:
             return "budget"
         db.execute("""insert into public.snapocr_comparison_calls
-                   (batch,sample,side,reserved_microusd,client_request_id) values(%s,%s,%s,%s,%s)""",
-                   (job["id"], sample, side, cfg["call_microusd"], request_id))
+                   (batch,sample,side,reserved_microcny,client_request_id) values(%s,%s,%s,%s,%s)""",
+                   (job["id"], sample, side, cfg["call_microcny"], request_id))
         return None
-
-
-def estimate_usage(payload):
-    raw = payload.get("usage") if isinstance(payload, dict) else None
-    if not isinstance(raw, dict):
-        return None, None
-    usage = {key: raw[key] for key in ("input_tokens", "output_tokens", "total_tokens")
-             if type(raw.get(key)) is int and raw[key] >= 0}
-    details = raw.get("input_tokens_details")
-    if isinstance(details, dict):
-        usage.update({key: details[key] for key in ("image_tokens", "text_tokens")
-                      if type(details.get(key)) is int and details[key] >= 0})
-    image, text, output = (usage.get(key) for key in ("image_tokens", "text_tokens", "output_tokens"))
-    if image is None or text is None or output is None or image + text != usage.get("input_tokens"):
-        return usage, None
-    # Standard pricing in micro-USD per token. Count cached input at the full rate.
-    return usage, image * 8 + text * 5 + output * 30
 
 
 def process(db, cfg, job, policies, cases, generate, recognize):
@@ -396,28 +432,38 @@ def process(db, cfg, job, policies, cases, generate, recognize):
             stop = reserve(db, cfg, job, sample, side, client_request_id)
             if stop:
                 break
+            def accepted(request_id, task_id):
+                db.execute("""
+                    update public.snapocr_comparison_calls set request_id=%s,provider_task_id=%s
+                    where client_request_id=%s
+                """, (str(request_id)[:128] if request_id else None,
+                      str(task_id)[:128] if task_id else None, client_request_id))
+
             try:
-                request_id, payload = generate(cfg["timeout_seconds"], prepared, client_request_id)
+                content, usage = generate(cfg["timeout_seconds"], prepared, sample, accepted)
             except (OSError, ValueError, TimeoutError):
-                # An upstream request may have been billed. Never replay the debit.
+                # The request may have been billed. Reconcile the recorded task before taking action.
                 stop = "uncertain"
                 break
-            usage, estimate = estimate_usage(payload)
+            count = usage.get("image_count") if isinstance(usage, dict) else None
+            estimate = count * PRICE_MICROCNY if type(count) is int and count >= 0 else None
             db.execute("""
-                update public.snapocr_comparison_calls set acknowledged_at=clock_timestamp(),request_id=%s,usage=%s,
-                    estimated_microusd=%s where batch=%s and sample=%s and side=%s
-            """, (str(request_id)[:128] if request_id else None, Jsonb(usage), estimate, batch, sample, side))
-            if estimate is not None and estimate > cfg["call_microusd"]:
+                update public.snapocr_comparison_calls set acknowledged_at=clock_timestamp(),usage=%s,
+                    estimated_microcny=%s where client_request_id=%s
+            """, (Jsonb(usage), estimate, client_request_id))
+            if estimate is not None and estimate > cfg["call_microcny"]:
                 stop = "budget"
                 break
+            if not content:
+                missing = True
+                if usage is None:
+                    stop = "missing"
+                break
             try:
-                generated = decode_image(base64.b64decode(payload["data"][0]["b64_json"], validate=True))
-                output = restore(case, prepared, generated)
+                output = restore(case, prepared, decode_image(content))
                 results[side] = (preview(output), score(case, output, recognize))
             except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
                 missing = True
-                if payload == {}:  # A rejected request may indicate a persistent configuration error.
-                    stop = "missing"
                 break
         elapsed = round((time.monotonic() - started) * 1000)
         if len(results) == 2:
@@ -453,7 +499,8 @@ def poll(db, folder, generate, recognize=tesseract):
     configs = db.execute("""select c.* from public.snapocr_comparison_config c join public.snapocr_agent_heads h using(agent)
          where c.enabled and c.expires_at>clock_timestamp() and h.draft is not null and h.trial is null""").fetchall()
     for cfg in configs:
-        if cfg["model"] != MODEL or cfg["expires_at"] <= datetime.now(timezone.utc):
+        if (cfg["model"] != MODEL or cfg["expires_at"] <= datetime.now(timezone.utc)
+                or cfg["call_microcny"] < PRICE_MICROCNY):
             continue
         try:
             pack_name, cases = load_pack(folder / (cfg["manifest_sha"] + ".json"), cfg["agent"], cfg["manifest_sha"])
@@ -485,13 +532,15 @@ def main():
     args = parser.parse_args()
     if os.getenv("SNAPOCR_ENABLE_PAID_COMPARISON") != "1":
         return
-    key = os.environ["SNAPOCR_COMPARISON_OPENAI_KEY"]
+    key = os.environ["DASHSCOPE_API_KEY"]
+    host = os.getenv("SNAPOCR_COMPARISON_DASHSCOPE_HOST", DASHSCOPE_HOST)
     if not key.strip():
         raise SystemExit("Missing evaluation project key")
     while True:
         try:
             with open_db(os.environ["SUPABASE_DB_URL"]) as connection:
-                poll(connection, args.pack_dir, lambda timeout, prepared, request_id: openai_edit(key, timeout, prepared, request_id))
+                poll(connection, args.pack_dir, lambda timeout, prepared, sample, accepted:
+                     dashscope_edit(key, host, timeout, prepared, sample, accepted))
         except Exception as error:
             # Request errors and fixture contents may contain sensitive material.
             print(f"Comparison worker: {type(error).__name__}", flush=True)
