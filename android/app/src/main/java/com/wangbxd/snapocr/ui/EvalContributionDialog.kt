@@ -1488,7 +1488,7 @@ private fun AdminHybridReviewDialog(auth: AuthManager, agent: String, close: () 
                         }
                     }
 
-                    val runs = root.optJSONArray("runs").comparisonRows().filter { it.optString("agent") == agent }
+                    val runs = root?.optJSONArray("runs").comparisonRows().filter { it.optString("agent") == agent }
                     Text("复盘与混合学习记录（${runs.size}）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     if (runs.isEmpty()) {
                         Text("暂无复盘任务记录。", fontSize = 11.sp, color = Color.Gray)
