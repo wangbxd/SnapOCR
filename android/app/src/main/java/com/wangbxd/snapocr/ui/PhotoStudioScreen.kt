@@ -18,7 +18,9 @@ import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.*
@@ -39,12 +41,18 @@ import com.wangbxd.snapocr.service.*
 import kotlinx.coroutines.*
 import java.io.File
 import java.util.UUID
+import kotlin.math.exp
 import kotlin.math.min
 
 internal data class PhotoRound(val scene: EvalSceneTag, val step: EvalSessionStep, val area: android.graphics.Rect? = null)
 
-private data class PhotoContribution(val before: Bitmap, val after: Bitmap, val round: PhotoRound,
-                                     val history: List<EvalSessionStep>)
+private data class PhotoContribution(
+    val before: Bitmap,
+    val previousBefore: Bitmap?,
+    val after: Bitmap,
+    val round: PhotoRound,
+    val history: List<EvalSessionStep>
+)
 
 private val PhotoTool.scene: EvalSceneTag get() = when (this) {
     PhotoTool.REMOVE -> EvalSceneTag.PHOTO_REMOVE
@@ -126,7 +134,9 @@ internal fun PhotoStudioScreen(
     var exit by remember { mutableStateOf(false) }
     var crop by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
+    var jobTitle by remember { mutableStateOf("正在使用 AI 处理图片…") }
     var generating by remember { mutableStateOf(false) }
+    var showChatHistory by remember { mutableStateOf(false) }
     val generated = session.pending != null
     val warning = session.pending?.step?.notice.orEmpty()
     var tool by remember { mutableStateOf(PhotoTool.HEAL) }
@@ -152,9 +162,19 @@ internal fun PhotoStudioScreen(
     var suggestions by remember(image) { mutableStateOf(emptyList<String>()) }
     var protect by remember { mutableStateOf(true) }
     var provider by remember(configuring) { mutableStateOf(store.selectedProvider) }
-    val models = PhotoEditAgent.models(provider)
-    var model by remember(provider) { mutableStateOf(models.firstOrNull().orEmpty()) }
-    val config = store.getConfig(provider).let { if (tool.masked) it.copy(imageEditModel = model) else it }
+    val providerConfig = store.getConfig(provider)
+    val models = PhotoEditAgent.models(provider, providerConfig.imageEditModel)
+    var model by remember(provider, providerConfig.imageEditModel) { mutableStateOf(models.firstOrNull().orEmpty()) }
+    val config = providerConfig.let {
+        if (tool.masked) it.copy(imageEditModel = model.ifBlank { models.firstOrNull().orEmpty() }) else it
+    }
+    fun shortProvider(kind: AIProviderKind) = when (kind) {
+        AIProviderKind.DEEPSEEK -> "DeepSeek"
+        AIProviderKind.DOUBAO -> "豆包"
+        AIProviderKind.OPENAI -> "OpenAI"
+        AIProviderKind.WANX -> "通义万相"
+        AIProviderKind.CUSTOM -> "自定义"
+    }
     var menu by remember { mutableStateOf(false) }
     val auth = remember { AuthManager(context) }
     val invite by EvalSampleService.inviteStatus.collectAsState()
@@ -300,12 +320,17 @@ internal fun PhotoStudioScreen(
         val task = tool
         when {
             !chosen.provider.supportsImageEditing || chosen.imageEditModel.isBlank() ->
-                return toast("局部编辑请选择 OpenAI 或通义万相蒙版模型，整图请选择修图服务商")
+                return toast("请先选择支持修图的服务商和模型（支持豆包、通义万相、OpenAI 及自定义接口）")
             key.isBlank() -> { store.selectedProvider = provider; onSettings(); return }
             task.masked && mask == null -> return toast("请先涂选部分画面")
             !ask && task == PhotoTool.GLOBAL && listOf("只改这里", "只修改这里", "只改选区").any { input.contains(it) } ->
                 return toast("请切换到消除或替换，涂选想改的位置")
             !ask && task != PhotoTool.REMOVE && input.isBlank() -> return toast("请填写修改要求")
+        }
+        jobTitle = if (ask) {
+            "正在使用 ${chosen.provider.displayName} 分析图片并生成建议…"
+        } else {
+            "正在使用 ${chosen.provider.displayName}（${chosen.imageEditModel}）执行${task.label}…"
         }
         launchWork(true) {
             if (ask) {
@@ -341,20 +366,29 @@ internal fun PhotoStudioScreen(
     fun shareRound() {
         val round = session.currentRound ?: return
         launchWork {
-            val before = if (candidate == null) session.read(session.index-1) else image
+            val prevImage = if (candidate == null) session.read(session.index - 1) else image
+            val initialImage = runCatching { session.read(0) }.getOrNull() ?: prevImage
+            val hasMultipleRounds = if (candidate != null) session.index > 0 else session.index > 1
             val history = session.rounds.take(session.index).map { it.step } + listOfNotNull(session.pending?.step)
             fun cropSample(bitmap: Bitmap): Bitmap {
                 val rect = round.area ?: return bitmap
                 return Bitmap.createBitmap(bitmap, rect.left, rect.top, rect.width(), rect.height())
             }
-            contribution = PhotoContribution(cropSample(before), cropSample(candidate ?: image), round, history.takeLast(12))
+            contribution = PhotoContribution(
+                before = cropSample(initialImage),
+                previousBefore = if (hasMultipleRounds) cropSample(prevImage) else null,
+                after = cropSample(candidate ?: image),
+                round = round,
+                history = history.takeLast(12)
+            )
         }
     }
 
     if (showParticipation) MyContributionsDialog(auth) { showParticipation = false }
     contribution?.let { sample ->
-        EvalContributionDialog(authManager = auth, sourceCrop = sample.before, resultCrop = sample.after,
-            originalText = "", targetText = "", engineUsed = if (sample.round.scene == EvalSceneTag.PHOTO_LOCAL) "local" else "ai",
+        EvalContributionDialog(authManager = auth, sourceCrop = sample.before, previousCrop = sample.previousBefore,
+            resultCrop = sample.after, originalText = "", targetText = "",
+            engineUsed = if (sample.round.scene == EvalSceneTag.PHOTO_LOCAL) "local" else "ai",
             provider = sample.round.step.provider, model = sample.round.step.model, defaultScene = sample.round.scene,
             sessionHistory = sample.history, onDismiss = { contribution = null })
     }
@@ -459,11 +493,21 @@ internal fun PhotoStudioScreen(
                 Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     if (job != null && !tool.localBrush) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text("正在处理…")
-                        if (generating) TextButton(onClick = { job?.cancel(); job = null }) { Text("取消") }
+                        PhotoAIProgressBar(
+                            title = jobTitle,
+                            cancellable = generating,
+                            onCancel = { job?.cancel(); job = null }
+                        )
                     } else if (candidate != null) {
                         if (generated) {
+                            val steps = session.rounds.take(session.index).map { it.step } + listOfNotNull(session.pending?.step)
+                            PhotoAIHistoryCard(
+                                steps = steps,
+                                pendingStepId = session.pending?.step?.step,
+                                expanded = showChatHistory,
+                                onToggle = { showChatHistory = !showChatHistory },
+                                onSelectInstruction = { nextInstruction = it }
+                            )
                             Text(config.provider.displayName + " · 发送" + range + " · 每次生成可能计费", fontSize = 12.sp)
                             Row(Modifier.horizontalScroll(rememberScrollState())) {
                                 TextButton(onClick = {
@@ -569,17 +613,39 @@ internal fun PhotoStudioScreen(
                             }
                         } else {
                             Text(config.provider.displayName + " · 发送" + range + " · 可能计费", fontSize = 12.sp)
-                            if (session.index > 0) TextButton(onClick = { showVersions = true }) {
-                                Text("第 " + session.number + " 轮 · 查看修改画廊")
+                            if (session.index > 0) {
+                                TextButton(onClick = { showVersions = true }) {
+                                    Text("第 " + session.number + " 轮 · 查看修改画廊")
+                                }
+                                val appliedSteps = session.rounds.take(session.index).map { it.step }
+                                PhotoAIHistoryCard(
+                                    steps = appliedSteps,
+                                    pendingStepId = null,
+                                    expanded = showChatHistory,
+                                    onToggle = { showChatHistory = !showChatHistory },
+                                    onSelectInstruction = { detail = it }
+                                )
                             }
                             if (tool.masked) {
                                 Text(if (tool == PhotoTool.BACKGROUND) "涂出要保留的主体，粉色背景将替换" else "涂选修改位置，双指缩放移动", fontSize = 12.sp)
                                 Row(Modifier.horizontalScroll(rememberScrollState())) {
                                     listOf("画笔", "橡皮", "套索").forEachIndexed { index, title ->
-                                        FilterChip(pen == index, { pen = index }, { Text(title) })
+                                        val enabledChip = index != 1 || strokes.isNotEmpty()
+                                        FilterChip(
+                                            selected = pen == index,
+                                            enabled = enabledChip,
+                                            onClick = { pen = index },
+                                            label = { Text(title) }
+                                        )
                                     }
-                                    TextButton(onClick = { strokes = strokes.dropLast(1) }, enabled = strokes.isNotEmpty()) { Text("退一笔") }
-                                    TextButton(onClick = { strokes = emptyList() }) { Text("清空") }
+                                    TextButton(onClick = {
+                                        strokes = strokes.dropLast(1)
+                                        if (strokes.isEmpty() && pen == 1) pen = 0
+                                    }, enabled = strokes.isNotEmpty()) { Text("退一笔") }
+                                    TextButton(onClick = {
+                                        strokes = emptyList()
+                                        if (pen == 1) pen = 0
+                                    }) { Text("清空") }
                                 }
                                 if (pen != 2) Slider(width, { width = it }, valueRange = 0.005f..0.35f)
                             }
@@ -593,13 +659,47 @@ internal fun PhotoStudioScreen(
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.weight(1f)) {
-                                    TextButton(onClick = { menu = true }) { Text(config.imageEditModel.ifBlank { "选择蒙版模型" }, maxLines = 2) }
+                                    TextButton(onClick = { menu = true }) {
+                                        Text("${shortProvider(config.provider)} · ${config.imageEditModel.ifBlank { "选择模型" }}", maxLines = 1)
+                                    }
                                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                        DropdownMenuItem(
+                                            text = { Text("切换服务商", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary) },
+                                            onClick = {},
+                                            enabled = false
+                                        )
                                         AIProviderKind.entries.filter { it.supportsImageEditing }.forEach { item ->
-                                            DropdownMenuItem({ Text(item.displayName) }, { provider = item; menu = false })
+                                            DropdownMenuItem(
+                                                text = { Text((if (provider == item) "✓ " else "") + item.displayName) },
+                                                onClick = {
+                                                    provider = item
+                                                    store.selectedProvider = item
+                                                    menu = false
+                                                }
+                                            )
                                         }
-                                        models.forEach { item -> DropdownMenuItem({ Text(item) }, { model = item; menu = false }) }
-                                        DropdownMenuItem({ Text("AI 配置") }, { store.selectedProvider = provider; menu = false; onSettings() })
+                                        if (models.isNotEmpty()) {
+                                            HorizontalDivider()
+                                            DropdownMenuItem(
+                                                text = { Text("修图模型（${shortProvider(provider)}）", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary) },
+                                                onClick = {},
+                                                enabled = false
+                                            )
+                                            models.forEach { item ->
+                                                DropdownMenuItem(
+                                                    text = { Text((if (config.imageEditModel == item) "✓ " else "") + item) },
+                                                    onClick = {
+                                                        model = item
+                                                        if (!tool.masked) {
+                                                            store.saveConfig(store.getConfig(provider).copy(imageEditModel = item))
+                                                        }
+                                                        menu = false
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        HorizontalDivider()
+                                        DropdownMenuItem({ Text("AI 中心配置") }, { store.selectedProvider = provider; menu = false; onSettings() })
                                     }
                                 }
                                 Checkbox(protect, { protect = it })
@@ -705,6 +805,7 @@ private fun PhotoBrush(image: Bitmap, selection: PhotoSelection?, width: Float, 
                 val relative = (point-center-pan)/(ratio*zoom)
                 return PointF(.5f + relative.x/image.width, .5f + relative.y/image.height)
             }
+            if (pen == 1 && selection == null) return@awaitEachGesture
             val first = normalized(down.position)
             var moving = false
             points = if (first.x in 0f..1f && first.y in 0f..1f) listOf(first) else emptyList()
@@ -745,6 +846,167 @@ private fun PhotoBrush(image: Bitmap, selection: PhotoSelection?, width: Float, 
             }
             val diameter = if (pen == 2) 3f else min(image.width, image.height)*scale*width
             points.zipWithNext { a, b -> drawLine(color, locate(a), locate(b), diameter, StrokeCap.Round) }
+        }
+    }
+}
+
+@Composable
+private fun PhotoAIProgressBar(
+    title: String,
+    cancellable: Boolean,
+    onCancel: () -> Unit,
+    estimatedSeconds: Double = 18.0
+) {
+    var elapsed by remember(title) { mutableStateOf(0.0) }
+    LaunchedEffect(title) {
+        elapsed = 0.0
+        while (true) {
+            delay(250)
+            elapsed += 0.25
+        }
+    }
+    val k = (estimatedSeconds.coerceAtLeast(4.0)) / 2.2
+    val progress = (1.0 - exp(-elapsed / k)).coerceIn(0.05, 0.94).toFloat()
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = Color.White.copy(alpha = 0.08f)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    title,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 2,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "${(progress * 100).toInt()}% · ${elapsed.toInt()}s",
+                    fontSize = 11.sp,
+                    color = Color.White.copy(alpha = 0.8f)
+                )
+            }
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (cancellable) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    TextButton(onClick = onCancel) {
+                        Text("取消", color = Color(0xFFFF6B6B), fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoAIHistoryCard(
+    steps: List<EvalSessionStep>,
+    pendingStepId: Int?,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onSelectInstruction: (String) -> Unit
+) {
+    if (steps.isEmpty()) return
+    val visibleSteps = if (expanded) steps else steps.takeLast(2)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = Color.White.copy(alpha = 0.06f)
+    ) {
+        Column(
+            modifier = Modifier.padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "AI 对话历史（共 ${steps.size} 轮）",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
+                Text(
+                    if (expanded) "收起" else "展开",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            visibleSteps.forEach { step ->
+                val isPending = pendingStepId != null && step.step == pendingStepId
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.White.copy(alpha = 0.08f)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = step.instruction.isNotBlank()) {
+                                onSelectInstruction(step.instruction)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "第 ${step.step} 轮 · ${step.operation}" +
+                                    if (step.model.isNotBlank()) " (${step.model})" else "",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isPending) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.85f)
+                            )
+                            Text(
+                                if (isPending) "待确认" else "已应用",
+                                fontSize = 10.sp,
+                                color = if (isPending) Color(0xFFFFB638) else Color(0xFF67E6C6)
+                            )
+                        }
+                        if (step.instruction.isNotBlank()) {
+                            Text(
+                                "“${step.instruction}”",
+                                fontSize = 12.sp,
+                                color = Color.White.copy(alpha = 0.92f)
+                            )
+                        }
+                        if (step.notice.isNotBlank()) {
+                            Text(
+                                step.notice,
+                                fontSize = 11.sp,
+                                color = Color(0xFFFFB638)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -761,7 +761,7 @@ struct OCRWorkspaceView: View {
                 .ignoresSafeArea()
         }
         .sheet(isPresented: $showAISettings) {
-            AISettingsView(store: aiStore)
+            AICenterView(store: aiStore, showDoneButton: true)
         }
         .fullScreenCover(isPresented: $showCropSheet) {
             if let imgToCrop = (workspaceMode == .imageTranslation ? originalImage : currentImage) ?? originalImage {

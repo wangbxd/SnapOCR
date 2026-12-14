@@ -954,12 +954,20 @@ fun MainScreen(
     }
 
     if (showAISettings) {
-        AISettingsDialog(
-            store = aiStore,
-            module = selectedAIModule,
-            onDismiss = { showAISettings = false; selectedAIModule = null },
-            onOpenGuide = { guideProvider = it }
-        )
+        if (selectedAIModule != null) {
+            AISettingsDialog(
+                store = aiStore,
+                module = selectedAIModule,
+                onDismiss = { showAISettings = false; selectedAIModule = null },
+                onOpenGuide = { guideProvider = it }
+            )
+        } else {
+            AICenterDialog(
+                store = aiStore,
+                onDismiss = { showAISettings = false },
+                onOpenGuide = { guideProvider = it }
+            )
+        }
     }
 
     guideProvider?.let { p ->

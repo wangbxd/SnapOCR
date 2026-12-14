@@ -23,10 +23,17 @@ internal data class PhotoStroke(val points: List<PointF>, val width: Float, val 
 internal data class PhotoSelection(val tint: Bitmap, val area: Rect)
 
 internal object PhotoEditAgent {
-    fun models(provider: AIProviderKind): List<String> = when (provider) {
-        AIProviderKind.OPENAI -> listOf("gpt-image-1.5", "gpt-image-1")
-        AIProviderKind.WANX -> listOf("wanx2.1-imageedit")
-        else -> emptyList()
+    fun models(provider: AIProviderKind, configuredModel: String = ""): List<String> {
+        val presets = when (provider) {
+            AIProviderKind.DOUBAO -> listOf("doubao-seedream-5-0-pro-260628", "doubao-seedream-4-5-251128", "doubao-seedream-4-0-250828")
+            AIProviderKind.OPENAI -> listOf("gpt-image-1.5", "gpt-image-1")
+            AIProviderKind.WANX -> listOf("wanx2.1-imageedit", "wan2.7-image", "qwen-image-3.0-pro")
+            AIProviderKind.CUSTOM -> listOf("gpt-image-1")
+            AIProviderKind.DEEPSEEK -> emptyList()
+        }
+        val trimmed = configuredModel.trim()
+        if (trimmed.isEmpty() || !provider.supportsImageEditing) return presets
+        return (listOf(trimmed) + presets).distinct()
     }
 
     fun colors(brightness: Float, contrast: Float, saturation: Float): ColorMatrix {
@@ -241,7 +248,12 @@ internal object PhotoEditAgent {
         }
         Canvas(mask).drawBitmap(selection.tint, area, target, brush)
         ensureActive()
-        val result = AIServiceClient.editMaskedPhoto(image, mask, task + "保持方形画幅。" + instruction, config, key)
+        val requestPrompt = if (config.provider == AIProviderKind.DOUBAO) {
+            "仅修改画面中心待编辑区域，保持四周黑色留白边距、构图比例及非目标区域文字和背景纹理完全一致，输出 1:1 方形画幅。" + task + instruction
+        } else {
+            task + "保持方形画幅。" + instruction
+        }
+        val result = AIServiceClient.editMaskedPhoto(image, mask, requestPrompt, config, key)
         ensureActive()
         require(abs(result.width.toFloat()/result.height-1f) < 0.01f) { "返回比例异常，请更换模型" }
         // Clip to the actual user stroke even when the provider edits outside its mask.

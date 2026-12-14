@@ -283,7 +283,7 @@ struct TextEditSheet: View {
                 }
             }
             .sheet(isPresented: $showAISettings) {
-                AISettingsView(store: aiStore)
+                AICenterView(store: aiStore, showDoneButton: true)
                     .onDisappear {
                         provider = aiStore.selectedProvider
                         preferredModel = nil

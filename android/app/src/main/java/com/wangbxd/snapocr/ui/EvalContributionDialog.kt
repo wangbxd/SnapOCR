@@ -94,6 +94,7 @@ private data class AndroidRedactionStroke(
 fun EvalContributionDialog(
     authManager: AuthManager,
     sourceCrop: Bitmap,
+    previousCrop: Bitmap? = null,
     resultCrop: Bitmap?,
     originalText: String,
     targetText: String,
@@ -112,8 +113,10 @@ fun EvalContributionDialog(
     var outcome by remember { mutableStateOf(defaultOutcome) }
     var styleNote by remember { mutableStateOf("") }
     var includeResult by remember { mutableStateOf(resultCrop != null) }
-    var includeSessionHistory by remember { mutableStateOf(!defaultScene.isPhoto && sessionHistory.isNotEmpty()) }
+    var includeSessionHistory by remember { mutableStateOf(sessionHistory.isNotEmpty()) }
+    var usePreviousAsBefore by remember { mutableStateOf(false) }
     var previewTarget by remember { mutableStateOf(0) } // 0 = 原图, 1 = 修改后
+    val activeSource = if (usePreviousAsBefore && previousCrop != null) previousCrop else sourceCrop
     var agreed by remember { mutableStateOf(false) }
     var allowMemoryReuse by remember { mutableStateOf(false) }
     var brushRatio by remember { mutableFloatStateOf(0.045f) }
@@ -127,7 +130,7 @@ fun EvalContributionDialog(
         if (canvasSize.width <= 0 || canvasSize.height <= 0) {
             return android.graphics.RectF(0f, 0f, 1f, 1f)
         }
-        val display = if (previewTarget == 1 && resultCrop != null) resultCrop else sourceCrop
+        val display = if (previewTarget == 1 && resultCrop != null) resultCrop else activeSource
         val scale = min(canvasSize.width.toFloat()/display.width, canvasSize.height.toFloat()/display.height)
         val w = display.width * scale
         val h = display.height * scale
@@ -177,12 +180,27 @@ fun EvalContributionDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
+                if (previousCrop != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !usePreviousAsBefore,
+                            onClick = { usePreviousAsBefore = false },
+                            label = { Text("初始原图", fontSize = 12.sp) }
+                        )
+                        FilterChip(
+                            selected = usePreviousAsBefore,
+                            onClick = { usePreviousAsBefore = true },
+                            label = { Text("上一轮结果", fontSize = 12.sp) }
+                        )
+                    }
+                }
+
                 if (resultCrop != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = previewTarget == 0,
                             onClick = { previewTarget = 0 },
-                            label = { Text("修改前", fontSize = 12.sp) }
+                            label = { Text(if (usePreviousAsBefore) "上一轮" else "初始原图", fontSize = 12.sp) }
                         )
                         FilterChip(
                             selected = previewTarget == 1,
@@ -192,7 +210,7 @@ fun EvalContributionDialog(
                     }
                 }
 
-                val activeCanvasBitmap = if (previewTarget == 1 && resultCrop != null) resultCrop else sourceCrop
+                val activeCanvasBitmap = if (previewTarget == 1 && resultCrop != null) resultCrop else activeSource
 
                 Box(
                     modifier = Modifier
@@ -272,7 +290,7 @@ fun EvalContributionDialog(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Image(
-                                bitmap = sourceCrop.asImageBitmap(),
+                                bitmap = activeSource.asImageBitmap(),
                                 contentDescription = "原图对照",
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -285,7 +303,7 @@ fun EvalContributionDialog(
                                     ),
                                 contentScale = ContentScale.Fit
                             )
-                            Text("原图", fontSize = 11.sp)
+                            Text(if (usePreviousAsBefore) "上一轮" else "初始原图", fontSize = 11.sp)
                         }
                         Column(
                             modifier = Modifier
@@ -434,7 +452,7 @@ fun EvalContributionDialog(
                     submitting = true
                     errorMsg = null
                     scope.launch {
-                        val bakedSource = bakeRedactions(sourceCrop)
+                        val bakedSource = bakeRedactions(activeSource)
                         val bakedResult = if (includeResult && resultCrop != null) bakeRedactions(resultCrop) else null
                         runCatching {
                             EvalSampleService.contributeSample(

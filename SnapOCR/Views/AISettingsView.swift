@@ -29,6 +29,8 @@ enum AISettingsModule: String, CaseIterable, Identifiable {
 
 struct AICenterView: View {
     @ObservedObject var store: AIProviderStore
+    var showDoneButton: Bool = false
+    @Environment(\.dismiss) private var dismiss
     @State private var module: AISettingsModule?
     @State private var showFullSettings = false
     @State private var showAPIKeyGuide = false
@@ -93,6 +95,14 @@ struct AICenterView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("AI 中心")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if showDoneButton {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { dismiss() }
+                            .fontWeight(.semibold)
+                    }
+                }
+            }
             .task(id: "\(store.selectedProvider.rawValue)-\(hasKey)") {
                 await loadQuickBalanceIfSupported()
             }

@@ -406,7 +406,7 @@ object AIServiceClient {
     internal suspend fun editMaskedPhoto(
         image: Bitmap, mask: Bitmap, prompt: String, config: AIProviderConfig, apiKey: String
     ): Bitmap = withContext(Dispatchers.IO) {
-        require(config.imageEditModel in PhotoEditAgent.models(config.provider) && apiKey.isNotBlank())
+        require(config.provider.supportsImageEditing && config.imageEditModel in PhotoEditAgent.models(config.provider, config.imageEditModel) && apiKey.isNotBlank())
         renderImage(image, null, prompt, config, apiKey, mask)
     }
 
@@ -426,7 +426,7 @@ object AIServiceClient {
                 put("response_format", "b64_json")
                 put("watermark", false)
                 if (config.imageEditModel.contains("seedream")) {
-                    put("size", if (editor == null) "2K" else "2048x2048")
+                    put("size", if (editor == null && photoMask == null) "2K" else "2048x2048")
                     put("sequential_image_generation", "disabled")
                 }
             }

@@ -245,12 +245,27 @@ enum PhotoEditAgent {
         return UIImage(cgImage: output)
     }
 
-    static func maskModels(_ provider: AIProviderKind) -> [String] {
+    static func maskModels(_ provider: AIProviderKind, configuredModel: String = "") -> [String] {
+        let presets: [String]
         switch provider {
-        case .openAI: return ["gpt-image-1.5", "gpt-image-1"]
-        case .wanx: return ["wanx2.1-imageedit"]
-        default: return []
+        case .doubao:
+            presets = ["doubao-seedream-5-0-pro-260628", "doubao-seedream-4-5-251128", "doubao-seedream-4-0-250828"]
+        case .openAI:
+            presets = ["gpt-image-1.5", "gpt-image-1"]
+        case .wanx:
+            presets = ["wanx2.1-imageedit", "wan2.7-image", "qwen-image-3.0-pro"]
+        case .custom:
+            presets = ["gpt-image-1"]
+        case .deepSeek:
+            presets = []
         }
+        let trimmed = configuredModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, provider.supportsImageEditing else { return presets }
+        var merged = [trimmed]
+        for item in presets where !merged.contains(item) {
+            merged.append(item)
+        }
+        return merged
     }
 
     static func edit(_ image: UIImage, tool: PhotoTool, selection: PhotoSelection?, detail: String,
@@ -259,11 +274,13 @@ enum PhotoEditAgent {
         if tool == .global {
             return try await AIServiceClient.editWholeImage(image: image, instruction: prompt, config: config, apiKey: key)
         }
-        guard tool.usesMask, maskModels(config.provider).contains(config.imageEditModel),
+        let supported = maskModels(config.provider, configuredModel: config.imageEditModel)
+        guard tool.usesMask, config.provider.supportsImageEditing, !config.imageEditModel.isEmpty,
+              supported.contains(config.imageEditModel),
               let selection, selection.valid,
               let crop = image.cgImage?.cropping(to: selection.area),
               let mask = selection.tint.cgImage?.cropping(to: selection.area) else {
-            throw Failure("请检查选区和蒙版模型")
+            throw Failure("请检查选区和修图模型")
         }
         // Pad the cropped context so square model output never stretches the selection.
         let area = selection.area
@@ -276,22 +293,30 @@ enum PhotoEditAgent {
             ctx.fill(square)
             UIImage(cgImage: crop).draw(in: target)
         }
-        let wireMask = PhotoSelection.render(square.size) { ctx in
-            ctx.setFillColor(UIColor.white.cgColor)
-            ctx.fill(square)
-            UIImage(cgImage: mask).draw(in: target, blendMode: .destinationOut, alpha: 1)
-            if config.provider == .wanx {
-                ctx.setBlendMode(.sourceOut)
+        let wireMask: UIImage?
+        let requestPrompt: String
+        if config.provider == .doubao {
+            wireMask = nil
+            requestPrompt = "仅修改画面中心待编辑区域，保持四周黑色留白边距、构图比例及非目标区域文字和背景纹理完全一致，输出 1:1 方形画幅。" + prompt
+        } else {
+            wireMask = PhotoSelection.render(square.size) { ctx in
                 ctx.setFillColor(UIColor.white.cgColor)
                 ctx.fill(square)
-                ctx.setBlendMode(.destinationOver)
-                ctx.setFillColor(UIColor.black.cgColor)
-                ctx.fill(square)
+                UIImage(cgImage: mask).draw(in: target, blendMode: .destinationOut, alpha: 1)
+                if config.provider == .wanx {
+                    ctx.setBlendMode(.sourceOut)
+                    ctx.setFillColor(UIColor.white.cgColor)
+                    ctx.fill(square)
+                    ctx.setBlendMode(.destinationOver)
+                    ctx.setFillColor(UIColor.black.cgColor)
+                    ctx.fill(square)
+                }
             }
+            requestPrompt = "仅修改指定区域，保留构图及选区外文字，保持方形画幅。" + prompt
         }
         try Task.checkCancellation()
         let result = try await AIServiceClient.editImage(image: input, mask: wireMask,
-            prompt: "仅修改指定区域，保留构图及选区外文字，保持方形画幅。" + prompt, config: config, apiKey: key)
+            prompt: requestPrompt, config: config, apiKey: key)
         try Task.checkCancellation()
         guard abs(result.size.width/result.size.height - 1) < 0.01 else { throw Failure("返回比例异常，请更换模型") }
         let patch = PhotoSelection.render(area.size) { _ in

@@ -23,9 +23,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -36,6 +38,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -203,6 +206,60 @@ internal fun AICenterPanel(
                 Text("完整配置列表", fontSize = 12.sp)
             }
         }
+    }
+}
+
+@Composable
+internal fun AICenterDialog(
+    store: AIProviderStore,
+    onDismiss: () -> Unit,
+    onOpenGuide: (AIProviderKind) -> Unit
+) {
+    var activeModule by remember { mutableStateOf<AISettingsModule?>(null) }
+    var showFullSettings by remember { mutableStateOf(false) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("AI 中心", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    TextButton(onClick = onDismiss) { Text("完成") }
+                }
+                HorizontalDivider()
+                AICenterPanel(
+                    store = store,
+                    modifier = Modifier.weight(1f),
+                    open = { mod ->
+                        if (mod == null) showFullSettings = true else activeModule = mod
+                    },
+                    onOpenGuide = onOpenGuide
+                )
+            }
+        }
+    }
+
+    if (activeModule != null || showFullSettings) {
+        AISettingsDialog(
+            store = store,
+            module = activeModule,
+            onDismiss = {
+                activeModule = null
+                showFullSettings = false
+            },
+            onOpenGuide = onOpenGuide
+        )
     }
 }
 

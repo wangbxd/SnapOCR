@@ -26,6 +26,7 @@ private struct PhotoRound {
 private struct PhotoContribution: Identifiable {
     let id = UUID()
     let before: UIImage
+    let previousBefore: UIImage?
     let after: UIImage
     let round: PhotoRound
     let history: [EvalSessionStep]
@@ -125,7 +126,9 @@ struct PhotoStudioView: View {
     @State private var notice = ""
     @State private var warning = ""
     @State private var job: Task<Void, Never>?
+    @State private var jobTitle = "正在使用 AI 处理图片…"
     @State private var requestID = UUID()
+    @State private var showChatHistory = false
     @ObservedObject private var eval = EvalSampleService.shared
     @State private var pendingRound: PhotoRound?
     @State private var contribution: PhotoContribution?
@@ -136,11 +139,25 @@ struct PhotoStudioView: View {
     @FocusState private var typing: Bool
 
     private var dirty: Bool { (tool == .caption && !detail.isEmpty) || brightness != 0 || contrast != 1 || saturation != 1 }
-    private var models: [String] { PhotoEditAgent.maskModels(store.selectedProvider) }
+    private var models: [String] {
+        PhotoEditAgent.maskModels(store.selectedProvider, configuredModel: store.activeConfig.imageEditModel)
+    }
     private var config: AIProviderConfig {
         var value = store.activeConfig
-        if tool.usesMask { value.imageEditModel = models.contains(model) ? model : models.first ?? "" }
+        if tool.usesMask {
+            value.imageEditModel = models.contains(model) ? model : (models.first ?? value.imageEditModel)
+        }
         return value
+    }
+
+    private func shortProviderName(_ kind: AIProviderKind) -> String {
+        switch kind {
+        case .deepSeek: return "DeepSeek"
+        case .doubao: return "豆包"
+        case .openAI: return "OpenAI"
+        case .wanx: return "通义万相"
+        case .custom: return "自定义"
+        }
     }
 
     var body: some View {
@@ -188,7 +205,7 @@ struct PhotoStudioView: View {
             }
         }
         .sheet(item: $contribution) { sample in
-            EvalContributionSheet(sourceCrop: sample.before, resultCrop: sample.after,
+            EvalContributionSheet(sourceCrop: sample.before, previousCrop: sample.previousBefore, resultCrop: sample.after,
                 originalText: "", targetText: "", engineUsed: sample.round.scene == .photoLocal ? "local" : "ai",
                 provider: sample.round.step.provider, model: sample.round.step.model,
                 defaultScene: sample.round.scene, sessionHistory: sample.history)
@@ -200,7 +217,7 @@ struct PhotoStudioView: View {
         .fullScreenCover(isPresented: $camera) { ImagePicker(sourceType: .camera, selectedImage: $picked) }
         .sheet(isPresented: $gallery) { ImagePicker(sourceType: .photoLibrary, selectedImage: $picked) }
         .onChange(of: picked) { _, image in if let image { load(image); picked = nil } }
-        .sheet(isPresented: $settings) { AISettingsView(store: store) }
+        .sheet(isPresented: $settings) { AICenterView(store: store, showDoneButton: true) }
         .fullScreenCover(isPresented: $crop) {
             if let source { ImageCropView(sourceImage: source) { candidate = $0 } }
         }
@@ -270,15 +287,22 @@ struct PhotoStudioView: View {
         guard let source, canShareRound else { return }
         let pending = candidate != nil
         guard let round = pending ? pendingRound : versions.rounds[versions.index],
-              let before = pending ? source : versions.image(at: versions.index-1) else { return }
+              let prevImage = pending ? source : versions.image(at: versions.index-1) else { return }
+        let initialImage = versions.image(at: 0) ?? prevImage
+        let hasMultipleRounds = pending ? versions.index > 0 : versions.index > 1
         let after = candidate ?? source
         func cropped(_ image: UIImage) -> UIImage {
             guard let area = round.area, let crop = image.cgImage?.cropping(to: area) else { return image }
             return UIImage(cgImage: crop)
         }
         let steps = versions.history + (pending ? [round.step] : [])
-        contribution = PhotoContribution(before: cropped(before), after: cropped(after), round: round,
-                                         history: Array(steps.suffix(12)))
+        contribution = PhotoContribution(
+            before: cropped(initialImage),
+            previousBefore: hasMultipleRounds ? cropped(prevImage) : nil,
+            after: cropped(after),
+            round: round,
+            history: Array(steps.suffix(12))
+        )
     }
 
     private var recent: some View {
@@ -375,11 +399,106 @@ struct PhotoStudioView: View {
         }
     }
 
+    private var conversationSteps: [EvalSessionStep] {
+        let base = versions.history
+        if let pending = pendingRound?.step {
+            return base + [pending]
+        }
+        return base
+    }
+
+    @ViewBuilder private func aiHistoryPanel(fillTarget: Binding<String>) -> some View {
+        let steps = conversationSteps
+        if !steps.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showChatHistory.toggle() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "bubble.left.and.bubble.right.fill")
+                            .foregroundStyle(Color.mint)
+                        Text("AI 对话历史（共 \(steps.count) 轮）")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.white)
+                        Spacer()
+                        Text(showChatHistory ? "收起" : "展开")
+                            .font(.caption2)
+                            .foregroundStyle(Color.mint)
+                        Image(systemName: showChatHistory ? "chevron.up" : "chevron.down")
+                            .font(.caption2)
+                            .foregroundStyle(Color.mint)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                let visibleSteps = showChatHistory ? steps : Array(steps.suffix(2))
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(visibleSteps) { step in
+                            let isPending = (pendingRound?.step.id == step.id)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text("第 \(step.step) 轮 · \(step.operation)")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(isPending ? Color.mint : Color.white.opacity(0.85))
+                                    if !step.model.isEmpty {
+                                        Text(step.model)
+                                            .font(.caption2)
+                                            .foregroundStyle(Color.white.opacity(0.55))
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Text(isPending ? "待确认" : "已应用")
+                                        .font(.caption2)
+                                        .foregroundStyle(isPending ? Color.orange : Color.green)
+                                }
+                                if !step.instruction.isEmpty {
+                                    Button {
+                                        fillTarget.wrappedValue = step.instruction
+                                    } label: {
+                                        Text("“\(step.instruction)”")
+                                            .font(.caption)
+                                            .foregroundStyle(Color.white.opacity(0.92))
+                                            .multilineTextAlignment(.leading)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                if !step.notice.isEmpty {
+                                    Text(step.notice)
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.orange)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                }
+                .frame(maxHeight: showChatHistory ? 160 : 96)
+            }
+            .padding(8)
+            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal)
+        }
+    }
+
     @ViewBuilder private func controls(_ image: UIImage) -> some View {
         if job != nil {
-            HStack { ProgressView(); Text("正在处理…"); Button("取消") { cancel() } }.padding()
+            AIProgressBarView(
+                title: jobTitle,
+                estimatedSeconds: 18,
+                darkSurface: true,
+                onCancel: { cancel() }
+            )
+            .padding(.horizontal)
+            .padding(.vertical, 6)
         } else if let candidate {
             Text(warning.isEmpty ? "拖动分隔线核对结果" : warning).font(.caption)
+            if generated {
+                aiHistoryPanel(fillTarget: $nextInstruction)
+            }
             if generated && tool == .global {
                 HStack {
                     TextField("在这张结果上继续修改…", text: $nextInstruction)
@@ -555,6 +674,7 @@ struct PhotoStudioView: View {
             if versions.index > 0 && !typing {
                 Button("第 \(versions.number) 轮 · 查看修改画廊") { showVersions = true }
                     .font(.caption)
+                aiHistoryPanel(fillTarget: $detail)
             }
             if tool.usesMask && !typing {
                 Text(tool == .background ? "涂出要保留的主体，粉色背景将替换" : "涂选要修改的位置，双指缩放移动")
@@ -564,9 +684,24 @@ struct PhotoStudioView: View {
                         Text("画笔").tag(0)
                         Text("橡皮").tag(1)
                         Text("套索").tag(2)
-                    }.pickerStyle(.segmented)
-                    Button("退一笔") { strokes.removeLast(); updateSelection() }.disabled(strokes.isEmpty)
-                    Button("清空") { strokes = []; updateSelection() }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: pen) { _, newValue in
+                        if newValue == 1 && strokes.isEmpty {
+                            pen = 0
+                            notice = "请先用画笔或套索涂选区域，再使用橡皮擦除选区"
+                        }
+                    }
+                    Button("退一笔") {
+                        if !strokes.isEmpty { strokes.removeLast() }
+                        if strokes.isEmpty && pen == 1 { pen = 0 }
+                        updateSelection()
+                    }.disabled(strokes.isEmpty)
+                    Button("清空") {
+                        strokes = []
+                        if pen == 1 { pen = 0 }
+                        updateSelection()
+                    }
                 }
                 if pen != 2 { Slider(value: $width, in: 0.005...0.35) }
             }
@@ -582,13 +717,49 @@ struct PhotoStudioView: View {
             }
             HStack {
                 Menu {
-                    ForEach(AIProviderKind.allCases.filter { $0.supportsImageEditing }) { provider in
-                        Button(provider.displayName) { store.selectedProvider = provider; model = "" }
+                    Section("切换服务商") {
+                        ForEach(AIProviderKind.allCases.filter { $0.supportsImageEditing }) { provider in
+                            Button {
+                                store.selectedProvider = provider
+                                model = ""
+                            } label: {
+                                if store.selectedProvider == provider {
+                                    Label(provider.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(provider.displayName)
+                                }
+                            }
+                        }
                     }
-                    ForEach(models, id: \.self) { item in Button(item) { model = item } }
-                    Button("AI 配置") { settings = true }
+                    if !models.isEmpty {
+                        Section("修图模型（\(shortProviderName(store.selectedProvider))）") {
+                            ForEach(models, id: \.self) { item in
+                                Button {
+                                    model = item
+                                    if !tool.usesMask {
+                                        var updated = store.activeConfig
+                                        updated.imageEditModel = item
+                                        store.updateConfig(updated)
+                                    }
+                                } label: {
+                                    if config.imageEditModel == item {
+                                        Label(item, systemImage: "checkmark")
+                                    } else {
+                                        Text(item)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Divider()
+                    Button {
+                        settings = true
+                    } label: {
+                        Label("AI 中心配置", systemImage: "sparkles")
+                    }
                 } label: {
-                    Text(config.imageEditModel.isEmpty ? "选择蒙版模型" : config.imageEditModel).lineLimit(1)
+                    let activeModel = config.imageEditModel.isEmpty ? "选择模型" : config.imageEditModel
+                    Text("\(shortProviderName(config.provider)) · \(activeModel)").lineLimit(1)
                 }
                 Toggle("护字", isOn: $protect).fixedSize()
                 Button("生成预览") { ask(false) }.buttonStyle(.borderedProminent).disabled(maskJob != nil)
@@ -615,7 +786,7 @@ struct PhotoStudioView: View {
     private func ask(_ advice: Bool) {
         typing = false
         guard config.provider.supportsImageEditing, !config.imageEditModel.isEmpty else {
-            notice = "局部编辑请选择 OpenAI 或通义万相蒙版模型，整图请选择修图服务商"
+            notice = "请先选择支持修图的服务商和模型（支持豆包、通义万相、OpenAI 及自定义兼容接口）"
             return
         }
         guard !store.apiKey(for: config.provider).isEmpty else { settings = true; return }
@@ -638,6 +809,9 @@ struct PhotoStudioView: View {
         let checkText = protect
         let instruction = detail
         requestID = id
+        jobTitle = suggest
+            ? "正在使用 \(chosen.provider.displayName) 分析图片并生成建议…"
+            : "正在使用 \(chosen.provider.displayName)（\(chosen.imageEditModel)）执行\(currentTool.rawValue)…"
         job = Task { @MainActor in
             defer { if id == requestID { job = nil } }
             do {
@@ -842,6 +1016,7 @@ private struct BrushCanvas: UIViewRepresentable {
 
         @objc private func paint(_ gesture: UILongPressGestureRecognizer) {
             guard let input, photo.bounds.width > 0 else { return }
+            if input.pen == 1 && overlay.image == nil { return }
             if gesture.state == .began { multitouch = false }
             if gesture.numberOfTouches > 1 || isZooming || isDragging { multitouch = true }
             if gesture.state == .cancelled || multitouch {

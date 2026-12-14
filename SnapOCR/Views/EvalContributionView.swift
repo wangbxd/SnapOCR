@@ -9,6 +9,7 @@ private struct RedactionStroke: Identifiable {
 
 struct EvalContributionSheet: View {
     let sourceCrop: UIImage
+    let previousCrop: UIImage?
     let resultCrop: UIImage?
     let originalText: String
     let targetText: String
@@ -30,6 +31,7 @@ struct EvalContributionSheet: View {
     @State private var brushWidthRatio: CGFloat = 0.045
     @State private var includeResultCrop: Bool = true
     @State private var includeSessionHistory: Bool = true
+    @State private var usePreviousAsBefore: Bool = false
     @State private var previewTarget: Int = 0 // 0 = 原图, 1 = 修改后
     @State private var agreedToConsent: Bool = false
     @State private var allowMemoryReuse: Bool = false
@@ -38,8 +40,14 @@ struct EvalContributionSheet: View {
     @State private var submittedSuccess = false
     @FocusState private var isNoteFocused: Bool
 
+    private var activeSourceCrop: UIImage {
+        if usePreviousAsBefore, let previousCrop { return previousCrop }
+        return sourceCrop
+    }
+
     init(
         sourceCrop: UIImage,
+        previousCrop: UIImage? = nil,
         resultCrop: UIImage?,
         originalText: String,
         targetText: String,
@@ -51,6 +59,7 @@ struct EvalContributionSheet: View {
         sessionHistory: [EvalSessionStep] = []
     ) {
         self.sourceCrop = sourceCrop
+        self.previousCrop = previousCrop
         self.resultCrop = resultCrop
         self.originalText = originalText
         self.targetText = targetText
@@ -61,7 +70,7 @@ struct EvalContributionSheet: View {
         self.defaultOutcome = defaultOutcome
         self.sessionHistory = sessionHistory
         _sceneTag = State(initialValue: defaultScene)
-        _includeSessionHistory = State(initialValue: !defaultScene.isPhoto)
+        _includeSessionHistory = State(initialValue: !sessionHistory.isEmpty)
         _outcome = State(initialValue: defaultOutcome)
     }
 
@@ -74,15 +83,23 @@ struct EvalContributionSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
 
+                        if previousCrop != nil {
+                            Picker("修改前基准", selection: $usePreviousAsBefore) {
+                                Text("初始原图").tag(false)
+                                Text("上一轮结果").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                        }
+
                         if resultCrop != nil {
                             Picker("当前画布", selection: $previewTarget) {
-                                Text("修改前").tag(0)
+                                Text(usePreviousAsBefore ? "上一轮" : "初始原图").tag(0)
                                 Text("修改后").tag(1)
                             }
                             .pickerStyle(.segmented)
                         }
 
-                        redactionCanvas(image: (previewTarget == 1 ? (resultCrop ?? sourceCrop) : sourceCrop))
+                        redactionCanvas(image: (previewTarget == 1 ? (resultCrop ?? activeSourceCrop) : activeSourceCrop))
                             .frame(height: 205)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .overlay(
@@ -92,7 +109,7 @@ struct EvalContributionSheet: View {
 
                         if let resultCrop {
                             HStack(spacing: 8) {
-                                comparisonThumb(title: "原图", image: sourceCrop, highlighted: previewTarget == 0)
+                                comparisonThumb(title: usePreviousAsBefore ? "上一轮" : "初始原图", image: activeSourceCrop, highlighted: previewTarget == 0)
                                     .onTapGesture { previewTarget = 0 }
                                 comparisonThumb(title: "修改后", image: resultCrop, highlighted: previewTarget == 1)
                                     .onTapGesture { previewTarget = 1 }
@@ -395,7 +412,7 @@ struct EvalContributionSheet: View {
     private func submit() {
         isSubmitting = true
         errorMessage = nil
-        let bakedSource = bakeRedactions(onto: sourceCrop)
+        let bakedSource = bakeRedactions(onto: activeSourceCrop)
         let bakedResult = (includeResultCrop ? resultCrop : nil).map { bakeRedactions(onto: $0) }
         Task {
             do {
