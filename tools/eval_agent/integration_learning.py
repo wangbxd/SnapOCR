@@ -307,7 +307,7 @@ def test_v075():
                         values(%s,%s,'photo','photo_background','correction','shared_sanitized','pending_review','换背景保护标志',array['背景','标志'],'换背景时明确保护瓶身绿色标志与边缘高光。','避免误擦标志') returning id""", (s_shared, admin_uid))
     mem_self = one("""insert into snapocr_case_memories(sample_id,owner_user_id,agent,scene,attribution,scope,status,title,trigger_keywords,lesson,avoid_pitfall)
                       values(%s,%s,'photo','photo_background','correction','self_only','active','私有经验',array['背景'],'仅本人可见的构图经验。','') returning id""", (s_self, other_uid))
-    one("""insert into snapocr_case_memories(sample_id,owner_user_id,agent,scene,attribution,scope,status,title,trigger_keywords,lesson,avoid_pitfall)
+    run("""insert into snapocr_case_memories(sample_id,owner_user_id,agent,scene,attribution,scope,status,title,trigger_keywords,lesson,avoid_pitfall)
            values(%s,%s,'photo','photo_remove','correction','shared_sanitized','active','消除残影',array['消除'],'消除目标并补全背景纹理。','')""", (s_del, third_uid))
 
     # 3. Non-admin cannot access admin memory RPCs.
