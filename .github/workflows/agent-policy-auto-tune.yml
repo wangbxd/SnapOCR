@@ -1,6 +1,9 @@
 name: Agent Policy Auto-Tune (DashScope Qwen-VL-Max / DeepSeek)
 
 on:
+  push:
+    branches: [main, 'V*']
+    paths: ['.github/workflows/agent-policy-auto-tune.yml', 'tools/eval_agent/**']
   schedule:
     # Run daily at 02:00 UTC (10:00 Beijing Time)
     - cron: '0 2 * * *'
@@ -25,7 +28,7 @@ on:
         type: boolean
 
 concurrency:
-  group: agent-policy-auto-tune
+  group: agent-policy-auto-tune-${{ github.event_name == 'push' && github.ref || 'live' }}
   cancel-in-progress: false
 
 jobs:
@@ -46,7 +49,14 @@ jobs:
       - name: Run unit tests for auto-tuner
         run: python -m unittest discover -s tools/eval_agent -p "test_*.py" -v
 
+      - name: Verify production queue and baseline (read-only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: python tools/eval_agent/check_queue.py
+
       - name: Auto-summarize pending samples & publish candidate policy
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

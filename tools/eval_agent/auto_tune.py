@@ -357,6 +357,13 @@ def next_policy_version(existing_versions: set[str], today: dt.date | None = Non
     return f"{prefix}{patch}"
 
 
+def database_ssl_context() -> ssl.SSLContext:
+    # Public Supabase Root 2021 CA for the pooler, in addition to system roots.
+    context = ssl.create_default_context()
+    context.load_verify_locations(os.path.join(os.path.dirname(__file__), "supabase-root-2021.crt"))
+    return context
+
+
 def parse_db_url(url: str) -> dict[str, Any]:
     parsed = urllib.parse.urlparse(url)
     return {
@@ -389,9 +396,7 @@ def run_auto_tune(
     if target_stage not in {"draft", "canary_invited"}:
         raise ValueError("Auto-tune may only publish to 'draft' or 'canary_invited', never directly to 'production'.")
 
-    ssl_ctx = ssl.create_default_context()
-    ssl_ctx.check_hostname = False
-    ssl_ctx.verify_mode = ssl.CERT_NONE
+    ssl_ctx = database_ssl_context()
     conn = pg8000.native.Connection(**parse_db_url(db_url), ssl_context=ssl_ctx)
 
     try:
