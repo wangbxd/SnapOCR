@@ -378,7 +378,7 @@ def parse_db_url(url: str) -> dict[str, Any]:
 def run_auto_tune(
     db_url: str,
     daily_cap: int = 20,
-    target_stage: str = "canary_invited",
+    target_stage: str = "draft",
     dashscope_api_key: str = "",
     dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1",
     dashscope_model: str = "qwen-vl-max",
@@ -405,7 +405,7 @@ def run_auto_tune(
             job = conn.run("""
                 select q.scene,q.threshold,null,coalesce(h.trial,h.live),h.revision
                 from public.snapocr_learning q join public.snapocr_agent_heads h using(agent)
-                where q.state='queued' order by queued_at,scene limit 1
+                where q.state='queued' and h.draft is null and h.trial is null order by queued_at,scene limit 1
             """)
         else:
             job = conn.run("select * from public.snapocr_claim_learning(:cap)", cap=daily_cap)
@@ -572,6 +572,7 @@ def run_auto_tune(
                 update public.snapocr_agent_heads h set {pointer}=:candidate, revision=gen_random_uuid()
                 from public.snapocr_learning q where q.agent=h.agent and q.scene=:scene
                   and q.state='running' and q.token=:token and h.revision=:revision
+                  and h.draft is null and h.trial is null
                 returning h.agent
             """, candidate=candidate_version, scene=scene, token=token, revision=revision)
             if not changed:
@@ -672,7 +673,7 @@ def run_auto_tune(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Auto-tune SnapOCR agent policy via DashScope Qwen-VL-Max / DeepSeek")
     parser.add_argument("--listen", action="store_true", help="Stay attached to the backend event channel")
-    parser.add_argument("--target-stage", default=os.getenv("AUTO_TUNE_TARGET_STAGE", "canary_invited"))
+    parser.add_argument("--target-stage", choices=["draft"], default="draft")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 

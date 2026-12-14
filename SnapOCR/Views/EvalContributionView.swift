@@ -1031,6 +1031,7 @@ private struct AgentVersionActions: View {
     let head: LearningHead
     let apply: (String, String, String, String) -> Void
     @State private var pending: (String, String, String)?
+    @State private var showingReports = false
 
     private func action(_ label: String, _ key: String, _ version: String) -> some View {
         Button(label) { pending = (label, key, version) }
@@ -1052,6 +1053,8 @@ private struct AgentVersionActions: View {
                     }.frame(maxWidth: .infinity)
                 }
             }.font(.caption2)
+            Button("对照实测与审核") { showingReports = true }
+                .buttonStyle(.bordered).controlSize(.small)
             if let trial = head.trial {
                 Text("受邀灰度 \(trial)").font(.caption)
                 Text("有改善 \(head.positive) · 有退步 \(head.negative)").font(.caption)
@@ -1060,10 +1063,14 @@ private struct AgentVersionActions: View {
                     action("撤销灰度", "discard", trial)
                 }
             } else {
-                if let draft = head.draft { action("灰度试用 \(draft)", "trial", draft) }
+                if let draft = head.draft {
+                    Text("候选草稿 \(draft)").font(.caption)
+                    action("放弃草稿", "discard_draft", draft)
+                }
                 if let previous = head.previous { action("回滚至 \(previous)", "rollback", previous) }
             }
         }
+        .sheet(isPresented: $showingReports) { AgentComparisonReportsView(head: head, apply: apply) }
         .alert("确认修改\(head.title)？", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
         ), presenting: pending) { item in
@@ -1119,6 +1126,198 @@ private struct LearningSceneRow: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text(resuming ? "请先核对之前的任务和计费记录，重复调用可能再次计费。" : "当前待处理 \(row.pending) 条。达到新门槛将自动排队，模型调用可能计费。")
+        }
+    }
+}
+
+private struct AgentComparisonReportsView: View {
+    let head: LearningHead
+    let apply: (String, String, String, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var auth = AuthManager.shared
+    @State private var reports: [AgentComparisonReport] = []
+    @State private var problem: String?
+    @State private var loaded = false
+    @State private var confirmTrial: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let problem { Text(problem).foregroundStyle(.red) }
+                if !loaded { ProgressView() }
+                if loaded && reports.isEmpty { Text("暂无实测。授权与预算配置完成后，后台会自动领取草稿。") }
+                ForEach(reports) { report in
+                    Section(report.statusLabel) {
+                        Text("\(report.baseline) → \(report.candidate)")
+                        Text("\(report.setName) · \(report.model)").font(.caption)
+                        Text("预算预留 \(usd(report.reservedMicrousd)) / \(usd(report.ceilingMicrousd))")
+                            .font(.caption)
+                        if let amount = report.estimatedMicrousd {
+                            Text("用量估算 \(usd(amount)) · \(report.unpriced) 次待核账").font(.caption)
+                        } else if report.unpriced > 0 {
+                            Text("\(report.unpriced) 次待核账").font(.caption)
+                        }
+                        if report.ready, head.trial == nil, head.draft == report.candidate, head.live == report.baseline {
+                            Button("提交灰度") { confirmTrial = report.candidate }
+                        }
+                        ForEach(report.scenes) { scene in
+                            DisclosureGroup(scene.title) {
+                                Text("有效配对 \(scene.paired)/\(scene.expected) · 失败 \(scene.failures) · 已评 \(scene.reviewed)")
+                                Text("累计耗时 \((scene.elapsedMs ?? 0) / 1000) 秒 · 预留 \(usd(scene.reservedMicrousd ?? 0))")
+                                Text("新版减旧版 · OCR \(delta(scene.ocrDelta)) · SSIM \(delta(scene.ssimDelta)) · 盲评分 \(delta(scene.reviewDelta))")
+                                ForEach(report.cases.filter { $0.scene == scene.scene }) { sample in
+                                    if sample.status == "complete" {
+                                        NavigationLink {
+                                            AgentComparisonCaseView(batch: report.id, sample: sample.id, reload: load)
+                                        } label: {
+                                            Text(sample.id + (sample.reviewed ? " · 已评" : sample.regression ? " · 退化" : ""))
+                                        }
+                                    } else {
+                                        Text(sample.id + (sample.status == "pending" ? " · 未生成" : " · 缺失"))
+                                    }
+                                }
+                            }.font(.caption)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(head.title + "对照实测")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .alert("确认提交受邀灰度？", isPresented: Binding(
+                get: { confirmTrial != nil }, set: { if !$0 { confirmTrial = nil } }
+            ), presenting: confirmTrial) { version in
+                Button("提交") {
+                    dismiss()
+                    apply(head.agent, head.revision, "trial", version)
+                }
+                Button("取消", role: .cancel) {}
+            } message: { Text($0) }
+            .task { await load() }
+            .refreshable { await load() }
+        }
+        .onChange(of: auth.currentUser?.id) { _, _ in dismiss() }
+    }
+
+    private func load() async {
+        do {
+            reports = try await EvalSampleService.shared.comparisonReports(agent: head.agent)
+            problem = nil
+        } catch {
+            problem = error.localizedDescription
+        }
+        loaded = true
+    }
+
+    private func usd(_ units: Int) -> String {
+        (Double(units) / 1_000_000).formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
+    }
+
+    private func delta(_ value: Double?) -> String {
+        value?.formatted(.number.precision(.fractionLength(3))) ?? "—"
+    }
+}
+
+private struct AgentComparisonCaseView: View {
+    let batch: String
+    let sample: String
+    let reload: () async -> Void
+    @State private var pictures: AgentComparisonImages?
+    @State private var problem: String?
+    @State private var a = 0
+    @State private var b = 0
+    @State private var protection: Bool?
+    @State private var saving = false
+
+    var body: some View {
+        List {
+            if let problem { Text(problem).foregroundStyle(.red) }
+            if let pictures {
+                Section("编辑要求") { Text(pictures.instruction) }
+                Section {
+                    HStack(alignment: .top, spacing: 4) {
+                        comparisonImage("原图", pictures.source)
+                        comparisonImage(label("A", variant: pictures.aVariant), pictures.a)
+                        comparisonImage(label("B", variant: pictures.aVariant == nil ? nil : pictures.aVariant == "new" ? "old" : "new"), pictures.b)
+                    }
+                }
+                if pictures.reviewable {
+                    Section("盲评") {
+                        Text("分别按完成度、自然度与保留细节打分。1 分为失败，3 分为可用，5 分为优秀。")
+                            .font(.caption)
+                        rating("A", score: $a)
+                        rating("B", score: $b)
+                        Picker("两张图的保护区域均完好", selection: $protection) {
+                            Text("请选择").tag(Bool?.none)
+                            Text("是").tag(Bool?.some(true))
+                            Text("否").tag(Bool?.some(false))
+                        }
+                        Button("提交盲评") { Task { await save() } }
+                            .disabled(saving || a == 0 || b == 0 || protection == nil)
+                    }
+                }
+                if let old = pictures.oldMetrics, let new = pictures.newMetrics {
+                    Section("自动指标") {
+                        Text("旧版 · " + old.description)
+                        Text("新版 · " + new.description)
+                    }
+                }
+            } else if problem == nil {
+                ProgressView()
+            }
+        }
+        .navigationTitle(sample)
+        .task { await load() }
+        .task(id: pictures?.secondsRemaining) {
+            while let remaining = pictures?.secondsRemaining, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(min(remaining, 120)))
+                if !Task.isCancelled { await load() }
+            }
+        }
+        .onDisappear { pictures = nil }
+    }
+
+    private func comparisonImage(_ title: String, _ encoded: String) -> some View {
+        VStack {
+            Text(title).font(.caption)
+            if let data = Data(base64Encoded: encoded, options: .ignoreUnknownCharacters),
+               let image = UIImage(data: data) {
+                Image(uiImage: image).resizable().scaledToFit().accessibilityLabel(title)
+            }
+        }.frame(maxWidth: .infinity)
+    }
+
+    private func label(_ name: String, variant: String?) -> String {
+        guard let variant else { return name }
+        return variant == "old" ? "旧版" : "新版"
+    }
+
+    private func rating(_ label: String, score: Binding<Int>) -> some View {
+        Picker("\(label) 效果", selection: score) {
+            Text("请选择").tag(0)
+            ForEach(1...5, id: \.self) { Text("\($0) 分").tag($0) }
+        }
+    }
+
+    private func load() async {
+        do {
+            let result = try await EvalSampleService.shared.comparisonImages(batch: batch, sample: sample)
+            if !Task.isCancelled { pictures = result; problem = nil }
+        } catch {
+            pictures = nil
+            problem = error.localizedDescription
+        }
+    }
+
+    private func save() async {
+        guard let protection else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            try await EvalSampleService.shared.rateComparison(batch: batch, sample: sample, a: a, b: b, protected: protection)
+            await load()
+            await reload()
+        } catch {
+            problem = error.localizedDescription
         }
     }
 }

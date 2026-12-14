@@ -1,12 +1,15 @@
 package com.wangbxd.snapocr.ui
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.graphics.Canvas
 import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.LinearProgressIndicator
+import com.wangbxd.snapocr.service.LearningHead
 import com.wangbxd.snapocr.service.LearningScene
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -72,7 +75,13 @@ import com.wangbxd.snapocr.service.EvalSampleRecord
 import com.wangbxd.snapocr.service.EvalSampleService
 import com.wangbxd.snapocr.service.EvalSceneTag
 import com.wangbxd.snapocr.service.EvalSessionStep
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
 import kotlin.math.min
 
 private data class AndroidRedactionStroke(
@@ -776,7 +785,7 @@ fun AdminConsoleDialog(
                         }
                     }
 
-                    3 -> LearningCenter(overview, !acting) { change ->
+                    3 -> LearningCenter(authManager, overview, !acting) { change ->
                         if (!acting) {
                             acting = true
                             errorMsg = null
@@ -873,7 +882,8 @@ private data class LearningChange(val subject: String, val revision: String, val
                                   val value: String, val prompt: String)
 
 @Composable
-private fun LearningCenter(data: AdminOverviewData, enabled: Boolean, save: (LearningChange) -> Unit) {
+private fun LearningCenter(auth: AuthManager, data: AdminOverviewData, enabled: Boolean, save: (LearningChange) -> Unit) {
+    var comparisonHead by remember { mutableStateOf<LearningHead?>(null) }
     var confirmation by remember { mutableStateOf<LearningChange?>(null) }
     if (data.heads.isEmpty()) Text("学习中心尚未连接，请检查后台版本并刷新。")
     data.heads.forEach { head ->
@@ -898,6 +908,7 @@ private fun LearningCenter(data: AdminOverviewData, enabled: Boolean, save: (Lea
                     }
                 }
             }
+            TextButton(enabled = enabled, onClick = { comparisonHead = head }) { Text("对照实测与审核") }
             val trial = head.trial
             if (trial != null) {
                 Text("受邀灰度 $trial", fontSize = 12.sp)
@@ -908,7 +919,8 @@ private fun LearningCenter(data: AdminOverviewData, enabled: Boolean, save: (Lea
                 }
             } else {
                 head.draft?.let {
-                    TextButton(enabled = enabled, onClick = { propose("trial", it, "灰度试用") }) { Text("灰度试用 $it") }
+                    Text("候选草稿 $it", fontSize = 12.sp)
+                    TextButton(enabled = enabled, onClick = { propose("discard_draft", it, "放弃草稿") }) { Text("放弃草稿") }
                 }
                 head.previous?.let {
                     TextButton(enabled = enabled, onClick = { propose("rollback", it, "回滚至") }) { Text("回滚至 $it") }
@@ -920,6 +932,12 @@ private fun LearningCenter(data: AdminOverviewData, enabled: Boolean, save: (Lea
         }
     }
     Text("点按场景修改门槛，保存后全端生效。已领取的任务沿用原门槛。刷新可查看最新进度。", fontSize = 12.sp)
+    comparisonHead?.let { head ->
+        AgentComparisonDialog(auth, head, { comparisonHead = null }) { version ->
+            comparisonHead = null
+            confirmation = LearningChange(head.agent, head.revision, "trial", version, "确认将 $version 提交受邀灰度？")
+        }
+    }
     confirmation?.let { change ->
         AlertDialog(onDismissRequest = { confirmation = null }, title = { Text("确认更改") },
             text = { Text(change.prompt) },
@@ -962,5 +980,211 @@ private fun SceneProgress(row: LearningScene, enabled: Boolean, propose: (Learni
         Text("已处理 ${row.processed} 条 · 附图 ${row.images} 张 · 异常 ${row.failures} 次", fontSize = 12.sp)
         Text(if (row.recent.isEmpty()) "暂无可追溯的学习记录"
             else "近期批量（新→旧） ${row.recent.joinToString(" · ")}\n最近路径 ${row.lastPath}", fontSize = 12.sp)
+    }
+}
+
+private fun JSONArray?.comparisonRows(): List<JSONObject> =
+    if (this == null) emptyList() else List(length()) { getJSONObject(it) }
+
+private fun comparisonStatus(report: JSONObject): String = when (val state = report.getString("status")) {
+    "running" -> "实测中"
+    "review" -> "待盲评"
+    "regression" -> "指标退化"
+    "missing" -> "结果缺失"
+    "budget" -> "预算不足"
+    "uncertain" -> "请求待核账"
+    "stopped" -> "实测已停止"
+    "approved" -> if (report.optBoolean("ready")) "审核通过" else "授权已失效"
+    "rejected" -> "人工审核未通过"
+    else -> state
+}
+
+private fun comparisonUsd(units: Long): String = String.format(Locale.US, "US$%.4f", units / 1_000_000.0)
+
+private fun comparisonDelta(row: JSONObject, field: String): String =
+    if (row.isNull(field)) "—" else String.format(Locale.US, "%+.3f", row.getDouble(field))
+
+@Composable
+private fun AgentComparisonDialog(auth: AuthManager, head: LearningHead, close: () -> Unit, trial: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var reports by remember { mutableStateOf<List<JSONObject>?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var selected by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    suspend fun reload() {
+        runCatching { EvalSampleService.comparisonReports(auth, head.agent).comparisonRows() }
+            .onSuccess { reports = it; problem = null }
+            .onFailure { problem = it.message }
+    }
+
+    LaunchedEffect(head.agent) { reload() }
+    if (selected == null) {
+        AlertDialog(onDismissRequest = close, title = { Text("对照实测与审核") }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (reports == null && problem == null) CircularProgressIndicator()
+                if (reports?.isEmpty() == true) Text("暂无实测。授权与预算配置完成后，后台会自动领取草稿。")
+                reports.orEmpty().forEach { report ->
+                    val candidate = report.getString("candidate")
+                    val baseline = report.getString("baseline")
+                    Text(comparisonStatus(report), fontWeight = FontWeight.Bold)
+                    Text("$baseline → $candidate", fontSize = 12.sp)
+                    Text(report.getString("set_name") + " · " + report.getString("model"), fontSize = 12.sp)
+                    Text("预算预留 " + comparisonUsd(report.getLong("reserved_microusd")) +
+                        " / " + comparisonUsd(report.getLong("ceiling_microusd")), fontSize = 12.sp)
+                    val unpriced = report.getInt("unpriced")
+                    if (!report.isNull("estimated_microusd")) {
+                        Text("用量估算 " + comparisonUsd(report.getLong("estimated_microusd")) + " · $unpriced 次待核账", fontSize = 12.sp)
+                    } else if (unpriced > 0) {
+                        Text("$unpriced 次待核账", fontSize = 12.sp)
+                    }
+                    if (report.optBoolean("ready") && head.trial == null && head.draft == candidate && head.live == baseline) {
+                        OutlinedButton(onClick = { trial(candidate) }) { Text("提交灰度") }
+                    }
+                    val cases = report.optJSONArray("cases").comparisonRows()
+                    report.optJSONArray("scenes").comparisonRows().forEach { scene ->
+                        val code = scene.getString("scene")
+                        var expanded by remember(report.getString("id"), code) { mutableStateOf(false) }
+                        val label = EvalSceneTag.entries.firstOrNull { it.rawValue == code }?.displayName ?: code
+                        TextButton(onClick = { expanded = !expanded }) { Text(label + if (expanded) "  ▴" else "  ▾") }
+                        Text("有效配对 ${scene.getInt("paired")}/${scene.getInt("expected")}" +
+                            " · 失败 ${scene.getInt("failures")} · 已评 ${scene.getInt("reviewed")}", fontSize = 12.sp)
+                        if (expanded) {
+                            Text("累计耗时 ${scene.optLong("elapsed_ms") / 1000} 秒 · 预留 " +
+                                comparisonUsd(scene.optLong("reserved_microusd")), fontSize = 12.sp)
+                            Text("新版减旧版 · OCR " + comparisonDelta(scene, "ocr_delta") +
+                                " · SSIM " + comparisonDelta(scene, "ssim_delta") +
+                                " · 盲评分 " + comparisonDelta(scene, "review_delta"), fontSize = 12.sp)
+                            cases.filter { it.getString("scene") == code }.forEach { row ->
+                                val sample = row.getString("sample")
+                                when (row.getString("status")) {
+                                    "complete" -> TextButton(onClick = { selected = report.getString("id") to sample }) {
+                                        val suffix = when {
+                                            row.optBoolean("reviewed") -> " · 已评"
+                                            row.optBoolean("regression") -> " · 退化"
+                                            else -> ""
+                                        }
+                                        Text(sample + suffix)
+                                    }
+                                    "pending" -> Text("$sample · 未生成", fontSize = 12.sp)
+                                    else -> Text("$sample · 缺失", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
+            }
+        }, confirmButton = { TextButton(onClick = close) { Text("关闭") } },
+            dismissButton = { TextButton(onClick = { scope.launch { reload() } }) { Text("刷新") } })
+    }
+
+    selected?.let { (batch, sample) ->
+        AgentComparisonCaseDialog(auth, batch, sample, close = { selected = null }, reviewed = { reload() })
+    }
+}
+
+private data class AgentComparisonPictures(val details: JSONObject, val images: List<Bitmap>)
+
+@Composable
+private fun AgentComparisonCaseDialog(
+    auth: AuthManager, batch: String, sample: String, close: () -> Unit, reviewed: suspend () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var pictures by remember(batch, sample) { mutableStateOf<AgentComparisonPictures?>(null) }
+    var problem by remember(batch, sample) { mutableStateOf<String?>(null) }
+    var a by remember(batch, sample) { mutableStateOf(0) }
+    var b by remember(batch, sample) { mutableStateOf(0) }
+    var protection by remember(batch, sample) { mutableStateOf<Boolean?>(null) }
+    var saving by remember(batch, sample) { mutableStateOf(false) }
+
+    suspend fun load() {
+        runCatching {
+            val details = EvalSampleService.comparisonCase(auth, batch, sample)
+            val bitmaps = withContext(Dispatchers.Default) {
+                listOf("source", "a", "b").map { field ->
+                    val bytes = Base64.decode(details.getString(field), Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("图片无法打开。")
+                }
+            }
+            AgentComparisonPictures(details, bitmaps)
+        }.onSuccess { pictures = it; problem = null }
+            .onFailure { pictures = null; problem = it.message }
+    }
+
+    LaunchedEffect(batch, sample) {
+        load()
+        while (true) {
+            val remaining = pictures?.details?.optLong("seconds_remaining") ?: break
+            delay(remaining.coerceIn(1, 120) * 1_000)
+            load()
+        }
+    }
+    AlertDialog(onDismissRequest = close, title = { Text(sample) }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (pictures == null && problem == null) CircularProgressIndicator()
+            pictures?.let { result ->
+                val info = result.details
+                val titles = when (info.optString("a_variant")) {
+                    "old" -> listOf("原图", "旧版", "新版")
+                    "new" -> listOf("原图", "新版", "旧版")
+                    else -> listOf("原图", "A", "B")
+                }
+                Text(info.getString("instruction"))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    result.images.forEachIndexed { index, bitmap ->
+                        Column(Modifier.weight(1f)) {
+                            Text(titles[index], fontSize = 12.sp)
+                            Image(bitmap.asImageBitmap(), titles[index], Modifier.fillMaxWidth().height(100.dp),
+                                contentScale = ContentScale.Fit)
+                        }
+                    }
+                }
+                if (info.optBoolean("reviewable")) {
+                    Text("按完成度、自然度与保留细节分别打分。1 分为失败，3 分为可用，5 分为优秀。", fontSize = 12.sp)
+                    ComparisonScore("A", a) { a = it }
+                    ComparisonScore("B", b) { b = it }
+                    Text("两张图的保护区域均完好")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(protection == true, { protection = true }, { Text("是") })
+                        FilterChip(protection == false, { protection = false }, { Text("否") })
+                    }
+                }
+                listOf("old_metrics" to "旧版", "new_metrics" to "新版").forEach { (key, label) ->
+                    info.optJSONObject(key)?.let { metrics ->
+                        Text("$label · OCR ${comparisonDelta(metrics, "ocr")}" +
+                            " · 保护区 SSIM ${comparisonDelta(metrics, "ssim")}" +
+                            " · 像素误差 ${comparisonDelta(metrics, "mae")}", fontSize = 12.sp)
+                        val style = mapOf("match" to "匹配", "mismatch" to "存在差异", "undetermined" to "无法判定")
+                        style[metrics.optString("style")]?.let { Text("字形样式 · $it", fontSize = 12.sp) }
+                    }
+                }
+            }
+        }
+    }, confirmButton = {
+        if (pictures?.details?.optBoolean("reviewable") == true) {
+            TextButton(enabled = !saving && a > 0 && b > 0 && protection != null, onClick = {
+                val confirmed = protection ?: return@TextButton
+                saving = true
+                scope.launch {
+                    runCatching { EvalSampleService.rateComparison(auth, batch, sample, a, b, confirmed) }
+                        .onSuccess { load(); reviewed() }
+                        .onFailure { problem = it.message }
+                    saving = false
+                }
+            }) { Text("提交盲评") }
+        }
+    }, dismissButton = { TextButton(onClick = close) { Text("返回") } })
+}
+
+@Composable
+private fun ComparisonScore(label: String, score: Int, update: (Int) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text("$label 效果")
+        (1..5).forEach { value ->
+            FilterChip(score == value, { update(value) }, { Text(value.toString()) })
+        }
     }
 }

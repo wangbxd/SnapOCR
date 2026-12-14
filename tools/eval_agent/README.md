@@ -43,3 +43,7 @@ python -m unittest discover -s tools/eval_agent -p "test_*.py" -v
 ## V0.7.2 离线对照输入
 
 运行完整单测需要安装 pg8000 和 requirements.txt。两份清单使用相同且唯一的 sample_id 配对，若生成记录 ID 不同则另传共同的 pair_id。仅使用获授权、独立留出的 approved 验收样本。原图字节、场景、编辑框、原文与目标必须一致。若提供 model、parameters、instruction、mask_hash，也必须相同。缺失可选字段时工具无法证明模型和参数一致，人工验收需补查。输出 verified_pairs。报告中的 split_counts 仅描述分组，实际评分使用传入的整份固定验收集。禁止将调优集混入。此工具不会请求模型或发布策略。
+
+## V0.7.4 真实配对实测
+
+使用独立固定集和后台进程。先按 [版本方案](../../docs/V0.7.4-plan.md) 完成素材授权、预算和隔离库准备。合成固定集由 make_comparison_fixtures.py 本地生成。启用付费调用需要专用项目密钥和数据库额度配置。

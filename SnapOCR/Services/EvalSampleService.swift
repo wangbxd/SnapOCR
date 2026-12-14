@@ -657,3 +657,105 @@ final class EvalSampleService: ObservableObject {
         return resized.jpegData(compressionQuality: 0.42)
     }
 }
+
+struct AgentComparisonReport: Decodable, Identifiable {
+    struct Scene: Decodable, Identifiable {
+        let scene: String
+        let expected, paired, failures, reviewed: Int
+        let elapsedMs, reservedMicrousd: Int?
+        let reviewDelta, ocrDelta, ssimDelta: Double?
+        var id: String { scene }
+        var title: String { EvalSceneTag(rawValue: scene)?.displayName ?? scene }
+    }
+
+    struct Sample: Decodable, Identifiable {
+        let sample, scene, status: String
+        let reviewed, regression: Bool
+        var id: String { sample }
+    }
+
+    let id, baseline, candidate, setName, model, status: String
+    let ceilingMicrousd, reservedMicrousd, unpriced: Int
+    let estimatedMicrousd: Int?
+    let ready: Bool
+    let scenes: [Scene]
+    let cases: [Sample]
+
+    var statusLabel: String {
+        switch status {
+        case "running": return "实测中"
+        case "review": return "待盲评"
+        case "regression": return "指标退化"
+        case "missing": return "结果缺失"
+        case "budget": return "预算不足"
+        case "uncertain": return "请求待核账"
+        case "stopped": return "实测已停止"
+        case "approved": return ready ? "审核通过" : "授权已失效"
+        case "rejected": return "人工审核未通过"
+        default: return status
+        }
+    }
+}
+
+struct AgentComparisonImages: Decodable {
+    struct Metrics: Decodable {
+        let ssim, mae, ocr: Double?
+        let style: String?
+
+        var description: String {
+            var values = [String]()
+            if let ocr { values.append("OCR \(ocr.formatted(.percent.precision(.fractionLength(1))))") }
+            if let ssim { values.append("保护区 SSIM \(ssim.formatted(.number.precision(.fractionLength(4))))") }
+            if let mae { values.append("像素误差 \(mae.formatted(.number.precision(.fractionLength(2))))") }
+            if let style {
+                values.append("字形样式 " + (["match": "匹配", "mismatch": "存在差异", "undetermined": "无法判定"][style] ?? style))
+            }
+            return values.joined(separator: " · ")
+        }
+    }
+
+    let instruction: String
+    let source, a, b: String
+    let aVariant: String?
+    let reviewable: Bool
+    let secondsRemaining: Int
+    let oldMetrics, newMetrics: Metrics?
+}
+
+extension EvalSampleService {
+    func comparisonReports(agent: String) async throws -> [AgentComparisonReport] {
+        let response = try await comparisonRequest("snapocr_admin_comparisons", ["p_agent": agent])
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode([AgentComparisonReport].self, from: response)
+    }
+
+    func comparisonImages(batch: String, sample: String) async throws -> AgentComparisonImages {
+        let response = try await comparisonRequest("snapocr_admin_comparison_case", ["p_batch": batch, "p_sample": sample])
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(AgentComparisonImages.self, from: response)
+    }
+
+    func rateComparison(batch: String, sample: String, a: Int, b: Int, protected: Bool) async throws {
+        _ = try await comparisonRequest("snapocr_admin_comparison_rate", [
+            "p_batch": batch, "p_sample": sample, "p_a": a, "p_b": b, "p_protected": protected
+        ])
+    }
+
+    private func comparisonRequest(_ rpc: String, _ payload: [String: Any]) async throws -> Data {
+        let auth = AuthManager.shared
+        guard let user = auth.currentUser, user.isCloudVerified else {
+            throw AuthError.serverError("请先登录管理员账号。")
+        }
+        let (data, status) = try await auth.authorizedSupabaseRequest(
+            path: "/rest/v1/rpc/\(rpc)", method: "POST",
+            body: try JSONSerialization.data(withJSONObject: payload),
+            contentType: "application/json", timeout: 20, expectedUserID: user.id.lowercased()
+        )
+        guard auth.currentUser?.id == user.id, (200..<300).contains(status) else {
+            throw AuthError.serverError("对照实测资料不可用或已更新，请刷新。")
+        }
+        return data
+    }
+}

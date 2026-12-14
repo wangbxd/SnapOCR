@@ -92,7 +92,7 @@ def test():
     run("rollback")
     photo_rev=head('photo')
     with patch.object(auto_tune,'database_ssl_context',return_value=False):
-        outcome=auto_tune.run_auto_tune(url)
+        outcome=auto_tune.run_auto_tune(url, target_stage='canary_invited')
         assert outcome['consumed_sample_count']==2
         assert not auto_tune.run_auto_tune(url)['triggered']
     version=outcome['candidate_version']
@@ -139,9 +139,123 @@ def test():
     assert one("select state from snapocr_learning where scene='photo_remove'")=='queued'
     print('PostgreSQL learning tests passed')
 
+def test_v074():
+    import base64
+    import tempfile
+    from PIL import Image
+    import comparison
+    from test_comparison import make_pack
+    from psycopg.rows import dict_row
+
+    run(migration("*v074_comparisons.sql"))
+    run("set role authenticated")
+    try:
+        run("select * from snapocr_comparisons")
+        raise AssertionError("private comparisons table leaked")
+    except psycopg.errors.InsufficientPrivilege:
+        pass
+    run("reset role")
+
+    def head():
+        return run("select live,draft,revision from snapocr_agent_heads where agent='photo'").fetchone()
+
+    def change(action, candidate):
+        run("select snapocr_admin_learning('photo',%s,%s,%s)", (head()[2], action, candidate))
+
+    def draft():
+        with patch.object(auto_tune,'database_ssl_context',return_value=False):
+            outcome = auto_tune.run_auto_tune(url)
+        assert outcome["rollout_stage"] == "draft"
+        return outcome["candidate_version"]
+
+    def forbid(candidate):
+        try:
+            change("trial", candidate)
+            raise AssertionError("candidate bypassed comparison")
+        except psycopg.errors.RaiseException as error:
+            assert "Approved paired comparison required" in str(error)
+
+    def synthetic_pending():
+        run("""insert into snapocr_eval_samples(id,user_id,scene_tag,source_crop_path,outcome)
+               values(gen_random_uuid(),auth.uid(),'photo_remove','synthetic','wrong_text')""")
+
+    with tempfile.TemporaryDirectory() as temp, psycopg.connect(url, autocommit=True, row_factory=dict_row) as worker:
+        folder = Path(temp)
+        digest = make_pack(folder)
+        run("""insert into snapocr_comparison_config
+           values('photo',true,%s,'isolated-test',now()+interval '1 day',500,2000,10,%s,15)""", (digest, comparison.MODEL))
+        text_revision = one("select revision from snapocr_agent_heads where agent='text'")
+
+        for expected in ("review", "regression", "missing", "budget", "uncertain", "stopped"):
+            candidate = draft()
+            forbid(candidate)
+            calls = []
+            run("""update snapocr_comparison_config set enabled=true, ceiling_microusd=%s where agent='photo'""",
+                (200 if expected == "budget" else 500,))
+
+            def generate(timeout, prepared):
+                assert timeout == 15
+                calls.append(prepared)
+                if expected == "uncertain":
+                    raise TimeoutError
+                if expected == "stopped":
+                    run("update snapocr_comparison_config set enabled=false where agent='photo'")
+                if expected == "missing":
+                    return "isolated", {"data": []}
+                result = prepared[0]
+                if expected == "regression" and len(calls) % 2 == 0:
+                    result = Image.new("RGB", (comparison.SIDE, comparison.SIDE), "white")
+                return "isolated", {"data": [{"b64_json": base64.b64encode(comparison.png(result)).decode()}]}
+
+            comparison.poll(worker, folder, generate, lambda *_: "NEW")
+            report = one("select snapocr_admin_comparisons('photo')")[0]
+            assert report["candidate"] == candidate and report["status"] == expected, report["status"]
+            reserved = {"review": 240, "regression": 240, "missing": 120,
+                        "budget": 0, "uncertain": 10, "stopped": 10}
+            assert report["reserved_microusd"] == reserved[expected]
+            assert sum(row["reserved_microusd"] for row in report["scenes"]) == report["reserved_microusd"]
+            original_count = len(calls)
+            comparison.poll(worker, folder, generate, lambda *_: "NEW")
+            assert len(calls) == original_count
+            forbid(candidate)
+            batch = report["id"]
+            if expected == "review":
+                old_uid = one("select auth.uid()")
+                run("insert into auth.users(id) values('00000000-0000-0000-0000-000000000002')")
+                run("set app.uid='00000000-0000-0000-0000-000000000002'")
+                sample = report["cases"][0]["sample"]
+                try:
+                    one("select snapocr_admin_comparison_case(%s,%s)", (batch,sample))
+                    raise AssertionError("non-admin read private image")
+                except psycopg.errors.InsufficientPrivilege:
+                    pass
+                run("select set_config('app.uid',%s,false)", (str(old_uid),))
+                for row in report["cases"]:
+                    sample = row["sample"]
+                    result = one("select snapocr_admin_comparison_case(%s,%s)", (batch,sample))
+                    assert result["a_variant"] is None and result["source"] and result["reviewable"]
+                    run("select snapocr_admin_comparison_rate(%s,%s,4,4,true)", (batch,sample))
+                result = one("select snapocr_admin_comparison_case(%s,%s)", (batch,sample))
+                assert result["a_variant"] in ("old","new") and result["old_metrics"] and not result["reviewable"]
+                live = head()[0]
+                change("trial", candidate)
+                change("promote", candidate)
+                change("rollback", live)
+                assert head()[0] == live
+            else:
+                change("discard_draft", candidate)
+            synthetic_pending()
+            assert text_revision == one("select revision from snapocr_agent_heads where agent='text'")
+        run("update snapocr_comparison_config set expires_at=now()-interval '1 minute'")
+        run("select snapocr_comparison_cleanup()")
+        assert one("select count(*) from snapocr_comparison_images") == 0
+    print("PostgreSQL comparison tests passed")
+
+
 try:
     setup()
     test()
+    test_v074()
 finally:
     db.close()
     owner.execute('drop database '+name+' with (force)')

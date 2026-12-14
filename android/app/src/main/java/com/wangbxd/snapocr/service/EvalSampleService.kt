@@ -477,6 +477,27 @@ object EvalSampleService {
             check(code in 200..299) { "更新失败，请刷新后重试（HTTP $code）。" }
         }
 
+    suspend fun comparisonReports(auth: AuthManager, agent: String): JSONArray =
+        JSONArray(comparisonRequest(auth, "snapocr_admin_comparisons", JSONObject().put("p_agent", agent)))
+
+    suspend fun comparisonCase(auth: AuthManager, batch: String, sample: String): JSONObject =
+        JSONObject(comparisonRequest(auth, "snapocr_admin_comparison_case",
+            JSONObject().put("p_batch", batch).put("p_sample", sample)))
+
+    suspend fun rateComparison(auth: AuthManager, batch: String, sample: String, a: Int, b: Int, protection: Boolean) {
+        comparisonRequest(auth, "snapocr_admin_comparison_rate", JSONObject().put("p_batch", batch)
+            .put("p_sample", sample).put("p_a", a).put("p_b", b).put("p_protected", protection))
+    }
+
+    private suspend fun comparisonRequest(auth: AuthManager, rpc: String, payload: JSONObject): String {
+        val owner = auth.loadCurrentUser()?.id ?: error("请先登录管理员账号。")
+        val (code, body) = auth.authorizedSupabaseRequest(
+            "/rest/v1/rpc/$rpc", "POST", payload.toString().toByteArray(Charsets.UTF_8), "application/json"
+        )
+        check(auth.loadCurrentUser()?.id == owner && code in 200..299) { "对照实测资料不可用或已更新，请刷新。" }
+        return body
+    }
+
     private fun compressBitmap(bitmap: Bitmap): ByteArray {
         val maxSide = 1024f
         val scale = min(1f, maxSide / max(bitmap.width, bitmap.height).coerceAtLeast(1))
