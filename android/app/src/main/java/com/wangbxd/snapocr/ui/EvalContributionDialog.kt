@@ -5,6 +5,9 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.LinearProgressIndicator
+import com.wangbxd.snapocr.service.LearningScene
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -634,7 +637,7 @@ fun AdminConsoleDialog(
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var selectedTab by remember { mutableStateOf(1) } // 0=审批, 1=升级日志, 2=策略JSON
+    var selectedTab by remember { mutableStateOf(3) } // 0=审批, 1=日志, 2=策略, 3=学习中心
     var overview by remember { mutableStateOf(AdminOverviewData()) }
     var loading by remember { mutableStateOf(true) }
     var acting by remember { mutableStateOf(false) }
@@ -662,7 +665,8 @@ fun AdminConsoleDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = selectedTab == 3, onClick = { selectedTab = 3 }, label = { Text("学习中心", fontSize = 11.sp) })
                     FilterChip(selected = selectedTab == 0, onClick = { selectedTab = 0 }, label = { Text("贡献审批", fontSize = 11.sp) })
                     FilterChip(selected = selectedTab == 1, onClick = { selectedTab = 1 }, label = { Text("升级日志", fontSize = 11.sp) })
                     FilterChip(selected = selectedTab == 2, onClick = { selectedTab = 2 }, label = { Text("策略JSON", fontSize = 11.sp) })
@@ -736,15 +740,26 @@ fun AdminConsoleDialog(
                         }
                     }
 
-                    1 -> {
-                        if (overview.pendingSampleCounts.isNotEmpty()) {
-                            Text("待归纳样本进度（满 5 条触发自动调优）：", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            overview.pendingSampleCounts.forEach { (tag, cnt) ->
-                                val name = EvalSceneTag.fromRaw(tag)?.displayName ?: tag
-                                Text("• $name：$cnt / 5", fontSize = 12.sp)
+                    3 -> LearningCenter(overview, !acting) { change ->
+                        if (!acting) {
+                            acting = true
+                            errorMsg = null
+                            infoMsg = null
+                            scope.launch {
+                                runCatching {
+                                    EvalSampleService.updateLearning(authManager, change.subject, change.revision, change.action, change.value)
+                                    if (change.action !in listOf("threshold", "resume")) {
+                                        policyStore.refreshIfNeeded(authManager, force = true)
+                                    }
+                                }.onSuccess {
+                                    infoMsg = "已保存更改"
+                                    reload()
+                                }.onFailure { errorMsg = it.message }
+                                acting = false
                             }
-                            HorizontalDivider()
                         }
+                    }
+                    1 -> {
                         if (overview.upgradeLogs.isEmpty()) {
                             Text("暂无 Agent 升级日志。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
@@ -799,42 +814,6 @@ fun AdminConsoleDialog(
                                     TextButton(onClick = { expandedPolicyVer = if (expanded) null else pol.version }) {
                                         Text(if (expanded) "收起 JSON" else "查看 JSON", fontSize = 11.sp)
                                     }
-                                    if (pol.rolloutStage == "canary_invited" || pol.rolloutStage == "draft") {
-                                        Button(
-                                            enabled = !acting,
-                                            onClick = {
-                                                acting = true; infoMsg = null; errorMsg = null
-                                                scope.launch {
-                                                    runCatching {
-                                                        EvalSampleService.setPolicyStage(authManager, pol.version, "production")
-                                                        policyStore.refreshIfNeeded(authManager, force = true)
-                                                    }.onSuccess {
-                                                        infoMsg = "策略 v${pol.version} 已转正为全量。"
-                                                        reload()
-                                                    }.onFailure { errorMsg = it.message }
-                                                    acting = false
-                                                }
-                                            }
-                                        ) { Text("转正", fontSize = 11.sp) }
-                                    }
-                                    if (pol.rolloutStage == "canary_invited" || pol.rolloutStage == "production") {
-                                        OutlinedButton(
-                                            enabled = !acting,
-                                            onClick = {
-                                                acting = true; infoMsg = null; errorMsg = null
-                                                scope.launch {
-                                                    runCatching {
-                                                        EvalSampleService.setPolicyStage(authManager, pol.version, "rolled_back")
-                                                        policyStore.refreshIfNeeded(authManager, force = true)
-                                                    }.onSuccess {
-                                                        infoMsg = "策略 v${pol.version} 已回滚。"
-                                                        reload()
-                                                    }.onFailure { errorMsg = it.message }
-                                                    acting = false
-                                                }
-                                            }
-                                        ) { Text("回滚", fontSize = 11.sp, color = Color.Red) }
-                                    }
                                 }
                                 if (expanded) {
                                     Text(pol.prettyPolicyJson, fontSize = 10.sp)
@@ -852,4 +831,88 @@ fun AdminConsoleDialog(
             TextButton(onClick = onDismiss) { Text("关闭") }
         }
     )
+}
+
+private data class LearningChange(val subject: String, val revision: String, val action: String,
+                                  val value: String, val prompt: String)
+
+@Composable
+private fun LearningCenter(data: AdminOverviewData, enabled: Boolean, save: (LearningChange) -> Unit) {
+    var confirmation by remember { mutableStateOf<LearningChange?>(null) }
+    if (data.heads.isEmpty()) Text("学习中心尚未连接，请检查后台版本并刷新。")
+    data.heads.forEach { head ->
+        val title = if (head.agent == "photo") "图片 Agent" else "文字 Agent"
+        fun propose(action: String, version: String, label: String) {
+            confirmation = LearningChange(head.agent, head.revision, action, version,
+                "$title · $label $version？仅影响当前 Agent。")
+        }
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, fontWeight = FontWeight.Bold)
+            Text("正式版 ${head.live}", fontSize = 12.sp)
+            val trial = head.trial
+            if (trial != null) {
+                Text("受邀灰度 $trial", fontSize = 12.sp)
+                Row {
+                    TextButton(enabled = enabled, onClick = { propose("promote", trial, "转正") }) { Text("转正") }
+                    TextButton(enabled = enabled, onClick = { propose("discard", trial, "撤销灰度") }) { Text("撤销灰度") }
+                }
+            } else {
+                head.draft?.let {
+                    TextButton(enabled = enabled, onClick = { propose("trial", it, "灰度试用") }) { Text("灰度试用 $it") }
+                }
+                head.previous?.let {
+                    TextButton(enabled = enabled, onClick = { propose("rollback", it, "回滚至") }) { Text("回滚至 $it") }
+                }
+            }
+            data.learning.filter { it.agent == head.agent }.forEach { item ->
+                SceneProgress(item, enabled) { confirmation = it }
+            }
+        }
+    }
+    Text("点按场景修改门槛，保存后全端生效。已领取的任务沿用原门槛。刷新可查看最新进度。", fontSize = 12.sp)
+    confirmation?.let { change ->
+        AlertDialog(onDismissRequest = { confirmation = null }, title = { Text("确认更改") },
+            text = { Text(change.prompt) },
+            confirmButton = { TextButton(onClick = { confirmation = null; save(change) }) { Text("确认") } },
+            dismissButton = { TextButton(onClick = { confirmation = null }) { Text("取消") } })
+    }
+}
+
+@Composable
+private fun SceneProgress(row: LearningScene, enabled: Boolean, propose: (LearningChange) -> Unit) {
+    var expanded by remember(row.revision) { mutableStateOf(false) }
+    var limit by remember(row.revision) { mutableStateOf(row.threshold) }
+    val title = EvalSceneTag.fromRaw(row.scene)?.displayName ?: row.scene
+    val state = when (row.state) {
+        "queued" -> "已排队"
+        "running" -> "学习中 · 本批门槛 ${row.lastLimit}"
+        "review" -> "需核查"
+        else -> "等待样本"
+    }
+    Column(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 6.dp)) {
+        Text("$title   ${row.pending} / ${row.threshold}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        LinearProgressIndicator(progress = { (row.pending.toFloat() / row.threshold).coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp))
+        Text("$state · " + if (expanded) "收起" else "设置门槛", fontSize = 11.sp)
+    }
+    if (expanded) {
+        Text("每满 $limit 条学习", fontSize = 13.sp)
+        Slider(value = limit.toFloat(), valueRange = 1f..30f, steps = 28,
+            onValueChange = { limit = (it + 0.5f).toInt() }, enabled = enabled)
+        Button(enabled = enabled && limit != row.threshold, onClick = {
+            propose(LearningChange(row.scene, row.revision, "threshold", limit.toString(),
+                "$title 改为每满 $limit 条学习？当前待处理 ${row.pending} 条，达标会排队，模型调用可能计费。"))
+        }) { Text("保存门槛") }
+        if (row.state == "review") {
+            TextButton(enabled = enabled, onClick = {
+                propose(LearningChange(row.scene, row.revision, "resume", "",
+                    "恢复$title 学习？请先核对之前的计费记录，重复调用可能再次计费。"))
+            }) { Text("核查后恢复") }
+        }
+        Text("已处理 ${row.processed} 条 · 附图 ${row.images} 张 · 异常 ${row.failures} 次", fontSize = 12.sp)
+        Text(if (row.recent.isEmpty()) "暂无可追溯的学习记录"
+            else "近期批量（新→旧） ${row.recent.joinToString(" · ")}\n最近路径 ${row.lastPath}", fontSize = 12.sp)
+    }
 }

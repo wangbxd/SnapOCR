@@ -638,7 +638,8 @@ struct MyContributionsView: View {
 
 private enum AdminConsoleTab: String, CaseIterable, Identifiable {
     case requests = "贡献审批"
-    case logs = "Agent 升级日志"
+    case learning = "学习中心"
+    case logs = "升级日志"
     case policies = "策略 JSON"
 
     var id: String { rawValue }
@@ -646,7 +647,7 @@ private enum AdminConsoleTab: String, CaseIterable, Identifiable {
 
 struct AdminConsoleView: View {
     @ObservedObject private var service = EvalSampleService.shared
-    @State private var selectedTab: AdminConsoleTab = .logs
+    @State private var selectedTab: AdminConsoleTab = .learning
     @State private var overview: AdminOverviewData = .empty
     @State private var isLoading = true
     @State private var isActing = false
@@ -693,8 +694,9 @@ struct AdminConsoleView: View {
                     switch selectedTab {
                     case .requests:
                         requestsSection
+                    case .learning:
+                        learningCenter
                     case .logs:
-                        pendingProgressSection
                         logsSection
                     case .policies:
                         policiesSection
@@ -713,28 +715,22 @@ struct AdminConsoleView: View {
     }
 
     @ViewBuilder
-    private var pendingProgressSection: some View {
-        Section("各场景待归纳样本进度（满 5 条自动触发 DeepSeek 调优）") {
-            if overview.pendingSampleCounts.isEmpty {
-                Text("当前暂无待归纳的新样本。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(overview.pendingSampleCounts.keys.sorted(), id: \.self) { tag in
-                    let count = overview.pendingSampleCounts[tag] ?? 0
-                    let name = EvalSceneTag(rawValue: tag)?.displayName ?? tag
-                    HStack {
-                        Text(name)
-                            .font(.subheadline)
-                        Spacer()
-                        Text("\(count) / 5")
-                            .font(.caption.monospacedDigit())
-                            .fontWeight(.semibold)
-                            .foregroundStyle(count >= 5 ? Color.orange : Color.secondary)
-                    }
+    private var learningCenter: some View {
+        if overview.heads.isEmpty {
+            Text("学习中心尚未连接，请检查后台版本并刷新。")
+        }
+        ForEach(overview.heads) { head in
+            Section(head.title) {
+                AgentVersionActions(head: head, apply: changeLearning).id(head.revision)
+                ForEach(overview.learning.filter { $0.agent == head.agent }) { row in
+                    LearningSceneRow(row: row, apply: changeLearning)
+                        .id(row.revision)
                 }
             }
+            .disabled(isActing)
         }
+        Text("按场景累计待处理样本。保存后所有设备共用新门槛，达标即排队。已领取的任务沿用原门槛。下拉刷新进度。")
+            .font(.footnote).foregroundStyle(.secondary)
     }
 
     @ViewBuilder
@@ -910,29 +906,6 @@ struct AdminConsoleView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
 
-                        if pol.rolloutStage == "canary_invited" || pol.rolloutStage == "draft" {
-                            Button {
-                                changePolicyStage(pol.version, stage: "production")
-                            } label: {
-                                Text("转正为全量")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(isActing)
-                        }
-
-                        if pol.rolloutStage == "canary_invited" || pol.rolloutStage == "production" {
-                            Button(role: .destructive) {
-                                changePolicyStage(pol.version, stage: "rolled_back")
-                            } label: {
-                                Text("回滚")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(isActing)
-                        }
                     }
 
                     if isExpanded {
@@ -988,24 +961,103 @@ struct AdminConsoleView: View {
         }
     }
 
-    private func changePolicyStage(_ version: String, stage: String) {
+    private func changeLearning(_ subject: String, _ revision: String, _ action: String, _ value: String) {
+        guard !isActing else { return }
         isActing = true
-        errorMessage = nil
         infoMessage = nil
         Task {
+            defer { isActing = false }
             do {
-                try await service.setPolicyStage(version: version, stage: stage)
+                try await service.updateLearning(subject: subject, revision: revision, action: action, value: value)
+                infoMessage = action == "threshold" ? "学习门槛已保存为 \(value) 条" : "操作已完成"
                 await reload()
-                await MainActor.run {
-                    isActing = false
-                    infoMessage = "策略 v\(version) 状态已更新为 \(stage)。"
-                }
             } catch {
-                await MainActor.run {
-                    isActing = false
-                    errorMessage = error.localizedDescription
-                }
+                errorMessage = error.localizedDescription
             }
+        }
+    }
+}
+
+private struct AgentVersionActions: View {
+    let head: LearningHead
+    let apply: (String, String, String, String) -> Void
+    @State private var pending: (String, String, String)?
+
+    private func action(_ label: String, _ key: String, _ version: String) -> some View {
+        Button(label) { pending = (label, key, version) }
+            .buttonStyle(.bordered).controlSize(.small)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("正式版 \(head.live)", systemImage: "checkmark.seal")
+                .font(.subheadline.bold())
+            if let trial = head.trial {
+                Text("受邀灰度 \(trial)").font(.caption)
+                HStack {
+                    action("转正", "promote", trial)
+                    action("撤销灰度", "discard", trial)
+                }
+            } else {
+                if let draft = head.draft { action("灰度试用 \(draft)", "trial", draft) }
+                if let previous = head.previous { action("回滚至 \(previous)", "rollback", previous) }
+            }
+        }
+        .alert("确认修改\(head.title)？", isPresented: Binding(
+            get: { pending != nil }, set: { if !$0 { pending = nil } }
+        ), presenting: pending) { item in
+            Button("确认") { apply(head.agent, head.revision, item.1, item.2) }
+            Button("取消", role: .cancel) {}
+        } message: { item in
+            Text("\(item.0) · \(item.2)\n仅影响当前 Agent。")
+        }
+    }
+}
+
+private struct LearningSceneRow: View {
+    let row: LearningScene
+    let apply: (String, String, String, String) -> Void
+    @State private var limit: Int
+    @State private var confirmation = false
+    @State private var resuming = false
+
+    init(row: LearningScene, apply: @escaping (String, String, String, String) -> Void) {
+        self.row = row
+        self.apply = apply
+        _limit = State(initialValue: row.threshold)
+    }
+
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 10) {
+                Stepper("每满 \(limit) 条学习", value: $limit, in: 1...30)
+                Button("保存门槛") { resuming = false; confirmation = true }
+                    .buttonStyle(.borderedProminent).disabled(limit == row.threshold)
+                if row.state == "review" {
+                    Button("核查后恢复") { resuming = true; confirmation = true }.buttonStyle(.bordered)
+                }
+                Text("已处理 \(row.processed) 条 · 附图 \(row.images) 张 · 异常 \(row.failures) 次")
+                if let recent = row.recent, let path = row.lastPath {
+                    Text("近期批量（新→旧） \(recent.map { String($0) }.joined(separator: " · "))\n最近路径 \(path)")
+                } else { Text("暂无可追溯的学习记录") }
+            }
+            .font(.footnote).padding(.vertical, 8)
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(row.title).font(.subheadline)
+                    Spacer()
+                    Text("\(row.pending) / \(row.threshold)").monospacedDigit()
+                }
+                ProgressView(value: Double(min(row.pending, row.threshold)), total: Double(row.threshold))
+                Text(row.status).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .alert(resuming ? "恢复\(row.title)学习？" : "\(row.title)改为每满 \(limit) 条学习？", isPresented: $confirmation) {
+            Button("确认") { apply(row.scene, row.revision, resuming ? "resume" : "threshold", String(limit)) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(resuming ? "请先核对之前的任务和计费记录，重复调用可能再次计费。" : "当前待处理 \(row.pending) 条。达到新门槛将自动排队，模型调用可能计费。")
         }
     }
 }

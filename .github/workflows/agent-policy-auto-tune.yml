@@ -9,10 +9,6 @@ on:
     - cron: '0 2 * * *'
   workflow_dispatch:
     inputs:
-      min_samples:
-        description: 'Minimum pending samples per scene to trigger auto-tune'
-        required: false
-        default: '5'
       target_stage:
         description: 'Publish stage (canary_invited or draft; never direct production)'
         required: false
@@ -32,6 +28,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  integration:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1:56273:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r tools/eval_agent/worker-requirements.txt
+      - run: python tools/eval_agent/integration_learning.py
+        env:
+          TEST_PG_PORT: '56273'
+
   auto-tune:
     runs-on: ubuntu-latest
     steps:
@@ -64,10 +81,9 @@ jobs:
           DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
           DASHSCOPE_VLM_MODEL: qwen-vl-max
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          AUTO_TUNE_MIN_SAMPLES: ${{ github.event.inputs.min_samples || '5' }}
           AUTO_TUNE_TARGET_STAGE: ${{ github.event.inputs.target_stage || 'canary_invited' }}
         run: |
-          ARGS="--min-samples ${AUTO_TUNE_MIN_SAMPLES} --target-stage ${AUTO_TUNE_TARGET_STAGE}"
+          ARGS="--target-stage ${AUTO_TUNE_TARGET_STAGE}"
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
             ARGS="${ARGS} --dry-run"
           fi

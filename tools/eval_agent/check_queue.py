@@ -30,6 +30,10 @@ def main():
         """)
         if not baseline:
             raise RuntimeError("No active policy baseline")
+        if db.run("select count(*) from public.snapocr_agent_heads")[0][0] != 2:
+            raise RuntimeError("Missing Agent heads")
+        if db.run("select count(*) from public.snapocr_learning where threshold between 1 and 30")[0][0] != 10:
+            raise RuntimeError("Missing learning settings")
         db.run("rollback")
         print("Queue, upgrade log and active policy verified (read-only).")
     finally:

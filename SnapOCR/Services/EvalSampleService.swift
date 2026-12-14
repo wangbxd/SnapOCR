@@ -117,11 +117,38 @@ struct AdminPolicyRecord: Identifiable, Equatable {
     }
 }
 
+struct LearningHead: Decodable, Identifiable, Equatable {
+    let agent, live, revision: String
+    let trial, previous, draft: String?
+    var id: String { agent }
+    var title: String { agent == "photo" ? "图片 Agent" : "文字 Agent" }
+}
+
+struct LearningScene: Decodable, Identifiable, Equatable {
+    let scene, agent, state, revision: String
+    let threshold, pending, processed, images, failures: Int
+    let lastLimit: Int?
+    let lastPath: String?
+    let recent: [Int]?
+    var id: String { scene }
+    var title: String { EvalSceneTag(rawValue: scene)?.displayName ?? scene }
+    var status: String {
+        switch state {
+        case "queued": return "已排队"
+        case "running": return "学习中 · 本批门槛 \(lastLimit ?? threshold)"
+        case "review": return "需核查"
+        default: return "等待样本"
+        }
+    }
+}
+
 struct AdminOverviewData: Equatable {
     let requests: [AdminInviteRequestItem]
     let upgradeLogs: [AdminUpgradeLogItem]
     let policies: [AdminPolicyRecord]
     let pendingSampleCounts: [String: Int]
+    var learning: [LearningScene] = []
+    var heads: [LearningHead] = []
 
     static let empty = AdminOverviewData(requests: [], upgradeLogs: [], policies: [], pendingSampleCounts: [:])
 }
@@ -517,12 +544,16 @@ final class EvalSampleService: ObservableObject {
             )
         }
 
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let learning = try decoder.decode([LearningScene].self, from: JSONSerialization.data(withJSONObject: root["learning"] ?? []))
+        let heads = try decoder.decode([LearningHead].self, from: JSONSerialization.data(withJSONObject: root["heads"] ?? []))
         let pendingCounts = root["pending_sample_counts"] as? [String: Int] ?? [:]
         return AdminOverviewData(
             requests: requests,
             upgradeLogs: logs,
             policies: policies,
-            pendingSampleCounts: pendingCounts
+            pendingSampleCounts: pendingCounts, learning: learning, heads: heads
         )
     }
 
@@ -551,18 +582,18 @@ final class EvalSampleService: ObservableObject {
         }
     }
 
-    func setPolicyStage(version: String, stage: String) async throws {
+    func updateLearning(subject: String, revision: String, action: String, value: String) async throws {
         let auth = AuthManager.shared
         guard let user = auth.currentUser, user.isCloudVerified else {
             throw AuthError.serverError("请先登录管理员账号。")
         }
         let payload: [String: Any] = [
-            "p_version": version,
-            "p_stage": stage
+            "p_subject": subject, "p_revision": revision,
+            "p_action": action, "p_value": value
         ]
         let body = try JSONSerialization.data(withJSONObject: payload)
         let (_, status) = try await auth.authorizedSupabaseRequest(
-            path: "/rest/v1/rpc/snapocr_admin_set_policy_stage",
+            path: "/rest/v1/rpc/snapocr_admin_learning",
             method: "POST",
             body: body,
             contentType: "application/json",
@@ -570,9 +601,9 @@ final class EvalSampleService: ObservableObject {
             expectedUserID: user.id.lowercased()
         )
         guard (200..<300).contains(status) else {
-            throw EvalSampleError.uploadFailed("策略状态变更失败（HTTP \(status)）。")
+            throw EvalSampleError.uploadFailed("更新失败，请刷新后重试（HTTP \(status)）。")
         }
-        await AgentPolicyStore.shared.refreshIfNeeded(force: true)
+        if action != "threshold" && action != "resume" { await AgentPolicyStore.shared.refreshIfNeeded(force: true) }
     }
 
     private static func prettyJSONString(_ obj: Any?) -> String {

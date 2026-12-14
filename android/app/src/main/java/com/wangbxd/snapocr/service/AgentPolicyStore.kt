@@ -168,6 +168,8 @@ class AgentPolicyStore private constructor(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("snapocr_agent_policy", Context.MODE_PRIVATE)
     private val throttleMs = 6L * 3600L * 1000L
 
+    private val account = AuthManager(context.applicationContext)
+    private fun owner() = account.loadCurrentUser()?.id ?: "guest"
     private val _activePolicy = MutableStateFlow(loadCached())
     val activePolicy = _activePolicy.asStateFlow()
 
@@ -182,11 +184,17 @@ class AgentPolicyStore private constructor(context: Context) {
         }
 
     fun policy(scene: EvalSceneTag): SceneAgentPolicy {
+        if (prefs.getString("policy_owner", null) != owner()) return SceneAgentPolicy.defaultPolicy(scene)
         val remote = _activePolicy.value?.scenes?.get(scene.rawValue)
         return if (remote != null && remote.isValid) remote else SceneAgentPolicy.defaultPolicy(scene)
     }
 
     suspend fun refreshIfNeeded(authManager: AuthManager, force: Boolean = false) = withContext(Dispatchers.IO) {
+        val user = owner()
+        if (prefs.getString("policy_owner", null) != user) {
+            _activePolicy.value = null
+            prefs.edit().clear().apply()
+        }
         if (_isRefreshing.value) return@withContext
         if (!force) {
             val last = prefs.getLong("last_fetch_ms", 0L)
@@ -229,12 +237,11 @@ class AgentPolicyStore private constructor(context: Context) {
                 code = fallback.first
                 body = fallback.second
             }
-            if (code in 200..299) {
-                prefs.edit().putLong("last_fetch_ms", System.currentTimeMillis()).apply()
+            if (user == owner() && code in 200..299) {
                 val parsed = parseAndValidate(body)
                 if (parsed != null) {
                     _activePolicy.value = parsed
-                    saveCached(parsed)
+                    saveCached(parsed, user)
                 }
             }
         } catch (_: Exception) {
@@ -271,7 +278,7 @@ class AgentPolicyStore private constructor(context: Context) {
         )
     }.getOrNull()
 
-    private fun saveCached(policy: CachedAgentPolicy) {
+    private fun saveCached(policy: CachedAgentPolicy, user: String) {
         val scenesObj = JSONObject()
         policy.scenes.forEach { (k, v) -> scenesObj.put(k, v.toJson()) }
         val root = JSONObject().apply {
@@ -280,10 +287,12 @@ class AgentPolicyStore private constructor(context: Context) {
             put("min_client_version", policy.minClientVersion)
             put("policy_json", JSONObject().put("scenes", scenesObj))
         }
-        prefs.edit().putString("cached_policy_json", root.toString()).apply()
+        prefs.edit().putString("policy_owner", user).putLong("last_fetch_ms", System.currentTimeMillis())
+            .putString("cached_policy_json", root.toString()).apply()
     }
 
     private fun loadCached(): CachedAgentPolicy? {
+        if (prefs.getString("policy_owner", null) != owner()) return null
         val raw = prefs.getString("cached_policy_json", null) ?: return null
         return parseAndValidate(raw)
     }

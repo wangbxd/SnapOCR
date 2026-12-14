@@ -107,7 +107,7 @@ d:\app\
 ├── .github/workflows/
 │   ├── ios-build.yml                      # macOS 自动编译、打 SnapOCR.ipa、tag 自动发 GitHub Release
 │   ├── android-build.yml                  # Ubuntu 自动编译、打 SnapOCR-Android.apk、tag 自动附到 GitHub Release
-│   ├── agent-policy-auto-tune.yml         # 每天定时巡检待处理样本，满 5 条自动调用百炼 qwen-vl-max / DeepSeek 产出灰度策略
+│   ├── agent-policy-auto-tune.yml         # 定时补偿学习队列，门槛由管理员在双端学习中心按场景配置
 │   ├── supabase-keepalive.yml             # 每 3 天自动 ping Supabase 防止 Free 版 7 天休眠
 │   └── supabase-backup.yml                # 每周日自动 pg_dump 导出备份（支持 AES-256 加密，留存 90 天）
 ├── tools/eval_agent/                      # 后台 Python 批量评测（SSIM/OpenCV/防退化闸门）与百炼/DeepSeek 自动调优（不进客户端安装包）
@@ -256,7 +256,7 @@ d:\app\
 
 ## 7. 待处理事项与下一阶段交接（Pending / Next）
 
-**双 Agent 长期入口**　凡涉及文字或图片 Agent 的升级、排查、评测、贡献、策略发布与回滚，先读 [双 Agent 升级与维护手册](docs/AGENT-UPGRADE.md)。每次变更同步维护手册中的现状、验收证据、升级记录和下一步，再更新对应版本方案。下一版 V0.7.3 实现独立策略版本管理和学习中心，接手先读 [V0.7.2 方案与交接](docs/V0.7.2-plan.md)。
+**双 Agent 长期入口**　凡涉及文字或图片 Agent 的升级、排查、评测、贡献、策略发布与回滚，先读 [双 Agent 升级与维护手册](docs/AGENT-UPGRADE.md)。每次变更同步维护手册中的现状、验收证据、升级记录和下一步，再更新对应版本方案。开发分支 [V0.7.3 方案与交接](docs/V0.7.3-plan.md) 实现独立策略版本管理、学习中心和可配置门槛。上一版见 [V0.7.2 方案与交接](docs/V0.7.2-plan.md)。
 
 **正式发布基线 `v0.7.2`（`1.6.2` / `24`）**。后续开发从远端 `main` 切独立版本分支，先读[图片编辑与 Agent 扩展方案](docs/V0.7.1-plan.md)。接手时核对分支和 CI，按方案第 7 至 10 节进行真机、多轮改图、受邀贡献和模型验收。文档扫描交接见 [V0.7.0 方案](docs/V0.7.0-plan.md) 与 [V0.7.0 交接指南](docs/V0.7.0-handoff.md)。
 

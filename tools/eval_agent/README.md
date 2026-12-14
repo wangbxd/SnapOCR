@@ -36,13 +36,9 @@ python -m unittest discover -s tools/eval_agent -p "test_*.py" -v
 ```
 
 
-## 自动巡检与 DeepSeek 智能归纳（`auto_tune.py`）
+## V0.7.3 事件队列与定时补偿
 
-- 对应工作流：`.github/workflows/agent-policy-auto-tune.yml`（每天定时巡检，也支持在 GitHub Actions 手动点击 `Run workflow` 触发）。
-- 当任一场景在 `public.snapocr_eval_samples` 中积攒的 `pending_review` 样本达到阈值（默认 `5` 条）时：
-  - 若在 GitHub Secrets 配置了 `DEEPSEEK_API_KEY`，则调用 `deepseek-chat`（仅发送脱敏文本摘要，不发图片）归纳共性问题并生成候选场景策略 JSON；
-  - 若未配置 Key，则自动降级为内置零成本规则调优。
-- 严格通过白名单与范围校验后写入 `snapocr_agent_policies`，**默认发布到 `canary_invited`（受邀灰度）**（绝不跳过人工验证直接覆盖 `production`）。
+先读 [部署与回退](../../docs/V0.7.3-plan.md)。先安装 worker-requirements.txt。监听进程和补偿任务共用数据库领取接口，均不支持命令行覆盖场景门槛。管理员在 App 的学习中心调整。手动 dry-run 不写库但可能计费。
 
 ## V0.7.2 离线对照输入
 

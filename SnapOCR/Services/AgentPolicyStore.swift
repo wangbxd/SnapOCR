@@ -172,8 +172,12 @@ final class AgentPolicyStore: ObservableObject {
     @Published private(set) var activePolicy: CachedAgentPolicy?
     @Published private(set) var isRefreshing = false
 
+    private let ownerKey = "snapocr.policy.owner"
+    private var currentOwner: String { AuthManager.shared.currentUser?.id ?? "guest" }
+
     private init() {
-        if let data = UserDefaults.standard.data(forKey: cacheDefaultsKey),
+        if UserDefaults.standard.string(forKey: ownerKey) == currentOwner,
+           let data = UserDefaults.standard.data(forKey: cacheDefaultsKey),
            let decoded = try? JSONDecoder().decode(CachedAgentPolicy.self, from: data),
            Self.validateCachedPolicy(decoded) {
             self.activePolicy = decoded
@@ -194,6 +198,12 @@ final class AgentPolicyStore: ObservableObject {
     }
 
     func refreshIfNeeded(force: Bool = false) async {
+        let owner = currentOwner
+        if UserDefaults.standard.string(forKey: ownerKey) != owner {
+            activePolicy = nil
+            UserDefaults.standard.removeObject(forKey: cacheDefaultsKey)
+            UserDefaults.standard.removeObject(forKey: lastFetchDefaultsKey)
+        }
         guard !isRefreshing else { return }
         if !force {
             let last = UserDefaults.standard.double(forKey: lastFetchDefaultsKey)
@@ -209,7 +219,12 @@ final class AgentPolicyStore: ObservableObject {
         guard URL(string: root)?.scheme == "https", !apiKey.isEmpty else { return }
 
         isRefreshing = true
-        defer { isRefreshing = false }
+        defer {
+            isRefreshing = false
+            if owner != currentOwner {
+                Task { await self.refreshIfNeeded(force: true) }
+            }
+        }
 
         let clientVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.0"
         let payload: [String: Any] = [
@@ -250,9 +265,10 @@ final class AgentPolicyStore: ObservableObject {
                 (data, status) = try await fetchPublicPolicy()
             }
 
-            guard (200..<300).contains(status) else { return }
-            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastFetchDefaultsKey)
+            guard owner == currentOwner, (200..<300).contains(status) else { return }
             if let parsed = Self.parseAndValidateRPCResponse(data) {
+                UserDefaults.standard.set(owner, forKey: ownerKey)
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastFetchDefaultsKey)
                 activePolicy = parsed
                 if let encoded = try? JSONEncoder().encode(parsed) {
                     UserDefaults.standard.set(encoded, forKey: cacheDefaultsKey)

@@ -163,6 +163,9 @@ fun MainScreen(
     val authManager = remember { AuthManager(context) }
 
     var currentUser by remember { mutableStateOf(authManager.loadCurrentUser()) }
+    LaunchedEffect(currentUser?.id) {
+        com.wangbxd.snapocr.service.AgentPolicyStore.getInstance(context).refreshIfNeeded(authManager)
+    }
     val preferenceUpdates by authManager.preferenceUpdates.collectAsState()
     val editPreferences = remember(currentUser?.id, preferenceUpdates) {
         currentUser?.id?.let(authManager::availableEditPreferences)

@@ -71,11 +71,19 @@ data class AdminPolicyRecord(
         }
 }
 
+data class LearningHead(val agent: String, val live: String, val revision: String,
+                        val trial: String?, val previous: String?, val draft: String?)
+data class LearningScene(val scene: String, val agent: String, val revision: String, val state: String,
+                         val threshold: Int, val pending: Int, val processed: Int, val images: Int,
+                         val failures: Int, val lastLimit: Int, val lastPath: String, val recent: List<Int>)
+
 data class AdminOverviewData(
     val requests: List<AdminInviteRequestItem> = emptyList(),
     val upgradeLogs: List<AdminUpgradeLogItem> = emptyList(),
     val policies: List<AdminPolicyRecord> = emptyList(),
-    val pendingSampleCounts: Map<String, Int> = emptyMap()
+    val pendingSampleCounts: Map<String, Int> = emptyMap(),
+    val heads: List<LearningHead> = emptyList(),
+    val learning: List<LearningScene> = emptyList()
 )
 
 enum class EvalSampleOutcome(val rawValue: String, val displayName: String) {
@@ -395,7 +403,25 @@ object EvalSampleService {
             counts[k] = countsObj.optInt(k, 0)
         }
 
-        AdminOverviewData(requests, logs, policies, counts)
+        fun JSONObject.optional(key: String) = if (isNull(key)) null else getString(key)
+        val versions = root.optJSONArray("heads") ?: JSONArray()
+        val heads = List(versions.length()) { index ->
+            with(versions.getJSONObject(index)) {
+                LearningHead(getString("agent"), getString("live"), getString("revision"),
+                    optional("trial"), optional("previous"), optional("draft"))
+            }
+        }
+        val stats = root.optJSONArray("learning") ?: JSONArray()
+        val learning = List(stats.length()) { index ->
+            with(stats.getJSONObject(index)) {
+                val recent = optJSONArray("recent") ?: JSONArray()
+                LearningScene(getString("scene"), getString("agent"), getString("revision"),
+                    getString("state"), getInt("threshold"), getInt("pending"), getInt("processed"),
+                    getInt("images"), getInt("failures"), optInt("last_limit"),
+                    optional("last_path").orEmpty(), List(recent.length()) { recent.getInt(it) })
+            }
+        }
+        AdminOverviewData(requests, logs, policies, counts, heads, learning)
     }
 
     suspend fun reviewInviteRequest(authManager: AuthManager, requestId: String, approve: Boolean, quota: Int = 30) =
@@ -415,19 +441,21 @@ object EvalSampleService {
             check(code in 200..299) { "审批失败（HTTP $code）。" }
         }
 
-    suspend fun setPolicyStage(authManager: AuthManager, version: String, stage: String) =
+    suspend fun updateLearning(authManager: AuthManager, subject: String, revision: String, action: String, value: String) =
         withContext(Dispatchers.IO) {
             val payload = JSONObject().apply {
-                put("p_version", version)
-                put("p_stage", stage)
+                put("p_subject", subject)
+                put("p_revision", revision)
+                put("p_action", action)
+                put("p_value", value)
             }
             val (code, _) = authManager.authorizedSupabaseRequest(
-                path = "/rest/v1/rpc/snapocr_admin_set_policy_stage",
+                path = "/rest/v1/rpc/snapocr_admin_learning",
                 method = "POST",
                 bodyBytes = payload.toString().toByteArray(Charsets.UTF_8),
                 contentType = "application/json"
             )
-            check(code in 200..299) { "更新策略状态失败（HTTP $code）。" }
+            check(code in 200..299) { "更新失败，请刷新后重试（HTTP $code）。" }
         }
 
     private fun compressBitmap(bitmap: Bitmap): ByteArray {

@@ -7,12 +7,16 @@ import auto_tune as tune
 
 class BatchTests(unittest.TestCase):
     def run_batch(self, count=37, lost=0, **options):
-        rows = [[str(i), "photo_global", "", "", "ai", "", "", "failed", "", "src", "res", []]
+        rows = [[str(i), "photo_global", "", "", "ai", "", "", "failed", "", "src", "res", [], count]
                 for i in range(count)]
         self.approved = []
         self.commits = []
         self.report = {}
         def execute(sql, **params):
+            if "snapocr_claim_learning" in sql or "from public.snapocr_learning q join" in sql:
+                return [["photo_global", limit, "token", "base", "revision"]]
+            if "returning h.agent" in sql:
+                return [["photo"]]
             if "select id::text" in sql:
                 return rows
             if "select version," in sql:
@@ -27,6 +31,7 @@ class BatchTests(unittest.TestCase):
                 self.approved.append(params["sid"])
             if sql in ("rollback", "commit"):
                 self.commits.append(sql)
+        limit = options.pop("mock_limit", 5)
         with patch("pg8000.native.Connection") as connect:
             connect.return_value.run.side_effect = execute
             return tune.run_auto_tune("postgresql://localhost/test", **options)
@@ -41,6 +46,8 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(self.run_batch(31)["consumed_sample_count"], 26)
         self.assertTrue(self.run_batch(dry_run=True)["dry_run"])
         self.assertEqual(self.approved, [])
+        self.assertTrue(self.run_batch(2, mock_limit=2)["triggered"])
+        self.assertFalse(self.run_batch(8, mock_limit=9)["triggered"])
         self.assertFalse(self.run_batch(4)["triggered"])
         self.assertEqual(self.run_batch(5)["consumed_sample_count"], 5)
 

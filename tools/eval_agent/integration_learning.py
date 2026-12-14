@@ -1,0 +1,137 @@
+import os
+from pathlib import Path
+from unittest.mock import patch
+import psycopg
+import auto_tune
+
+# Run only against a disposable PostgreSQL instance, never a Supabase project.
+port = int(os.environ['TEST_PG_PORT'])
+dsn = f'postgresql://postgres@127.0.0.1:{port}/postgres'
+owner = psycopg.connect(dsn, autocommit=True, password=os.getenv('PGPASSWORD'))
+name = 'snapocr_test_' + os.urandom(5).hex()
+owner.execute('create database ' + name)
+url = dsn[:-8] + name
+db = psycopg.connect(url, autocommit=True)
+run = db.execute
+def one(sql, args=None):
+    return run(sql,args).fetchone()[0]
+
+def migration(pattern):
+    return next(Path('supabase/migrations').glob(pattern)).read_text(encoding='utf-8')
+
+def setup():
+    for role in ['anon','authenticated']:
+        if not one('select exists(select 1 from pg_roles where rolname=%s)',(role,)):
+            run('create role '+role)
+    run("""create schema auth;
+        create table auth.users(id uuid primary key,phone text,email text);
+        create function auth.uid() returns uuid language sql as
+        $$ select current_setting('app.uid',true)::uuid $$;
+        set app.uid='00000000-0000-0000-0000-000000000001';
+        insert into auth.users(id) values(auth.uid());""")
+    samples = migration('*v060_eval_samples.sql')
+    run(samples[samples.index('-- 2.'):samples.index('create index if not exists snapocr_eval_samples_user')])
+    run("alter table snapocr_eval_samples add column session_history jsonb default '[]'")
+    run(migration('*v071_photo_eval_scenes.sql'))
+    run(migration('*v060_agent_policies.sql'))
+    admin = migration('*v060_admin_console*.sql')
+    run(admin[:admin.index('-- 4.')])
+    run(admin[admin.index('create or replace function public.snapocr_admin_overview'):admin.index('-- 8.')])
+    run("create function snapocr_admin_set_policy_stage(text,text) returns void language sql as $$select$$")
+    run(migration('*v073_learning.sql'))
+
+def test():
+    def update(subject, action, value, revision):
+        run('select snapocr_admin_learning(%s,%s,%s,%s)',(subject,revision,action,value))
+    def setting():
+        return one("select revision from snapocr_learning where scene='document'")
+    def state():
+        return one("select state from snapocr_learning where scene='document'")
+    def head(agent):
+        return one("select revision from snapocr_agent_heads where agent=%s",(agent,))
+    def sample(scene):
+        return one("""insert into snapocr_eval_samples(id,user_id,scene_tag,source_crop_path,outcome)
+                      values(gen_random_uuid(),auth.uid(),%s,'synthetic','wrong_text') returning id""",(scene,))
+    rev=setting()
+    try:
+        update('document','threshold','1',rev)
+        raise AssertionError('non-admin allowed')
+    except psycopg.errors.InsufficientPrivilege:
+        pass
+    run('insert into snapocr_admins(user_id) values(auth.uid())')
+    assert len(one('select snapocr_admin_overview()')['learning']) == 10
+    for bad in ['0','31','-5','1.5']:
+        try:
+            update('document','threshold',bad,rev)
+            raise AssertionError('invalid limit')
+        except psycopg.errors.RaiseException:
+            pass
+    run('listen snapocr_ready')
+    sample('document')
+    assert state()=='waiting'
+    update('document','threshold','1',rev)
+    assert state()=='queued'
+    assert next(db.notifies(timeout=2,stop_after=1)).channel=='snapocr_ready'
+    try:
+        update('document','threshold','5',rev)
+        raise AssertionError('stale edit')
+    except psycopg.errors.SerializationFailure:
+        pass
+    update('document','threshold','2',setting())
+    assert state()=='waiting'
+    ident=sample('document')
+    assert state()=='queued'
+    run("update snapocr_eval_samples set status='withdrawn' where id=%s",(ident,))
+    assert state()=='waiting'
+    sample('document')
+    sample('photo_local')
+    assert one("select count(*) from snapocr_learning where state='queued'")==1
+    run("begin")
+    assert one("select job_limit from snapocr_claim_learning(20)")==2
+    assert not run("select * from snapocr_claim_learning(20)").fetchall()
+    run("rollback")
+    photo_rev=head('photo')
+    with patch.object(auto_tune,'database_ssl_context',return_value=False):
+        outcome=auto_tune.run_auto_tune(url)
+        assert outcome['consumed_sample_count']==2
+        assert not auto_tune.run_auto_tune(url)['triggered']
+    version=outcome['candidate_version']
+    assert version not in one("select snapocr_get_active_policy()")['version']
+    run('insert into snapocr_eval_invites(user_id) values(auth.uid())')
+    assert version in one("select snapocr_get_active_policy()")['version']
+    update('text','promote',version,head('text'))
+    assert one("select live from snapocr_agent_heads where agent='text'")==version
+    update('text','rollback',outcome['baseline_version'],head('text'))
+    assert head('photo')==photo_rev
+    result=one('select snapocr_admin_overview()')
+    doc=next(item for item in result['learning'] if item['scene']=='document')
+    assert doc['processed']==2 and doc['pending']==0 and doc['threshold']==2
+    # Trigger a photo draft, then canary, then discard. Text must remain unchanged.
+    text_rev=head('text')
+    photo='photo_remove'
+    update(photo,'threshold','1',one("select revision from snapocr_learning where scene='photo_remove'"))
+    sample(photo)
+    with patch.object(auto_tune,'database_ssl_context',return_value=False):
+        assert not auto_tune.run_auto_tune(url, daily_cap=1)['triggered']
+        draft=auto_tune.run_auto_tune(url, target_stage='draft')['candidate_version']
+    assert draft not in one("select snapocr_get_active_policy()")['version']
+    update('photo','trial',draft,head('photo'))
+    assert 'photo_remove' in one("select snapocr_get_active_policy()")['policy_json']['scenes']
+    update('photo','discard',draft,head('photo'))
+    assert head('text') == text_rev
+    sample(photo)
+    run("select * from snapocr_claim_learning(20)")
+    run("update snapocr_learning set started_at=now()-interval '16 minutes' where scene='photo_remove'")
+    assert not run("select * from snapocr_claim_learning(20)").fetchall()
+    assert one("select state from snapocr_learning where scene='photo_remove'")=='review'
+    update(photo,'resume','',one("select revision from snapocr_learning where scene='photo_remove'"))
+    assert one("select state from snapocr_learning where scene='photo_remove'")=='queued'
+    print('PostgreSQL learning tests passed')
+
+try:
+    setup()
+    test()
+finally:
+    db.close()
+    owner.execute('drop database '+name+' with (force)')
+    owner.close()

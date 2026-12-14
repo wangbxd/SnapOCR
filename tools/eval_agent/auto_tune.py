@@ -377,7 +377,7 @@ def parse_db_url(url: str) -> dict[str, Any]:
 
 def run_auto_tune(
     db_url: str,
-    min_samples: int = 5,
+    daily_cap: int = 20,
     target_stage: str = "canary_invited",
     dashscope_api_key: str = "",
     dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -391,24 +391,36 @@ def run_auto_tune(
 ) -> dict[str, Any]:
     import pg8000.native
 
-    if min_samples < 1:
-        raise ValueError("min_samples must be positive")
+    if not 1 <= daily_cap <= 500:
+        raise ValueError("Invalid daily batch budget")
     if target_stage not in {"draft", "canary_invited"}:
         raise ValueError("Auto-tune may only publish to 'draft' or 'canary_invited', never directly to 'production'.")
 
     ssl_ctx = database_ssl_context()
     conn = pg8000.native.Connection(**parse_db_url(db_url), ssl_context=ssl_ctx)
 
+    token = None
     try:
+        if dry_run:
+            job = conn.run("""
+                select q.scene,q.threshold,null,coalesce(h.trial,h.live),h.revision
+                from public.snapocr_learning q join public.snapocr_agent_heads h using(agent)
+                where q.state='queued' order by queued_at,scene limit 1
+            """)
+        else:
+            job = conn.run("select * from public.snapocr_claim_learning(:cap)", cap=daily_cap)
+        if not job:
+            return {"triggered": False, "reason": "No eligible jobs or daily limit reached"}
+        scene, min_samples, token, expected_base, revision = job[0]
         rows = conn.run(
             """
             select id::text, scene_tag, original_text, target_text, engine_used,
                    provider, model, outcome, style_note, source_crop_path,
-                   coalesce(result_crop_path, ''), coalesce(session_history, '[]'::jsonb)
+                   coalesce(result_crop_path, ''), coalesce(session_history, '[]'::jsonb), count(*) over ()
             from public.snapocr_eval_samples
-            where status = 'pending_review'
-            order by created_at asc, id asc
-            """
+            where status = 'pending_review' and scene_tag=:scene
+            order by created_at asc, id asc limit :fetch
+            """, scene=scene, fetch=BATCH_SIZE + min_samples
         )
         by_scene: dict[str, list[PendingSample]] = {}
         for r in rows:
@@ -440,10 +452,8 @@ def run_auto_tune(
             """
             select version, min_client_version, policy_json
             from public.snapocr_agent_policies
-            where rollout_stage in ('canary_invited', 'production')
-            order by case when rollout_stage = 'canary_invited' then 0 else 1 end, published_at desc
-            limit 1
-            """
+            where version=:base
+            """, base=expected_base
         )
         if not policy_rows:
             raise RuntimeError("No active baseline policy found in snapocr_agent_policies")
@@ -471,7 +481,7 @@ def run_auto_tune(
                 continue
 
             evidence = dict(path="rules", images=0, visual_samples=0, pairs=0,
-                            selected=len(samples), remaining=len(pending) - len(samples))
+                            selected=len(samples), remaining=rows[0][12] - len(samples))
             analysis[scene_tag] = evidence
             tuned_scene: dict[str, Any] | None = None
             summary = ""
@@ -520,7 +530,11 @@ def run_auto_tune(
             consumed_ids.extend(s.sample_id for s in samples)
 
         if not consumed_ids:
-            return {"triggered": False, "reason": "No eligible scene has a baseline"}
+            raise RuntimeError("No eligible scene has a baseline")
+        if not dry_run:
+            conn.run("begin")
+            # Serialize version allocation for simultaneous text/photo results.
+            conn.run("select pg_advisory_xact_lock(733053)")
         existing_versions = {r[0] for r in conn.run("select version from public.snapocr_agent_policies")}
         candidate_version = next_policy_version(existing_versions)
         notes = " | ".join(summaries)[:490]
@@ -528,7 +542,6 @@ def run_auto_tune(
         if not dry_run:
             # Re-check consent after model calls and commit the policy, audit log
             # and sample state together. Concurrent workers must not consume twice.
-            conn.run("begin")
             locked = conn.run(
                 """
                 select id from public.snapocr_eval_samples
@@ -554,7 +567,24 @@ def run_auto_tune(
                 rollback=base_version,
                 notes=notes,
             )
+            pointer = "trial" if target_stage == "canary_invited" else "draft"
+            changed = conn.run(f"""
+                update public.snapocr_agent_heads h set {pointer}=:candidate, revision=gen_random_uuid()
+                from public.snapocr_learning q where q.agent=h.agent and q.scene=:scene
+                  and q.state='running' and q.token=:token and h.revision=:revision
+                returning h.agent
+            """, candidate=candidate_version, scene=scene, token=token, revision=revision)
+            if not changed:
+                raise RuntimeError("Stale Agent version or expired job")
+            if pointer == "trial":
+                conn.run("""
+                    update public.snapocr_agent_policies set rollout_stage='rolled_back'
+                    where version=:base and not exists(
+                      select 1 from public.snapocr_agent_heads where live=:base or trial=:base)
+                """, base=expected_base)
             diff_payload = {
+                "agent": changed[0][0],
+                "threshold": min_samples,
                 "baseline_version": base_version,
                 "candidate_version": candidate_version,
                 "analysis": analysis,
@@ -606,7 +636,11 @@ def run_auto_tune(
                     "update public.snapocr_eval_samples set status = 'approved' where id = cast(:sid as uuid)",
                     sid=sid,
                 )
+            conn.run("""update public.snapocr_learning set state='waiting',token=null
+                where scene=:scene and token=:token""", scene=scene, token=token)
+            conn.run("select public.snapocr_reconcile(:scene)", scene=scene)
             conn.run("commit")
+            token = None
 
         return {
             "triggered": True,
@@ -619,13 +653,25 @@ def run_auto_tune(
             "consumed_sample_count": len(consumed_ids),
             "notes": notes,
         }
+    except Exception:
+        if token:
+            conn.run("rollback")
+            conn.run("""update public.snapocr_learning set state='review', failures=failures+1,
+                token=null,revision=gen_random_uuid() where token=:token""", token=token)
+            token = None
+        raise
     finally:
-        conn.close()
+        try:
+            if token:
+                conn.run("update public.snapocr_learning set state='waiting',token=null where token=:token", token=token)
+                conn.run("select public.snapocr_reconcile(:scene)", scene=scene)
+        finally:
+            conn.close()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Auto-tune SnapOCR agent policy via DashScope Qwen-VL-Max / DeepSeek")
-    parser.add_argument("--min-samples", type=int, default=int(os.getenv("AUTO_TUNE_MIN_SAMPLES", "5")))
+    parser.add_argument("--listen", action="store_true", help="Stay attached to the backend event channel")
     parser.add_argument("--target-stage", default=os.getenv("AUTO_TUNE_TARGET_STAGE", "canary_invited"))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -634,9 +680,9 @@ def main() -> None:
     if not db_url:
         raise SystemExit("SUPABASE_DB_URL environment variable is required.")
 
-    result = run_auto_tune(
+    options = dict(
         db_url=db_url,
-        min_samples=args.min_samples,
+        daily_cap=int(os.getenv("AUTO_TUNE_DAILY_BATCHES", "20")),
         target_stage=args.target_stage,
         dashscope_api_key=os.getenv("DASHSCOPE_API_KEY", ""),
         dashscope_base_url=os.getenv("DASHSCOPE_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
@@ -648,8 +694,35 @@ def main() -> None:
         supabase_service_role_key=os.getenv("SUPABASE_SERVICE_ROLE_KEY", ""),
         dry_run=args.dry_run,
     )
-    result.pop("notes", None)  # Never echo model-generated text in public CI logs.
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.listen and args.dry_run:
+        parser.error("Cannot listen while previewing")
+    if args.listen:
+        import psycopg
+        import time
+        # A session connection is required. A durable queue covers lost notifications.
+        while True:
+            try:
+                with psycopg.connect(db_url, autocommit=True, sslmode="verify-full",
+                                     sslrootcert=os.path.join(os.path.dirname(__file__), "supabase-root-2021.crt"),
+                                     connect_timeout=15) as listener:
+                    listener.execute("listen snapocr_ready")
+                    while True:
+                        drain(options)
+                        next(listener.notifies(timeout=60, stop_after=1), None)
+            except Exception as error:
+                print("Worker retry:", type(error).__name__, flush=True)
+                time.sleep(30)
+    else:
+        drain(options)
+
+
+def drain(options):
+    for _ in range(options["daily_cap"]):
+        result = run_auto_tune(**options)
+        result.pop("notes", None)
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+        if options["dry_run"] or not result["triggered"]:
+            break
 
 
 if __name__ == "__main__":
