@@ -815,9 +815,17 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
         await onProgress("裁剪文字与相邻字形…")
         let resolvedScene = scene ?? EvalSceneTag.inferTextScene(target.currentText)
         let activePolicy = await MainActor.run { AgentPolicyStore.shared.policy(for: resolvedScene) }
+        let retrievedMemories = await AgentPolicyStore.shared.retrieveMemories(
+            for: resolvedScene,
+            userInstruction: "\(target.currentText) -> \(newText) \(styleInstruction)"
+        )
         let edit = try AITextEditRegion(image: upright, target: target, newText: newText, policy: activePolicy)
         let reference = edit.reference(from: upright)
-        var prompt = edit.prompt
+        var prompt = AgentPolicyStore.composePromptWithMemories(
+            basePrompt: edit.prompt,
+            userInstruction: styleInstruction.isEmpty ? newText : styleInstruction,
+            memories: retrievedMemories
+        )
         if analyzeStyle {
             await onProgress("分析字体、描边与光影…")
             do {

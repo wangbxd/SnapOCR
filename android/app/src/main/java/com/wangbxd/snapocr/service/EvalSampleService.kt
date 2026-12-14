@@ -232,7 +232,8 @@ object EvalSampleService {
         model: String,
         outcome: EvalSampleOutcome,
         styleNote: String,
-        sessionHistory: List<EvalSessionStep> = emptyList()
+        sessionHistory: List<EvalSessionStep> = emptyList(),
+        allowMemoryReuse: Boolean = false
     ) = withContext(Dispatchers.IO) {
         val user = authManager.loadCurrentUser() ?: error("请先登录云端账号。")
         refreshInviteStatus(authManager)
@@ -285,7 +286,8 @@ object EvalSampleService {
             put("outcome", outcome.rawValue)
             put("style_note", styleNote.trim().take(300))
             put("session_history", historyArr)
-            put("consent_version", if (sceneTag.isPhoto) "v0.7.1-photo" else "v0.6.1")
+            put("allow_memory_reuse", allowMemoryReuse)
+            put("consent_version", if (sceneTag.isPhoto) "v0.7.5-photo" else "v0.7.5-text")
             put("status", "pending_review")
         }
         val (insertCode, _) = authManager.authorizedSupabaseRequest(
@@ -309,7 +311,21 @@ object EvalSampleService {
             contentType = "application/json"
         )
         check(code in 200..299) { "撤回失败（HTTP $code），请稍后重试。" }
+        AgentPolicyStore.invalidateAllMemoryCaches()
         refreshInviteStatus(authManager)
+        runCatching { fetchMySamples(authManager) }
+    }
+
+    suspend fun revokeSampleMemoryReuse(authManager: AuthManager, sampleId: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("p_sample_id", sampleId).toString().toByteArray(Charsets.UTF_8)
+        val (code, _) = authManager.authorizedSupabaseRequest(
+            path = "/rest/v1/rpc/snapocr_user_revoke_memory",
+            method = "POST",
+            bodyBytes = body,
+            contentType = "application/json"
+        )
+        check(code in 200..299) { "停用记忆复用失败（HTTP $code），请稍后重试。" }
+        AgentPolicyStore.invalidateAllMemoryCaches()
         runCatching { fetchMySamples(authManager) }
     }
 
@@ -487,6 +503,18 @@ object EvalSampleService {
     suspend fun rateComparison(auth: AuthManager, batch: String, sample: String, a: Int, b: Int, protection: Boolean) {
         comparisonRequest(auth, "snapocr_admin_comparison_rate", JSONObject().put("p_batch", batch)
             .put("p_sample", sample).put("p_a", a).put("p_b", b).put("p_protected", protection))
+    }
+
+    suspend fun adminMemoryOverview(auth: AuthManager): JSONObject =
+        JSONObject(comparisonRequest(auth, "snapocr_admin_memory_overview", JSONObject()))
+
+    suspend fun adminMemoryAction(auth: AuthManager, action: String, target: String, value: String = "") {
+        comparisonRequest(
+            auth,
+            "snapocr_admin_memory_action",
+            JSONObject().put("p_action", action).put("p_target", target).put("p_value", value)
+        )
+        AgentPolicyStore.invalidateAllMemoryCaches()
     }
 
     private suspend fun comparisonRequest(auth: AuthManager, rpc: String, payload: JSONObject): String {

@@ -32,6 +32,7 @@ struct EvalContributionSheet: View {
     @State private var includeSessionHistory: Bool = true
     @State private var previewTarget: Int = 0 // 0 = 原图, 1 = 修改后
     @State private var agreedToConsent: Bool = false
+    @State private var allowMemoryReuse: Bool = false
     @State private var isSubmitting = false
     @State private var errorMessage: String?
     @State private var submittedSuccess = false
@@ -196,6 +197,9 @@ struct EvalContributionSheet: View {
 
                     Toggle("我已确认无敏感隐私信息，同意贡献此脱敏案例", isOn: $agreedToConsent)
                         .font(.footnote)
+
+                    Toggle("允许提炼脱敏通用经验用于后续相似场景辅助（默认关闭，不共享原图与会话，随时可停用或撤回）", isOn: $allowMemoryReuse)
+                        .font(.caption)
                 }
 
                 if let errorMessage {
@@ -406,7 +410,8 @@ struct EvalContributionSheet: View {
                     model: model,
                     outcome: outcome,
                     styleNote: styleNote,
-                    sessionHistory: includeSessionHistory ? sessionHistory : []
+                    sessionHistory: includeSessionHistory ? sessionHistory : [],
+                    allowMemoryReuse: allowMemoryReuse
                 )
                 await MainActor.run {
                     isSubmitting = false
@@ -568,11 +573,31 @@ struct MyContributionsView: View {
                                     .foregroundStyle(.tertiary)
                                 Spacer()
                                 if !item.isWithdrawn {
-                                    Button("撤回并删除", role: .destructive) {
-                                        withdrawTarget = item
+                                    HStack(spacing: 12) {
+                                        Button("停用记忆复用") {
+                                            isWithdrawing = true
+                                            errorMessage = nil
+                                            Task {
+                                                do {
+                                                    try await service.revokeSampleMemoryReuse(id: item.id)
+                                                    await MainActor.run { isWithdrawing = false }
+                                                } catch {
+                                                    await MainActor.run {
+                                                        isWithdrawing = false
+                                                        errorMessage = error.localizedDescription
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        .font(.caption)
+                                        .disabled(isWithdrawing)
+
+                                        Button("撤回并删除", role: .destructive) {
+                                            withdrawTarget = item
+                                        }
+                                        .font(.caption)
+                                        .disabled(isWithdrawing)
                                     }
-                                    .font(.caption)
-                                    .disabled(isWithdrawing)
                                 }
                             }
                         }
@@ -1032,6 +1057,7 @@ private struct AgentVersionActions: View {
     let apply: (String, String, String, String) -> Void
     @State private var pending: (String, String, String)?
     @State private var showingReports = false
+    @State private var showingMemory = false
 
     private func action(_ label: String, _ key: String, _ version: String) -> some View {
         Button(label) { pending = (label, key, version) }
@@ -1053,8 +1079,12 @@ private struct AgentVersionActions: View {
                     }.frame(maxWidth: .infinity)
                 }
             }.font(.caption2)
-            Button("对照实测与审核") { showingReports = true }
-                .buttonStyle(.bordered).controlSize(.small)
+            HStack(spacing: 8) {
+                Button("对照实测与审核") { showingReports = true }
+                    .buttonStyle(.bordered).controlSize(.small)
+                Button("经验记忆与归因") { showingMemory = true }
+                    .buttonStyle(.bordered).controlSize(.small)
+            }
             if let trial = head.trial {
                 Text("受邀灰度 \(trial)").font(.caption)
                 Text("有改善 \(head.positive) · 有退步 \(head.negative)").font(.caption)
@@ -1071,6 +1101,7 @@ private struct AgentVersionActions: View {
             }
         }
         .sheet(isPresented: $showingReports) { AgentComparisonReportsView(head: head, apply: apply) }
+        .sheet(isPresented: $showingMemory) { AdminMemoryCenterView(agent: head.agent) }
         .alert("确认修改\(head.title)？", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
         ), presenting: pending) { item in
@@ -1318,6 +1349,160 @@ private struct AgentComparisonCaseView: View {
             await reload()
         } catch {
             problem = error.localizedDescription
+        }
+    }
+}
+
+private struct AdminMemoryCenterView: View {
+    let agent: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var overview: AdminMemoryOverview?
+    @State private var busy = false
+    @State private var errorMessage: String?
+
+    private var agentTitle: String { agent == "photo" ? "图片 Agent" : "文字 Agent" }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage).font(.caption).foregroundStyle(Color.red)
+                    }
+                }
+                if let overview {
+                    if let cfg = overview.configs.first(where: { $0.agent == agent }) {
+                        Section("检索开关与缓存版本") {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(agentTitle) 经验记忆检索")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("生效 \(cfg.activeCount) · 待审 \(cfg.pendingCount) · 待归因 \(cfg.uncertainCount) · 缓存纪元 #\(cfg.cacheEpoch)")
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.secondary)
+                                }
+                                Spacer()
+                                Button(cfg.enabled ? "一键停用" : "开启检索") {
+                                    runAction("toggle_agent", agent, cfg.enabled ? "false" : "true")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(cfg.enabled ? Color.orange : Color.green)
+                                .controlSize(.small)
+                                .disabled(busy)
+                            }
+                        }
+                    }
+
+                    let pendingAttrs = overview.uncertainAttributions.filter { $0.agent == agent }
+                    Section("待人工核对归因（\(pendingAttrs.count)）") {
+                        if pendingAttrs.isEmpty {
+                            Text("暂无待核对的不确定多轮归因。").font(.caption).foregroundStyle(Color.secondary)
+                        } else {
+                            ForEach(pendingAttrs) { item in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("\(EvalSceneTag(rawValue: item.scene)?.displayName ?? item.scene) · \(item.turnCount) 轮")
+                                        .font(.caption.weight(.semibold))
+                                    Text(item.summary).font(.caption2).foregroundStyle(Color.secondary)
+                                    HStack(spacing: 6) {
+                                        ForEach([("纠错", "correction"), ("重试", "retry"), ("撤销", "undo"), ("新需求", "new_request")], id: \.1) { label, code in
+                                            Button(label) {
+                                                runAction("resolve_attribution", item.id, code)
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+                                            .disabled(busy)
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, 3)
+                            }
+                        }
+                    }
+
+                    let items = overview.memories.filter { $0.agent == agent }
+                    Section("脱敏案例记忆库（\(items.count)）") {
+                        if items.isEmpty {
+                            Text("暂无已提炼的脱敏经验记忆。").font(.caption).foregroundStyle(Color.secondary)
+                        } else {
+                            ForEach(items) { mem in
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack {
+                                        Text(mem.title).font(.caption.weight(.semibold))
+                                        Spacer()
+                                        Text("\(mem.statusLabel) · 命中 \(mem.hitCount)")
+                                            .font(.caption2)
+                                            .foregroundStyle(mem.status == "active" ? Color.green : Color.secondary)
+                                    }
+                                    Text(mem.lesson).font(.caption2).foregroundStyle(Color.primary)
+                                    HStack(spacing: 8) {
+                                        if mem.status != "active" {
+                                            Button("审核启用") { runAction("approve_memory", mem.id, "") }
+                                                .buttonStyle(.borderedProminent).controlSize(.mini).disabled(busy)
+                                        }
+                                        if mem.status == "active" {
+                                            Button("停用") { runAction("disable_memory", mem.id, "") }
+                                                .buttonStyle(.bordered).controlSize(.mini).disabled(busy)
+                                        }
+                                        Button("删除", role: .destructive) { runAction("delete_memory", mem.id, "") }
+                                            .buttonStyle(.bordered).controlSize(.mini).disabled(busy)
+                                    }
+                                }
+                                .padding(.vertical, 3)
+                            }
+                        }
+                    }
+
+                    Section("撤回与清理追踪（\(overview.recentCleanups.count)）") {
+                        if overview.recentCleanups.isEmpty {
+                            Text("暂无撤回或注销清理记录。").font(.caption).foregroundStyle(Color.secondary)
+                        } else {
+                            ForEach(overview.recentCleanups.prefix(10)) { log in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(log.reason) · 清理 \(log.removedMemoryCount) 条 · 缓存纪元 #\(log.newCacheEpoch)")
+                                        .font(.caption2.weight(.semibold))
+                                    Text(String(log.cleanedAt.prefix(19)).replacingOccurrences(of: "T", with: " "))
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.secondary)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    ProgressView("正在加载记忆库…")
+                }
+            }
+            .navigationTitle("\(agentTitle) · 记忆库")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .task { await reload() }
+            .refreshable { await reload() }
+        }
+    }
+
+    private func reload() async {
+        do {
+            overview = try await EvalSampleService.shared.fetchAdminMemoryOverview()
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func runAction(_ action: String, _ target: String, _ value: String) {
+        busy = true
+        errorMessage = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await EvalSampleService.shared.performAdminMemoryAction(action: action, target: target, value: value)
+                await reload()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }

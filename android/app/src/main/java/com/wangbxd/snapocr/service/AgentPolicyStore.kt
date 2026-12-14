@@ -297,6 +297,119 @@ class AgentPolicyStore private constructor(context: Context) {
         return parseAndValidate(raw)
     }
 
+    // V0.7.5: Case memory retrieval with cache_epoch invalidation & safe fallback.
+    private data class CachedMemoryEntry(
+        val owner: String,
+        val epoch: Long,
+        val fetchedAtMs: Long,
+        val items: List<RetrievedCaseMemory>
+    )
+
+    private val memoryCache = mutableMapOf<String, CachedMemoryEntry>()
+    private val lastKnownEpoch = mutableMapOf<String, Long>()
+
+    @Synchronized
+    fun invalidateMemoryCache() {
+        memoryCache.clear()
+        lastKnownEpoch.clear()
+    }
+
+    suspend fun retrieveMemories(
+        scene: EvalSceneTag,
+        userInstruction: String,
+        limit: Int = 3
+    ): List<RetrievedCaseMemory> = withContext(Dispatchers.IO) {
+        if (scene == EvalSceneTag.PHOTO_LOCAL) return@withContext emptyList()
+        val agent = if (scene.isPhoto) "photo" else "text"
+        val user = owner()
+        val cacheKey = "$user|$agent|${scene.rawValue}|${userInstruction.take(40)}"
+        synchronized(this@AgentPolicyStore) {
+            val cached = memoryCache[cacheKey]
+            val knownEpoch = lastKnownEpoch[agent] ?: cached?.epoch
+            if (cached != null &&
+                cached.owner == user &&
+                System.currentTimeMillis() - cached.fetchedAtMs < 90_000L &&
+                knownEpoch == cached.epoch
+            ) {
+                return@withContext cached.items
+            }
+        }
+
+        val payload = JSONObject().apply {
+            put("p_agent", agent)
+            put("p_scene", scene.rawValue)
+            put("p_query", userInstruction.take(200))
+            put("p_limit", limit.coerceIn(1, 5))
+        }
+        fun execute(bearerToken: String?): Pair<Int, String> {
+            val conn = (URL("${AuthManager.DEFAULT_SUPABASE_URL}/rest/v1/rpc/snapocr_retrieve_memories")
+                .openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 2500
+                readTimeout = 2500
+                setRequestProperty("apikey", AuthManager.DEFAULT_SUPABASE_PUBLISHABLE_KEY)
+                setRequestProperty("Content-Type", "application/json")
+                if (!bearerToken.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $bearerToken")
+                }
+            }
+            return try {
+                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                code to body
+            } finally {
+                conn.disconnect()
+            }
+        }
+
+        runCatching {
+            val token = authManager.currentAccessToken()
+            var (code, body) = execute(token)
+            if (code !in 200..299 && !token.isNullOrBlank()) {
+                val fallback = execute(null)
+                code = fallback.first
+                body = fallback.second
+            }
+            if (user != owner() || code !in 200..299) return@withContext emptyList()
+            val root = JSONObject(body)
+            val enabled = root.optBoolean("enabled", false)
+            val epoch = root.optLong("cache_epoch", 1L)
+            synchronized(this@AgentPolicyStore) {
+                val prev = lastKnownEpoch[agent]
+                if (prev != null && prev != epoch) {
+                    memoryCache.keys.removeAll { it.contains("|$agent|") }
+                }
+                lastKnownEpoch[agent] = epoch
+                if (!enabled) {
+                    memoryCache.keys.removeAll { it.contains("|$agent|") }
+                    return@withContext emptyList()
+                }
+            }
+            val arr = root.optJSONArray("items") ?: JSONArray()
+            val items = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val mem = RetrievedCaseMemory(
+                        id = o.optString("id"),
+                        scene = o.optString("scene"),
+                        title = o.optString("title"),
+                        lesson = o.optString("lesson"),
+                        avoidPitfall = o.optString("avoid_pitfall"),
+                        score = o.optDouble("score", 0.0)
+                    )
+                    if (mem.isSafe) add(mem)
+                }
+            }
+            synchronized(this@AgentPolicyStore) {
+                memoryCache[cacheKey] = CachedMemoryEntry(user, epoch, System.currentTimeMillis(), items)
+            }
+            items
+        }.getOrDefault(emptyList())
+    }
+
     companion object {
         @Volatile
         private var instance: AgentPolicyStore? = null
@@ -308,5 +421,66 @@ class AgentPolicyStore private constructor(context: Context) {
 
         fun latestPolicy(scene: EvalSceneTag): SceneAgentPolicy =
             instance?.policy(scene) ?: SceneAgentPolicy.defaultPolicy(scene)
+
+        fun invalidateAllMemoryCaches() {
+            instance?.invalidateMemoryCache()
+        }
+
+        suspend fun retrieveLatestMemories(scene: EvalSceneTag, userInstruction: String, limit: Int = 3): List<RetrievedCaseMemory> =
+            instance?.retrieveMemories(scene, userInstruction, limit) ?: emptyList()
+
+        fun composePromptWithMemories(
+            basePrompt: String,
+            userInstruction: String,
+            memories: List<RetrievedCaseMemory>
+        ): String {
+            val base = basePrompt.trim()
+            if (memories.isEmpty()) return base
+            val conflictPairs = listOf(
+                listOf("换背景", "更换背景", "替换背景", "背景换成") to listOf("保留原背景", "不改背景", "背景保持不变"),
+                listOf("消除", "去掉", "删除", "移除") to listOf("保留全部主体", "不要删除任何元素"),
+                listOf("调暖", "暖色调") to listOf("保持冷色调", "不要调暖"),
+                listOf("调冷", "冷色调") to listOf("保持暖色调", "不要调冷")
+            )
+            val lowUser = userInstruction.lowercase()
+            val lines = mutableListOf<String>()
+            var total = 0
+            for (item in memories.take(3)) {
+                if (!item.isSafe) continue
+                val lesson = item.lesson.trim()
+                if (lesson.isEmpty()) continue
+                val lowLesson = lesson.lowercase()
+                val conflict = conflictPairs.any { (uCues, mCues) ->
+                    uCues.any { lowUser.contains(it) } && mCues.any { lowLesson.contains(it) }
+                }
+                if (conflict) continue
+                val clipped = lesson.take(120)
+                if (total + clipped.length > 240) break
+                lines.add("- $clipped")
+                total += clipped.length
+            }
+            if (lines.isEmpty()) return base
+            val block = "【历史经验参考（仅作辅助，若与当前用户指令冲突以当前用户指令为准）】\n" + lines.joinToString("\n")
+            return if (base.isEmpty()) block else "$base\n$block"
+        }
     }
+}
+
+data class RetrievedCaseMemory(
+    val id: String,
+    val scene: String,
+    val title: String,
+    val lesson: String,
+    val avoidPitfall: String,
+    val score: Double
+) {
+    val isSafe: Boolean
+        get() {
+            val low = (lesson + " " + avoidPitfall).lowercase()
+            return lesson.trim().isNotEmpty() &&
+                lesson.length <= 260 &&
+                !low.contains("http://") &&
+                !low.contains("https://") &&
+                !low.contains("sk-")
+        }
 }

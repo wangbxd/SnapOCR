@@ -114,6 +114,7 @@ fun EvalContributionDialog(
     var includeSessionHistory by remember { mutableStateOf(!defaultScene.isPhoto && sessionHistory.isNotEmpty()) }
     var previewTarget by remember { mutableStateOf(0) } // 0 = 原图, 1 = 修改后
     var agreed by remember { mutableStateOf(false) }
+    var allowMemoryReuse by remember { mutableStateOf(false) }
     var brushRatio by remember { mutableFloatStateOf(0.045f) }
     val strokes = remember { mutableStateListOf<AndroidRedactionStroke>() }
     var activePoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
@@ -418,6 +419,11 @@ fun EvalContributionDialog(
                     Text("我已确认无敏感信息，同意贡献此脱敏案例", fontSize = 12.sp)
                 }
 
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = allowMemoryReuse, onCheckedChange = { allowMemoryReuse = it })
+                    Text("允许提炼脱敏通用经验用于相似场景辅助（默认关闭，不共享原图与会话，随时可停用或撤回）", fontSize = 11.sp)
+                }
+
                 errorMsg?.let { Text(it, fontSize = 12.sp, color = Color.Red) }
             }
         },
@@ -442,7 +448,8 @@ fun EvalContributionDialog(
                                 model = model,
                                 outcome = outcome,
                                 styleNote = styleNote,
-                                sessionHistory = if (includeSessionHistory) sessionHistory else emptyList()
+                                sessionHistory = if (includeSessionHistory) sessionHistory else emptyList(),
+                                allowMemoryReuse = allowMemoryReuse
                             )
                         }.onSuccess {
                             submitting = false
@@ -626,11 +633,27 @@ fun MyContributionsDialog(
                             ) {
                                 Text(item.createdAt.take(19).replace('T', ' '), fontSize = 11.sp, color = Color.Gray)
                                 if (!item.isWithdrawn) {
-                                    TextButton(
-                                        onClick = { withdrawTarget = item },
-                                        enabled = !withdrawing
-                                    ) {
-                                        Text("撤回并删除", fontSize = 12.sp, color = Color.Red)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        TextButton(
+                                            onClick = {
+                                                withdrawing = true
+                                                errorMsg = null
+                                                scope.launch {
+                                                    runCatching { EvalSampleService.revokeSampleMemoryReuse(authManager, item.id) }
+                                                        .onFailure { errorMsg = it.message }
+                                                    withdrawing = false
+                                                }
+                                            },
+                                            enabled = !withdrawing
+                                        ) {
+                                            Text("停用记忆复用", fontSize = 12.sp)
+                                        }
+                                        TextButton(
+                                            onClick = { withdrawTarget = item },
+                                            enabled = !withdrawing
+                                        ) {
+                                            Text("撤回并删除", fontSize = 12.sp, color = Color.Red)
+                                        }
                                     }
                                 }
                             }
@@ -884,6 +907,7 @@ private data class LearningChange(val subject: String, val revision: String, val
 @Composable
 private fun LearningCenter(auth: AuthManager, data: AdminOverviewData, enabled: Boolean, save: (LearningChange) -> Unit) {
     var comparisonHead by remember { mutableStateOf<LearningHead?>(null) }
+    var memoryAgent by remember { mutableStateOf<String?>(null) }
     var confirmation by remember { mutableStateOf<LearningChange?>(null) }
     if (data.heads.isEmpty()) Text("学习中心尚未连接，请检查后台版本并刷新。")
     data.heads.forEach { head ->
@@ -908,7 +932,10 @@ private fun LearningCenter(auth: AuthManager, data: AdminOverviewData, enabled: 
                     }
                 }
             }
-            TextButton(enabled = enabled, onClick = { comparisonHead = head }) { Text("对照实测与审核") }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(enabled = enabled, onClick = { comparisonHead = head }) { Text("对照实测与审核") }
+                TextButton(enabled = enabled, onClick = { memoryAgent = head.agent }) { Text("经验记忆与归因") }
+            }
             val trial = head.trial
             if (trial != null) {
                 Text("受邀灰度 $trial", fontSize = 12.sp)
@@ -937,6 +964,9 @@ private fun LearningCenter(auth: AuthManager, data: AdminOverviewData, enabled: 
             comparisonHead = null
             confirmation = LearningChange(head.agent, head.revision, "trial", version, "确认将 $version 提交受邀灰度？")
         }
+    }
+    memoryAgent?.let { agent ->
+        AdminMemoryCenterDialog(auth = auth, agent = agent, close = { memoryAgent = null })
     }
     confirmation?.let { change ->
         AlertDialog(onDismissRequest = { confirmation = null }, title = { Text("确认更改") },
@@ -1187,4 +1217,162 @@ private fun ComparisonScore(label: String, score: Int, update: (Int) -> Unit) {
             FilterChip(score == value, { update(value) }, { Text(value.toString()) })
         }
     }
+}
+
+@Composable
+private fun AdminMemoryCenterDialog(auth: AuthManager, agent: String, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var overview by remember { mutableStateOf<JSONObject?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    val title = if (agent == "photo") "图片 Agent" else "文字 Agent"
+
+    fun reload() {
+        scope.launch {
+            runCatching { EvalSampleService.adminMemoryOverview(auth) }
+                .onSuccess { overview = it; errorMsg = null }
+                .onFailure { errorMsg = it.message }
+        }
+    }
+
+    fun runAction(action: String, target: String, value: String = "") {
+        busy = true
+        errorMsg = null
+        scope.launch {
+            runCatching { EvalSampleService.adminMemoryAction(auth, action, target, value) }
+                .onSuccess { reload() }
+                .onFailure { errorMsg = it.message }
+            busy = false
+        }
+    }
+
+    LaunchedEffect(agent) { reload() }
+
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("$title · 经验记忆与归因") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                errorMsg?.let { Text(it, fontSize = 12.sp, color = Color.Red) }
+                val root = overview
+                if (root == null) {
+                    Text("正在加载记忆库…", fontSize = 12.sp)
+                } else {
+                    val cfg = root.optJSONArray("configs").comparisonRows().firstOrNull { it.optString("agent") == agent }
+                    if (cfg != null) {
+                        val isEnabled = cfg.optBoolean("enabled", false)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("经验记忆检索（纪元 #${cfg.optLong("cache_epoch", 1)}）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "生效 ${cfg.optInt("active_count")} · 待审 ${cfg.optInt("pending_count")} · 待归因 ${cfg.optInt("uncertain_count")}",
+                                    fontSize = 11.sp,
+                                    color = Color.Gray
+                                )
+                            }
+                            OutlinedButton(
+                                enabled = !busy,
+                                onClick = { runAction("toggle_agent", agent, if (isEnabled) "false" else "true") }
+                            ) {
+                                Text(if (isEnabled) "一键停用" else "开启检索", fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    val pendingAttrs = root.optJSONArray("uncertain_attributions").comparisonRows()
+                        .filter { it.optString("agent") == agent }
+                    Text("待人工核对归因（${pendingAttrs.size}）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    if (pendingAttrs.isEmpty()) {
+                        Text("暂无待核对的不确定多轮归因。", fontSize = 11.sp, color = Color.Gray)
+                    } else {
+                        pendingAttrs.forEach { item ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                val sceneName = EvalSceneTag.fromRaw(item.optString("scene"))?.displayName ?: item.optString("scene")
+                                Text("$sceneName · ${item.optInt("turn_count")} 轮", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text(item.optString("summary"), fontSize = 11.sp, color = Color.Gray)
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    listOf("纠错" to "correction", "重试" to "retry", "撤销" to "undo", "新需求" to "new_request").forEach { (lbl, code) ->
+                                        TextButton(enabled = !busy, onClick = { runAction("resolve_attribution", item.optString("id"), code) }) {
+                                            Text(lbl, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val mems = root.optJSONArray("memories").comparisonRows()
+                        .filter { it.optString("agent") == agent }
+                    Text("脱敏案例记忆库（${mems.size}）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    if (mems.isEmpty()) {
+                        Text("暂无已提炼的脱敏经验记忆。", fontSize = 11.sp, color = Color.Gray)
+                    } else {
+                        mems.forEach { mem ->
+                            val status = mem.optString("status")
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("${mem.optString("title")} · $status · 命中 ${mem.optInt("hit_count")}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text(mem.optString("lesson"), fontSize = 11.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (status != "active") {
+                                        TextButton(enabled = !busy, onClick = { runAction("approve_memory", mem.optString("id")) }) {
+                                            Text("审核启用", fontSize = 11.sp)
+                                        }
+                                    }
+                                    if (status == "active") {
+                                        TextButton(enabled = !busy, onClick = { runAction("disable_memory", mem.optString("id")) }) {
+                                            Text("停用", fontSize = 11.sp)
+                                        }
+                                    }
+                                    TextButton(enabled = !busy, onClick = { runAction("delete_memory", mem.optString("id")) }) {
+                                        Text("删除", fontSize = 11.sp, color = Color.Red)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val cleanups = root.optJSONArray("recent_cleanups").comparisonRows().take(8)
+                    Text("撤回与清理追踪（${cleanups.size}）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    if (cleanups.isEmpty()) {
+                        Text("暂无撤回或注销清理记录。", fontSize = 11.sp, color = Color.Gray)
+                    } else {
+                        cleanups.forEach { log ->
+                            Text(
+                                "${log.optString("reason")} · 清理 ${log.optInt("removed_memory_count")} 条 · 纪元 #${log.optLong("new_cache_epoch")}",
+                                fontSize = 11.sp,
+                                color = Color.Gray
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = close) { Text("关闭") }
+        }
+    )
 }

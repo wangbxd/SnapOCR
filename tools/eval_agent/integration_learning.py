@@ -282,10 +282,95 @@ def test_v074():
     print("PostgreSQL comparison tests passed")
 
 
+def test_v075():
+    run(migration("*v075_memory.sql"))
+    admin_uid = "00000000-0000-0000-0000-000000000001"
+    other_uid = "00000000-0000-0000-0000-000000000002"
+    third_uid = "00000000-0000-0000-0000-000000000003"
+    run("insert into auth.users(id) values(%s) on conflict do nothing", (third_uid,))
+
+    # 1. Legacy samples MUST default to allow_memory_reuse = false.
+    assert one("select count(*) from snapocr_eval_samples where allow_memory_reuse = true") == 0
+
+    # 2. Insert opted-in sample for admin_uid and self_only sample for other_uid.
+    s_shared = one("""insert into snapocr_eval_samples(id,user_id,scene_tag,source_crop_path,outcome,allow_memory_reuse)
+                      values(gen_random_uuid(),%s,'photo_background','synthetic','success',true) returning id""", (admin_uid,))
+    s_self = one("""insert into snapocr_eval_samples(id,user_id,scene_tag,source_crop_path,outcome,allow_memory_reuse)
+                    values(gen_random_uuid(),%s,'photo_background','synthetic','success',true) returning id""", (other_uid,))
+    s_del = one("""insert into snapocr_eval_samples(id,user_id,scene_tag,source_crop_path,outcome,allow_memory_reuse)
+                   values(gen_random_uuid(),%s,'photo_remove','synthetic','success',true) returning id""", (third_uid,))
+
+    # Uncertain attribution & pending memory.
+    attr_id = one("""insert into snapocr_turn_attributions(sample_id,user_id,agent,scene,attribution,confidence,turn_count,summary,needs_review)
+                     values(%s,%s,'photo','photo_background','uncertain',0.45,2,'混合纠错与新需求',true) returning id""", (s_shared, admin_uid))
+    mem_shared = one("""insert into snapocr_case_memories(sample_id,owner_user_id,agent,scene,attribution,scope,status,title,trigger_keywords,lesson,avoid_pitfall)
+                        values(%s,%s,'photo','photo_background','correction','shared_sanitized','pending_review','换背景保护标志',array['背景','标志'],'换背景时明确保护瓶身绿色标志与边缘高光。','避免误擦标志') returning id""", (s_shared, admin_uid))
+    mem_self = one("""insert into snapocr_case_memories(sample_id,owner_user_id,agent,scene,attribution,scope,status,title,trigger_keywords,lesson,avoid_pitfall)
+                      values(%s,%s,'photo','photo_background','correction','self_only','active','私有经验',array['背景'],'仅本人可见的构图经验。','') returning id""", (s_self, other_uid))
+    one("""insert into snapocr_case_memories(sample_id,owner_user_id,agent,scene,attribution,scope,status,title,trigger_keywords,lesson,avoid_pitfall)
+           values(%s,%s,'photo','photo_remove','correction','shared_sanitized','active','消除残影',array['消除'],'消除目标并补全背景纹理。','')""", (s_del, third_uid))
+
+    # 3. Non-admin cannot access admin memory RPCs.
+    run("select set_config('app.uid',%s,false)", (other_uid,))
+    try:
+        one("select snapocr_admin_memory_overview()")
+        raise AssertionError("non-admin read memory overview")
+    except psycopg.errors.InsufficientPrivilege:
+        pass
+    try:
+        run("select snapocr_admin_memory_action('toggle_agent','photo','false')")
+        raise AssertionError("non-admin toggled memory")
+    except psycopg.errors.InsufficientPrivilege:
+        pass
+
+    # 4. Pending memory is not retrieved; self_only is visible to owner but NOT cross-account.
+    res_other = one("select snapocr_retrieve_memories('photo','photo_background','把包装换背景保护标志',3)")
+    assert len(res_other["items"]) == 1 and res_other["items"][0]["id"] == str(mem_self)
+    assert "owner_user_id" not in res_other["items"][0] and "sample_id" not in res_other["items"][0]
+
+    run("select set_config('app.uid',%s,false)", (admin_uid,))
+    res_admin_before = one("select snapocr_retrieve_memories('photo','photo_background','把包装换背景保护标志',3)")
+    assert res_admin_before["items"] == []  # mem_self NOT leaked cross-account; mem_shared still pending
+
+    # 5. Admin resolves uncertain attribution and approves shared memory.
+    overview = one("select snapocr_admin_memory_overview()")
+    assert len(overview["uncertain_attributions"]) == 1
+    run("select snapocr_admin_memory_action('resolve_attribution',%s,'correction')", (str(attr_id),))
+    run("select snapocr_admin_memory_action('approve_memory',%s,'')", (str(mem_shared),))
+    res_admin_after = one("select snapocr_retrieve_memories('photo','photo_background','把包装换背景保护标志',3)")
+    assert len(res_admin_after["items"]) == 1 and res_admin_after["items"][0]["id"] == str(mem_shared)
+
+    # 6. Admin kill-switch disables retrieval immediately & bumps cache_epoch.
+    epoch_before = res_admin_after["cache_epoch"]
+    run("select snapocr_admin_memory_action('toggle_agent','photo','false')")
+    res_disabled = one("select snapocr_retrieve_memories('photo','photo_background','把包装换背景',3)")
+    assert res_disabled["enabled"] is False and res_disabled["items"] == []
+    assert res_disabled["cache_epoch"] > epoch_before
+    run("select snapocr_admin_memory_action('toggle_agent','photo','true')")
+
+    # 7. User revokes memory reuse -> immediate cleanup + cache_epoch bump + audit log.
+    epoch_pre_revoke = one("select cache_epoch from snapocr_memory_config where agent='photo'")
+    run("select snapocr_user_revoke_memory(%s)", (s_shared,))
+    assert one("select count(*) from snapocr_case_memories where id=%s", (mem_shared,)) == 0
+    assert one("select cache_epoch from snapocr_memory_config where agent='photo'") > epoch_pre_revoke
+    assert one("select count(*) from snapocr_memory_cleanup_log where sample_id=%s and reason='reuse_revoked'", (s_shared,)) == 1
+
+    # 8. Sample withdrawal cleans up memory immediately.
+    run("update snapocr_eval_samples set status='withdrawn' where id=%s", (s_self,))
+    assert one("select count(*) from snapocr_case_memories where id=%s", (mem_self,)) == 0
+    assert one("select count(*) from snapocr_memory_cleanup_log where sample_id=%s and reason='sample_withdrawn'", (s_self,)) == 1
+
+    # 9. Account deletion cascades and cleans up memory.
+    run("delete from auth.users where id=%s", (third_uid,))
+    assert one("select count(*) from snapocr_case_memories where owner_user_id=%s", (third_uid,)) == 0
+    print("PostgreSQL V0.7.5 memory tests passed")
+
+
 try:
     setup()
     test()
     test_v074()
+    test_v075()
 finally:
     db.close()
     owner.execute('drop database '+name+' with (force)')

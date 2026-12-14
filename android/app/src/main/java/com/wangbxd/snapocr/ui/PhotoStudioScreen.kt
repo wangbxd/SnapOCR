@@ -321,8 +321,10 @@ internal fun PhotoStudioScreen(
                 }
                 val base = continueWith ?: image
                 val policy = AgentPolicyStore.latestPolicy(task.scene)
-                val instruction = policy.promptTemplate + "\n用户本轮要求：" + input +
+                val memories = AgentPolicyStore.retrieveLatestMemories(task.scene, input)
+                val baseInstruction = policy.promptTemplate + "\n用户本轮要求：" + input +
                     if (protect) "。保留非目标区域的文字、字形和标识。" else ""
+                val instruction = AgentPolicyStore.composePromptWithMemories(baseInstruction, input, memories)
                 val result = PhotoEditAgent.edit(base, task, mask, instruction, chosen, key)
                 currentCoroutineContext().ensureActive()
                 val check = if (protect) verifyPhotoText(base, result) else ""

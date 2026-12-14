@@ -284,7 +284,12 @@ object AIServiceClient {
         progress("裁剪文字与相邻字形…")
         val editor = AIImageTextEditor(image, target, newText, AgentPolicyStore.latestPolicy(scene))
         val reference = editor.reference(image)
-        var prompt = editor.prompt
+        val retrievedMemories = AgentPolicyStore.retrieveLatestMemories(scene, "${target.currentText} -> $newText $styleInstruction")
+        var prompt = AgentPolicyStore.composePromptWithMemories(
+            editor.prompt,
+            styleInstruction.ifBlank { newText },
+            retrievedMemories
+        )
         if (analyzeStyle) {
             progress("分析字体、描边与光影…")
             try {

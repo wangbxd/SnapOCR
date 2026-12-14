@@ -316,4 +316,152 @@ final class AgentPolicyStore: ObservableObject {
         guard !policy.version.isEmpty, !policy.scenes.isEmpty else { return false }
         return policy.scenes.values.allSatisfy(\.isValid)
     }
+
+    // MARK: - V0.7.5 Case Memory Retrieval & Safe Prompt Composition
+
+    private struct CachedMemoryEntry {
+        let owner: String
+        let epoch: Int
+        let fetchedAt: Date
+        let items: [RetrievedCaseMemory]
+    }
+
+    private var memoryCache: [String: CachedMemoryEntry] = [:]
+    private var lastKnownEpoch: [String: Int] = [:]
+
+    func invalidateMemoryCache() {
+        memoryCache.removeAll()
+        lastKnownEpoch.removeAll()
+    }
+
+    func retrieveMemories(for scene: EvalSceneTag, userInstruction: String, limit: Int = 3) async -> [RetrievedCaseMemory] {
+        guard scene != .photoLocal else { return [] }
+        let auth = AuthManager.shared
+        guard auth.backendMode == .supabaseCloud else { return [] }
+        let root = auth.supabaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let apiKey = auth.supabaseAnonKey
+        guard URL(string: root)?.scheme == "https", !apiKey.isEmpty else { return [] }
+
+        let agent = scene.isPhoto ? "photo" : "text"
+        let owner = currentOwner
+        let cacheKey = "\(owner)|\(agent)|\(scene.rawValue)|\(userInstruction.prefix(40))"
+
+        if let cached = memoryCache[cacheKey],
+           cached.owner == owner,
+           Date().timeIntervalSince(cached.fetchedAt) < 90,
+           (lastKnownEpoch[agent] ?? cached.epoch) == cached.epoch {
+            return cached.items
+        }
+
+        let payload: [String: Any] = [
+            "p_agent": agent,
+            "p_scene": scene.rawValue,
+            "p_query": String(userInstruction.prefix(200)),
+            "p_limit": max(1, min(5, limit))
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return [] }
+
+        do {
+            var data = Data()
+            var status = 0
+            if auth.isLoggedIn {
+                if let authed = try? await auth.authorizedSupabaseRequest(
+                    path: "/rest/v1/rpc/snapocr_retrieve_memories",
+                    method: "POST",
+                    body: body,
+                    contentType: "application/json",
+                    timeout: 2.5
+                ), (200..<300).contains(authed.1) {
+                    (data, status) = authed
+                }
+            }
+            if !(200..<300).contains(status),
+               let url = URL(string: root + "/rest/v1/rpc/snapocr_retrieve_memories") {
+                var req = URLRequest(url: url, timeoutInterval: 2.5)
+                req.httpMethod = "POST"
+                req.setValue(apiKey, forHTTPHeaderField: "apikey")
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = body
+                let (respData, resp) = try await URLSession.shared.data(for: req)
+                data = respData
+                status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            }
+
+            guard owner == currentOwner, (200..<300).contains(status) else { return [] }
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            let response = try decoder.decode(MemoryRetrievalResponse.self, from: data)
+            if let prev = lastKnownEpoch[agent], prev != response.cacheEpoch {
+                memoryCache = memoryCache.filter { !$0.key.contains("|\(agent)|") }
+            }
+            lastKnownEpoch[agent] = response.cacheEpoch
+            guard response.enabled else {
+                memoryCache = memoryCache.filter { !$0.key.contains("|\(agent)|") }
+                return []
+            }
+            let safeItems = response.items.filter { $0.isSafe }
+            memoryCache[cacheKey] = CachedMemoryEntry(owner: owner, epoch: response.cacheEpoch, fetchedAt: Date(), items: safeItems)
+            return safeItems
+        } catch {
+            return []
+        }
+    }
+
+    nonisolated static func composePromptWithMemories(
+        basePrompt: String,
+        userInstruction: String,
+        memories: [RetrievedCaseMemory]
+    ) -> String {
+        let base = basePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !memories.isEmpty else { return base }
+        let conflictPairs: [([String], [String])] = [
+            (["换背景", "更换背景", "替换背景", "背景换成"], ["保留原背景", "不改背景", "背景保持不变"]),
+            (["消除", "去掉", "删除", "移除"], ["保留全部主体", "不要删除任何元素"]),
+            (["调暖", "暖色调"], ["保持冷色调", "不要调暖"]),
+            (["调冷", "冷色调"], ["保持暖色调", "不要调冷"])
+        ]
+        let lowerUser = userInstruction.lowercased()
+        var lines: [String] = []
+        var total = 0
+        for item in memories.prefix(3) where item.isSafe {
+            let lesson = item.lesson.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !lesson.isEmpty else { continue }
+            let lowerLesson = lesson.lowercased()
+            let hasConflict = conflictPairs.contains { pair in
+                pair.0.contains { lowerUser.contains($0) } && pair.1.contains { lowerLesson.contains($0) }
+            }
+            if hasConflict { continue }
+            let clipped = String(lesson.prefix(120))
+            if total + clipped.count > 240 { break }
+            lines.append("- \(clipped)")
+            total += clipped.count
+        }
+        guard !lines.isEmpty else { return base }
+        let header = "【历史经验参考（仅作辅助，若与当前用户指令冲突以当前用户指令为准）】\n" + lines.joined(separator: "\n")
+        return base.isEmpty ? header : "\(base)\n\(header)"
+    }
+}
+
+struct RetrievedCaseMemory: Codable, Equatable, Identifiable {
+    let id: String
+    let scene: String
+    let title: String
+    let lesson: String
+    let avoidPitfall: String
+    let score: Double
+
+    var isSafe: Bool {
+        let low = (lesson + " " + avoidPitfall).lowercased()
+        return !lesson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && lesson.count <= 260
+            && !low.contains("http://")
+            && !low.contains("https://")
+            && !low.contains("sk-")
+    }
+}
+
+private struct MemoryRetrievalResponse: Decodable {
+    let enabled: Bool
+    let cacheEpoch: Int
+    let items: [RetrievedCaseMemory]
 }

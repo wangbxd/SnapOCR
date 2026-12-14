@@ -651,7 +651,13 @@ struct PhotoStudioView: View {
                 }
                 let round = PhotoRound(tool: currentTool, number: versions.number, config: chosen)
                 let policy = AgentPolicyStore.shared.policy(for: round.scene)
-                let prompt = policy.promptTemplate + "\n用户本轮要求：" + instruction + (checkText ? "。保留非目标区域的文字、字形和标识。" : "")
+                let memories = await AgentPolicyStore.shared.retrieveMemories(for: round.scene, userInstruction: instruction)
+                let basePrompt = policy.promptTemplate + "\n用户本轮要求：" + instruction + (checkText ? "。保留非目标区域的文字、字形和标识。" : "")
+                let prompt = AgentPolicyStore.composePromptWithMemories(
+                    basePrompt: basePrompt,
+                    userInstruction: instruction,
+                    memories: memories
+                )
                 let output = try await PhotoEditAgent.edit(source, tool: currentTool, selection: mask,
                                                            detail: prompt, config: chosen, key: key)
                 guard id == requestID else { return }

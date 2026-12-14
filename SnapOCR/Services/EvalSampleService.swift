@@ -289,6 +289,7 @@ final class EvalSampleService: ObservableObject {
     func resetState() {
         inviteStatus = .notInvited
         mySamples = []
+        AgentPolicyStore.shared.invalidateMemoryCache()
     }
 
     func refreshInviteStatus() async {
@@ -349,7 +350,8 @@ final class EvalSampleService: ObservableObject {
         model: String,
         outcome: EvalSampleOutcome,
         styleNote: String,
-        sessionHistory: [EvalSessionStep] = []
+        sessionHistory: [EvalSessionStep] = [],
+        allowMemoryReuse: Bool = false
     ) async throws {
         let auth = AuthManager.shared
         guard let user = auth.currentUser, user.isCloudVerified, auth.backendMode == .supabaseCloud else {
@@ -412,7 +414,8 @@ final class EvalSampleService: ObservableObject {
             "outcome": outcome.rawValue,
             "style_note": String(styleNote.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300)),
             "session_history": historyPayload,
-            "consent_version": sceneTag.isPhoto ? "v0.7.1-photo" : "v0.6.1",
+            "allow_memory_reuse": allowMemoryReuse,
+            "consent_version": sceneTag.isPhoto ? "v0.7.5-photo" : "v0.7.5-text",
             "status": "pending_review"
         ]
         if let resultPath {
@@ -454,7 +457,29 @@ final class EvalSampleService: ObservableObject {
         guard (200..<300).contains(status) else {
             throw EvalSampleError.uploadFailed("撤回失败（HTTP \(status)），请稍后重试。")
         }
+        AgentPolicyStore.shared.invalidateMemoryCache()
         await refreshInviteStatus()
+        try? await fetchMySamples()
+    }
+
+    func revokeSampleMemoryReuse(id: String) async throws {
+        let auth = AuthManager.shared
+        guard let user = auth.currentUser, user.isCloudVerified, auth.backendMode == .supabaseCloud else {
+            throw AuthError.serverError("请先登录云端账号。")
+        }
+        let body = try JSONSerialization.data(withJSONObject: ["p_sample_id": id])
+        let (_, status) = try await auth.authorizedSupabaseRequest(
+            path: "/rest/v1/rpc/snapocr_user_revoke_memory",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            timeout: 20,
+            expectedUserID: user.id.lowercased()
+        )
+        guard (200..<300).contains(status) else {
+            throw EvalSampleError.uploadFailed("停用记忆复用失败（HTTP \(status)），请稍后重试。")
+        }
+        AgentPolicyStore.shared.invalidateMemoryCache()
         try? await fetchMySamples()
     }
 
@@ -743,6 +768,20 @@ extension EvalSampleService {
         ])
     }
 
+    func fetchAdminMemoryOverview() async throws -> AdminMemoryOverview {
+        let response = try await comparisonRequest("snapocr_admin_memory_overview", [:])
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(AdminMemoryOverview.self, from: response)
+    }
+
+    func performAdminMemoryAction(action: String, target: String, value: String = "") async throws {
+        _ = try await comparisonRequest("snapocr_admin_memory_action", [
+            "p_action": action, "p_target": target, "p_value": value
+        ])
+        AgentPolicyStore.shared.invalidateMemoryCache()
+    }
+
     private func comparisonRequest(_ rpc: String, _ payload: [String: Any]) async throws -> Data {
         let auth = AuthManager.shared
         guard let user = auth.currentUser, user.isCloudVerified else {
@@ -758,4 +797,68 @@ extension EvalSampleService {
         }
         return data
     }
+}
+
+struct AdminMemoryOverview: Decodable {
+    struct Config: Decodable, Identifiable {
+        let agent: String
+        let enabled: Bool
+        let maxResults: Int
+        let cacheEpoch: Int
+        let activeCount: Int
+        let pendingCount: Int
+        let uncertainCount: Int
+        var id: String { agent }
+        var title: String { agent == "photo" ? "图片 Agent" : "文字 Agent" }
+    }
+
+    struct UncertainAttribution: Decodable, Identifiable {
+        let id: String
+        let sampleId: String
+        let agent: String
+        let scene: String
+        let attribution: String
+        let confidence: Double
+        let turnCount: Int
+        let summary: String
+        let createdAt: String
+    }
+
+    struct CaseMemoryItem: Decodable, Identifiable {
+        let id: String
+        let agent: String
+        let scene: String
+        let attribution: String
+        let scope: String
+        let status: String
+        let title: String
+        let lesson: String
+        let avoidPitfall: String
+        let hitCount: Int
+        let createdAt: String
+
+        var statusLabel: String {
+            switch status {
+            case "active": return "生效中"
+            case "pending_review": return "待审核"
+            case "disabled": return "已停用"
+            case "withdrawn": return "已撤回"
+            default: return status
+            }
+        }
+    }
+
+    struct CleanupLogItem: Decodable, Identifiable {
+        let id: String
+        let agent: String?
+        let reason: String
+        let removedMemoryCount: Int
+        let newCacheEpoch: Int
+        let cleanedAt: String
+    }
+
+    let configs: [Config]
+    let uncertainAttributions: [UncertainAttribution]
+    let memories: [CaseMemoryItem]
+    let recentCleanups: [CleanupLogItem]
 }
