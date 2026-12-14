@@ -785,6 +785,7 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
 
 struct AIImageTextEditor: ImageTextEditorProtocol {
     let store: AIProviderStore
+    var scene: EvalSceneTag? = nil
     var analyzeStyle = false
     var fallbackProvider: AIProviderKind? = nil
     var fallbackConfig: AIProviderConfig? = nil
@@ -812,7 +813,8 @@ struct AIImageTextEditor: ImageTextEditorProtocol {
         let upright = image.normalizedUpImage()
         guard target.currentText != newText else { return upright }
         await onProgress("裁剪文字与相邻字形…")
-        let activePolicy = await MainActor.run { AgentPolicyStore.shared.policy(for: .document) }
+        let resolvedScene = scene ?? EvalSceneTag.inferTextScene(target.currentText)
+        let activePolicy = await MainActor.run { AgentPolicyStore.shared.policy(for: resolvedScene) }
         let edit = try AITextEditRegion(image: upright, target: target, newText: newText, policy: activePolicy)
         let reference = edit.reference(from: upright)
         var prompt = edit.prompt

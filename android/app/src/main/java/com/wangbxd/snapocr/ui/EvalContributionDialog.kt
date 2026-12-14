@@ -323,7 +323,7 @@ fun EvalContributionDialog(
 
                 Text("2. 选择场景与结果评价：", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    EvalSceneTag.entries.filter { if (defaultScene.isPhoto) it == defaultScene else !it.isPhoto }.chunked(3).forEach { row ->
+                    EvalSceneTag.entries.filter { if (defaultScene.isPhoto || defaultScene == EvalSceneTag.TRANSLATION) it == defaultScene else it in EvalSceneTag.textScenes }.chunked(3).forEach { row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             row.forEach { tag ->
                                 FilterChip(

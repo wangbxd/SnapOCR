@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from dataset import EvalSample, assert_disjoint_splits, split_dataset_by_source_hash
-from run_eval import evaluate_policy_samples, render_markdown_report, run_promotion_gate
+from run_eval import verify_pairs, evaluate_policy_samples, render_markdown_report, run_promotion_gate
 
 
 def _make_synthetic_patch(path: Path, bg=(245, 245, 245), fg=(20, 20, 20), corrupt_bg=False) -> None:
@@ -28,6 +28,21 @@ def _make_synthetic_patch(path: Path, bg=(245, 245, 245), fg=(20, 20, 20), corru
 
 
 class TestEvalAgentPipeline(unittest.TestCase):
+    def test_fixed_input_pairs(self):
+        from dataclasses import replace
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source.png"
+            other = Path(tmp) / "other.png"
+            _make_synthetic_patch(source)
+            _make_synthetic_patch(other, corrupt_bg=True)
+            item = EvalSample("a", "document", str(source), str(source), "1", "2", "2", (40, 20, 120, 60))
+            self.assertEqual(verify_pairs([item], [replace(item, result_image_path=str(other))]), 1)
+            for changed in ([], [item, item], [replace(item, target_text="3")],
+                            [replace(item, source_image_path=str(other))], [replace(item, status="withdrawn")],
+                            [replace(item, extra={"model": "other"})]):
+                with self.assertRaises(ValueError):
+                    verify_pairs([item], changed)
+
     def test_hash_split_isolation_and_withdrawn_exclusion(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "src.png"
@@ -59,19 +74,20 @@ class TestEvalAgentPipeline(unittest.TestCase):
             for i in range(3):
                 # Scene 1: document -> candidate improves slightly
                 baseline_samples.append(
-                    EvalSample(f"doc_b_{i}", "document", str(src), str(good_res), "3556", "3557", "3557", (40, 20, 120, 60), latency_ms=2200)
+                    EvalSample(f"doc_{i}", "document", str(src), str(good_res), "3556", "3557", "3557", (40, 20, 120, 60), latency_ms=2200)
                 )
                 candidate_samples.append(
-                    EvalSample(f"doc_c_{i}", "document", str(src), str(good_res), "3556", "3557", "3557", (40, 20, 120, 60), latency_ms=1900)
+                    EvalSample(f"doc_{i}", "document", str(src), str(good_res), "3556", "3557", "3557", (40, 20, 120, 60), latency_ms=1900)
                 )
                 # Scene 2: embossed -> candidate regresses heavily (wrong text + corrupted background)
                 baseline_samples.append(
-                    EvalSample(f"emb_b_{i}", "embossed", str(src), str(good_res), "A01", "A02", "A02", (40, 20, 120, 60), latency_ms=3000)
+                    EvalSample(f"emb_{i}", "embossed", str(src), str(good_res), "A01", "A02", "A02", (40, 20, 120, 60), latency_ms=3000)
                 )
                 candidate_samples.append(
-                    EvalSample(f"emb_c_{i}", "embossed", str(src), str(bad_res), "A01", "A02", "X99", (40, 20, 120, 60), latency_ms=3500)
+                    EvalSample(f"emb_{i}", "embossed", str(src), str(bad_res), "A01", "A02", "X99", (40, 20, 120, 60), latency_ms=3500)
                 )
 
+            self.assertEqual(verify_pairs(baseline_samples, candidate_samples), 6)
             base_sum = evaluate_policy_samples(baseline_samples)
             cand_sum = evaluate_policy_samples(candidate_samples)
 

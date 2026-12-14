@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Sequence
 
-from dataset import EvalSample, assert_disjoint_splits, split_dataset_by_source_hash
+from dataset import compute_image_hash, EvalSample, assert_disjoint_splits, split_dataset_by_source_hash
 from metrics import (
     evaluate_non_target_fidelity,
     evaluate_style_consistency,
@@ -203,13 +203,34 @@ def render_markdown_report(
     return "\n".join(lines)
 
 
+def verify_pairs(baseline: Sequence[EvalSample], candidate: Sequence[EvalSample]) -> int:
+    """Reject unmatched comparisons before scoring, even when scene counts match."""
+    def index(samples):
+        result = {}
+        for item in samples:
+            if item.status != "approved":
+                raise ValueError("Use only approved fixed-set samples")
+            if not item.sample_id or item.sample_id in result:
+                raise ValueError("Missing or duplicate pair ID")
+            result[item.sample_id] = (
+                item.scene_tag, compute_image_hash(item.source_image_path), item.edit_box,
+                item.original_text, item.target_text, item.extra,
+            )
+        return result
+
+    if not baseline or index(baseline) != index(candidate):
+        raise ValueError("Missing pairs or inconsistent inputs in evaluation manifests")
+    return len(baseline)
+
+
 def _load_manifest(path: Path) -> list[EvalSample]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     result: list[EvalSample] = []
     for item in raw:
         result.append(
             EvalSample(
-                sample_id=item["sample_id"],
+                sample_id=item.get("pair_id") or item["sample_id"],
+                extra={key: item.get(key) for key in ("model", "parameters", "instruction", "mask_hash")},
                 scene_tag=item["scene_tag"],
                 source_image_path=item["source_image_path"],
                 result_image_path=item["result_image_path"],
@@ -242,6 +263,7 @@ def main() -> None:
 
     base_samples = _load_manifest(args.baseline_manifest)
     cand_samples = _load_manifest(args.candidate_manifest)
+    pairs = verify_pairs(base_samples, cand_samples)
     tuning, val = split_dataset_by_source_hash(cand_samples)
     assert_disjoint_splits(tuning, val)
 
@@ -257,7 +279,9 @@ def main() -> None:
     report_md = render_markdown_report(
         args.baseline_version, args.candidate_version, base_summary, cand_summary, decisions
     )
+    report_md += f"\nVerified input pairs: {pairs}\n"
     report_json = {
+        "verified_pairs": pairs,
         "baseline_version": args.baseline_version,
         "candidate_version": args.candidate_version,
         "split_counts": {"tuning": len(tuning), "validation": len(val)},

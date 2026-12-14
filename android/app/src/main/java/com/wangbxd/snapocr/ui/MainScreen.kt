@@ -109,6 +109,10 @@ import com.wangbxd.snapocr.model.TextReplacementStyle
 import com.wangbxd.snapocr.service.AIProviderStore
 import com.wangbxd.snapocr.service.AIServiceClient
 import com.wangbxd.snapocr.service.AuthManager
+import com.wangbxd.snapocr.service.EvalSceneTag
+import com.wangbxd.snapocr.service.EvalSampleService
+import com.wangbxd.snapocr.service.EvalSampleOutcome
+import com.wangbxd.snapocr.service.AIImageTextEditor
 import com.wangbxd.snapocr.service.EditFeedback
 import com.wangbxd.snapocr.service.EditFeedbackLog
 import com.wangbxd.snapocr.service.EditFeedbackOutcome
@@ -129,7 +133,8 @@ private data class WorkspaceEdit(
     val analyzeStyle: Boolean,
     val backupConfig: AIProviderConfig?,
     val aiConfig: AIProviderConfig,
-    val useAIFallback: Boolean
+    val useAIFallback: Boolean,
+    val scene: EvalSceneTag
 )
 
 private data class WorkspaceEditReview(
@@ -215,6 +220,7 @@ fun MainScreen(
 
     var wholeImageSource by remember { mutableStateOf<Bitmap?>(null) }
     var editingBlock by remember { mutableStateOf<RecognizedTextBlock?>(null) }
+    var retryScene by remember { mutableStateOf<EvalSceneTag?>(null) }
     var retryAI by remember { mutableStateOf(false) }
     var initialEditText by remember { mutableStateOf<String?>(null) }
     var showAISettings by remember { mutableStateOf(false) }
@@ -249,7 +255,7 @@ fun MainScreen(
                     if (key.isBlank() || candidate == config) null else candidate to key
                 }
                 return AIServiceClient.editImage(source, edit.block, edit.newText, config, aiStore.getApiKey(config.provider),
-                    edit.analyzeStyle, backup, styleInstruction,
+                    edit.analyzeStyle, backup, styleInstruction, scene = edit.scene,
                     onModelUsed = { used ->
                         feedback = feedback.copy(provider = used.provider.displayName, model = used.imageEditModel)
                     }
@@ -296,6 +302,7 @@ fun MainScreen(
                     toast("修图失败：${error.message}")
                     if (feedback.engine == "AI") {
                         initialEditText = edit.newText
+                        retryScene = edit.scene
                         retryAI = true
                         editingBlock = edit.block
                     }
@@ -882,27 +889,33 @@ fun MainScreen(
                 sourceBitmap = bmp,
                 block = block,
                 aiStore = aiStore,
-                onDismiss = { editingBlock = null; initialEditText = null; retryAI = false },
+                onDismiss = { editingBlock = null; initialEditText = null; retryAI = false; retryScene = null },
                 onOpenAISettings = { showAISettings = true },
                 onOpenGuide = { guideProvider = aiStore.selectedProvider },
                 initialText = initialEditText,
                 preferences = editPreferences,
                 startInAI = retryAI,
-                onApply = { newText, style, editMode, analyzeStyle, backupConfig, config, useAIFallback ->
+                inferredScene = remember(textBlocks) {
+                    EvalSceneTag.inferTextScene(textBlocks.joinToString("\n") { it.currentText })
+                },
+                initialScene = retryScene,
+                onApply = { newText, style, editMode, analyzeStyle, backupConfig, config, useAIFallback, scene ->
+                    retryScene = null
                     editingBlock = null
                     initialEditText = null
                     retryAI = false
-                    runEdit(bmp, WorkspaceEdit(block, newText, style, editMode, analyzeStyle, backupConfig, config, useAIFallback))
+                    runEdit(bmp, WorkspaceEdit(block, newText, style, editMode, analyzeStyle, backupConfig, config, useAIFallback, scene))
                 }
             )
         }
     }
 
     editReview?.let { review ->
-        EditReviewDialog(review, onContinue = { wholeImageSource = review.candidate }, onRetryModel = {
+        EditReviewDialog(review, authManager, onContinue = { wholeImageSource = review.candidate }, onRetryModel = {
             editReview = null
             initialEditText = review.request.newText
             retryAI = true
+            retryScene = review.request.scene
             editingBlock = review.request.block
         }) { outcome, instruction ->
             editReview = null
@@ -919,6 +932,7 @@ fun MainScreen(
                     toast("已替换为「${review.request.newText}」")
                 } else if (outcome == EditFeedbackOutcome.MANUAL_ADJUSTMENT) {
                     initialEditText = review.request.newText
+                    retryScene = review.request.scene
                     editingBlock = review.request.block
                 } else if (outcome == EditFeedbackOutcome.STYLE_MISMATCH && instruction.isNotBlank()) {
                     runEdit(review.source, review.request, instruction)
@@ -982,10 +996,30 @@ fun MainScreen(
 @Composable
 private fun EditReviewDialog(
     review: WorkspaceEditReview,
+    authManager: AuthManager,
     onContinue: () -> Unit,
     onRetryModel: () -> Unit,
     onComplete: (EditFeedbackOutcome, String) -> Unit
 ) {
+    val invite by EvalSampleService.inviteStatus.collectAsState()
+    var contributing by remember(review.feedback.id) { mutableStateOf(false) }
+    val request = review.request
+    if (contributing && invite.invited) {
+        EvalContributionDialog(
+            authManager = authManager,
+            sourceCrop = remember(review.feedback.id) { AIImageTextEditor.minimalCrop(review.source, request.block) },
+            resultCrop = remember(review.feedback.id) { AIImageTextEditor.minimalCrop(review.candidate, request.block) },
+            originalText = request.block.currentText,
+            targetText = request.newText,
+            engineUsed = if (review.feedback.engine == "AI") "ai" else "local",
+            provider = review.feedback.provider.orEmpty(),
+            model = review.feedback.model.orEmpty(),
+            defaultScene = request.scene,
+            defaultOutcome = if (review.feedback.ocr == "unreadable") EvalSampleOutcome.WRONG_TEXT else EvalSampleOutcome.SUCCESS,
+            onDismiss = { contributing = false }
+        )
+        return
+    }
     var showOriginal by remember(review.feedback.id) { mutableStateOf(false) }
     var adjustingStyle by remember(review.feedback.id) { mutableStateOf(false) }
     var instruction by remember(review.feedback.id) { mutableStateOf("") }
@@ -1006,6 +1040,11 @@ private fun EditReviewDialog(
                     Text(if (showOriginal) "查看改后" else "对比原图")
                 }
                 Text("目标文字：${review.request.newText}")
+                if (invite.invited) {
+                    TextButton(onClick = { contributing = true }) {
+                        Text("贡献脱敏案例 · ${request.scene.displayName}")
+                    }
+                }
                 TextButton(onClick = {
                     onComplete(EditFeedbackOutcome.CONFIRMED, "")
                     onContinue()

@@ -1,0 +1,69 @@
+import json
+import unittest
+from unittest.mock import patch, MagicMock
+
+import auto_tune as tune
+
+
+class BatchTests(unittest.TestCase):
+    def run_batch(self, count=37, lost=0, **options):
+        rows = [[str(i), "photo_global", "", "", "ai", "", "", "failed", "", "src", "res", []]
+                for i in range(count)]
+        self.approved = []
+        self.commits = []
+        self.report = {}
+        def execute(sql, **params):
+            if "select id::text" in sql:
+                return rows
+            if "select version," in sql:
+                return [["base", "1.0", {"scenes": {}}]]
+            if "select version from" in sql:
+                return [["base"]]
+            if "for update" in sql:
+                return [[i] for i in params["ids"][lost:]]
+            if "insert into public.snapocr_agent_upgrade_logs" in sql:
+                self.report = json.loads(params["diff"])
+            if "update public.snapocr_eval_samples" in sql:
+                self.approved.append(params["sid"])
+            if sql in ("rollback", "commit"):
+                self.commits.append(sql)
+        with patch("pg8000.native.Connection") as connect:
+            connect.return_value.run.side_effect = execute
+            return tune.run_auto_tune("postgresql://localhost/test", **options)
+
+    def test_batch_boundary(self):
+        result = self.run_batch()
+        self.assertEqual(self.approved, list(map(str, range(30))))
+        self.assertEqual(self.commits, ["commit"])
+        self.assertEqual(result["analysis"], self.report["analysis"])
+        info = result["analysis"]["photo_global"]
+        self.assertEqual((info["path"], info["remaining"], info["images"]), ("rules", 7, 0))
+        self.assertEqual(self.run_batch(31)["consumed_sample_count"], 26)
+        self.assertTrue(self.run_batch(dry_run=True)["dry_run"])
+        self.assertEqual(self.approved, [])
+        self.assertFalse(self.run_batch(4)["triggered"])
+        self.assertEqual(self.run_batch(5)["consumed_sample_count"], 5)
+
+    def test_withdrawn_or_concurrent_commit(self):
+        for lost in (1, 5):
+            self.assertFalse(self.run_batch(5, lost)["triggered"])
+            self.assertEqual(self.approved, [])
+            self.assertEqual(self.commits, ["rollback"])
+
+    def test_missing_images_and_fallback(self):
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps({
+            "choices": [{"message": {"content": json.dumps(tune.photo_baseline("photo_global"))}}]
+        }).encode()
+        for image, expected in [(None, 0), ("data:image/png;base64,AA==", 10)]:
+            with patch.object(tune, "download_eval_crop_data_url", return_value=image), \
+                 patch.object(tune.urllib.request, "urlopen", return_value=response):
+                info = self.run_batch(dashscope_api_key="stub", supabase_url="stub",
+                                      supabase_service_role_key="stub")["analysis"]["photo_global"]
+                self.assertEqual(info["images"], expected)
+                self.assertEqual(info["visual_samples"], expected // 2)
+                self.assertEqual(info["path"], "dashscope_vision" if image else "dashscope_text")
+        with patch.object(tune.urllib.request, "urlopen", side_effect=[TimeoutError(), response]):
+            info = self.run_batch(dashscope_api_key="stub", deepseek_api_key="stub")["analysis"]["photo_global"]
+            self.assertEqual(info["path"], "deepseek_text")
+            self.assertEqual(info["images"], 0)

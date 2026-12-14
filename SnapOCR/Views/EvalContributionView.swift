@@ -129,7 +129,7 @@ struct EvalContributionSheet: View {
 
                 Section("2. 标注场景与效果") {
                     Picker("场景分类", selection: $sceneTag) {
-                        ForEach(EvalSceneTag.allCases.filter { defaultScene.isPhoto ? $0 == defaultScene : !$0.isPhoto }) { tag in
+                        ForEach(EvalSceneTag.allCases.filter { defaultScene.isPhoto || defaultScene == .translation ? $0 == defaultScene : EvalSceneTag.textScenes.contains($0) }) { tag in
                             Text(tag.displayName).tag(tag)
                         }
                     }

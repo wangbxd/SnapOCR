@@ -254,7 +254,7 @@ d:\app\
 
 ## 7. 待处理事项与下一阶段交接（Pending / Next）
 
-**双 Agent 长期入口**　凡涉及文字或图片 Agent 的升级、排查、评测、贡献、策略发布与回滚，先读 [双 Agent 升级与维护手册](docs/AGENT-UPGRADE.md)。每次变更同步维护手册中的现状、验收证据、升级记录和下一步，再更新对应版本方案。下一阶段见 [V0.7.2 规划](docs/V0.7.2-plan.md)，尚未实施。
+**双 Agent 长期入口**　凡涉及文字或图片 Agent 的升级、排查、评测、贡献、策略发布与回滚，先读 [双 Agent 升级与维护手册](docs/AGENT-UPGRADE.md)。每次变更同步维护手册中的现状、验收证据、升级记录和下一步，再更新对应版本方案。当前开发分支 V0.7.2，见 [V0.7.2 方案与交接](docs/V0.7.2-plan.md)。
 
 **正式发布基线 `v0.7.1`（`1.6.1` / `23`）**。后续开发从远端 `main` 切独立版本分支，先读[图片编辑与 Agent 扩展方案](docs/V0.7.1-plan.md)。接手时核对分支和 CI，按方案第 7 至 10 节进行真机、多轮改图、受邀贡献和模型验收。文档扫描交接见 [V0.7.0 方案](docs/V0.7.0-plan.md) 与 [V0.7.0 交接指南](docs/V0.7.0-handoff.md)。
 
@@ -262,7 +262,7 @@ d:\app\
 
 **后台风格核验维护**。V0.5.1 的初始 OpenCV 版本与升级验收见[方案的依赖维护要求](docs/V0.5.1-plan.md#依赖维护与升级)。后续维护先核对实际后台依赖文件和最近通过的评测报告。更新依赖时同步记录版本、固定样本验证结果和回退版本，让后续开发会话能复现评分基线。
 
-1. **【持续维护】共享 Agent**　受邀贡献、定时调优、灰度和双端拉取已实现。优先修复样本处理范围与改字场景路由，再接入对照评测。历史个人偏好见 [V0.5.1 计划](docs/V0.5.1-plan.md) 与 [开发交接](docs/V0.5.1-handoff.md)。按字子集化字体下发与 VIP 次数包留作后续迭代。
+1. **【持续维护】共享 Agent**　受邀贡献、定时调优、灰度和双端拉取已实现。V0.7.2 已在分支实现分批处理、改字场景路由及离线配对检查，待真机和真实模型验证。历史个人偏好见 [V0.5.1 计划](docs/V0.5.1-plan.md) 与 [开发交接](docs/V0.5.1-handoff.md)。按字子集化字体下发与 VIP 次数包留作后续迭代。
 2. **【待处理】iPhone 原生「通过 Apple 登录（Sign in with Apple / 刷 Face ID 直登）」**：
    - **现状与卡点**：`Sign in with Apple` 强制要求付费 **\$99/年 Apple Developer 正式开发者账号**签名权限（`com.apple.developer.applesignin`），当前 Windows + Sideloadly 免费个人 Apple ID 无法签入（强加会在真机报 `Error 1000`）。
    - **后续动作**：待购买正式 Apple Developer 账号并准备上架 App Store 时，在 Xcode 开启 `Sign in with Apple` Capability，并在 Supabase `Auth → Providers → Apple` 填入配置即可对接。

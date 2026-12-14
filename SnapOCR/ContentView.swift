@@ -831,6 +831,7 @@ struct OCRWorkspaceView: View {
                     aiStore: aiStore,
                     initialText: initialEditText,
                     preferences: AuthManager.shared.availableEditPreferences,
+                    inferredScene: EvalSceneTag.inferTextScene(textBlocks.map(\.currentText).joined(separator: "\n")),
                     wholeImageOnly: wholeImageEditor
                 ) { newText, editedImage, feedback in
                     applySheetResult(newText, image: editedImage, source: activeImg, block: block, feedback: feedback)

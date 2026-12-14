@@ -8,6 +8,8 @@ struct ImageEditRevision: Identifiable {
     let instruction: String
     let feedback: EditFeedbackRecord
     let notice: String?
+    var scene: EvalSceneTag? = nil
+    var editSession: UUID? = nil
 
     var operation: String {
         if feedback.engine == "本地" { return "本地改字" }
@@ -23,6 +25,21 @@ struct TextEditSheet: View {
     @ObservedObject var aiStore: AIProviderStore
     let onApplyResult: (String?, UIImage, EditFeedbackRecord) -> Void
     private let wholeImageOnly: Bool
+    private let inferredScene: EvalSceneTag
+    @State private var sceneOverride: EvalSceneTag?
+    @State private var editSession = UUID()
+    private var textScene: EvalSceneTag { sceneOverride ?? inferredScene }
+
+    private var scenePicker: some View {
+        Picker("改字场景", selection: $sceneOverride) {
+            Text("自动 · \(inferredScene.displayName)").tag(nil as EvalSceneTag?)
+            ForEach(EvalSceneTag.textScenes) { scene in
+                Text(scene.displayName).tag(Optional(scene))
+            }
+        }
+        .pickerStyle(.menu)
+        .disabled(isRunningAI || isPreparingLocal)
+    }
 
     private enum Input: Hashable { case replacement, instruction }
     @FocusState private var focusedInput: Input?
@@ -100,6 +117,7 @@ struct TextEditSheet: View {
         aiStore: AIProviderStore,
         initialText: String? = nil,
         preferences: PersonalEditPreferences? = nil,
+        inferredScene: EvalSceneTag? = nil,
         wholeImageOnly: Bool = false,
         onApplyResult: @escaping (String?, UIImage, EditFeedbackRecord) -> Void
     ) {
@@ -108,6 +126,7 @@ struct TextEditSheet: View {
         self._revisions = revisions
         self.block = block
         self.aiStore = aiStore
+        self.inferredScene = inferredScene ?? EvalSceneTag.inferTextScene(block.currentText)
         self.wholeImageOnly = wholeImageOnly
         self.onApplyResult = onApplyResult
         let selected = preferences?.provider ?? aiStore.selectedProvider
@@ -290,11 +309,11 @@ struct TextEditSheet: View {
                     sourceCrop: srcCrop,
                     resultCrop: resCrop,
                     originalText: block.currentText,
-                    targetText: newText,
-                    engineUsed: engineMode == .ai ? "ai" : "local",
-                    provider: activeProvider.rawValue,
-                    model: activeEditConfig.imageEditModel,
-                    defaultScene: .document,
+                    targetText: revision?.replacement ?? newText,
+                    engineUsed: revision?.feedback.engine == "AI" ? "ai" : "local",
+                    provider: revision?.feedback.provider ?? "",
+                    model: revision?.feedback.model ?? "",
+                    defaultScene: revision?.scene ?? textScene,
                     defaultOutcome: aiErrorMessage != nil ? .failed : (aiNoticeMessage != nil ? .wrongText : .success),
                     sessionHistory: historySteps
                 )
@@ -402,7 +421,7 @@ struct TextEditSheet: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(Color.orange.opacity(0.1))
-        } else if revision != nil && evalService.inviteStatus.invited && !wholeImage {
+        } else if revision?.editSession == editSession && revision?.replacement != nil && evalService.inviteStatus.invited && !wholeImage {
             HStack(spacing: 6) {
                 Image(systemName: "checkmark.seal.fill")
                     .foregroundStyle(Color.teal)
@@ -473,6 +492,7 @@ struct TextEditSheet: View {
                             .disabled(isRunningAI || isPreparingLocal)
                         }
 
+                        if engineMode == .local || !wholeImage { scenePicker }
                         if engineMode == .local {
                             if let localFallbackProvider {
                                 Toggle("本地核验失败时用 AI 兜底", isOn: $useAIFallback)
@@ -712,7 +732,7 @@ struct TextEditSheet: View {
                     }
                 }
                 let result = ImageEditRevision(image: image, replacement: text, instruction: "",
-                                               feedback: feedback, notice: nil)
+                                               feedback: feedback, notice: nil, scene: textScene, editSession: editSession)
                 revisions.append(result)
                 if continueWithAI {
                     selectedRevision = result.id
@@ -756,6 +776,7 @@ struct TextEditSheet: View {
         aiErrorMessage = nil
         aiProgressText = "正在调用 \(activeProvider.displayName) 重绘…"
 
+        let requestScene = textScene
         let isWholeImage = wholeImage
         let base = last?.image ?? (isWholeImage ? selectedBase : sourceImage)
         let config = activeEditConfig
@@ -775,7 +796,8 @@ struct TextEditSheet: View {
             feedback.milliseconds = Int(duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000)
             feedback.ocr = ocr
             let result = ImageEditRevision(image: image, replacement: isWholeImage ? nil : replacement,
-                                  instruction: instruction, feedback: feedback, notice: notice)
+                                  instruction: instruction, feedback: feedback, notice: notice,
+                                  scene: requestScene, editSession: editSession)
             revisions.append(result)
             selectedRevision = result.id
             isUsingOriginal = false
@@ -785,6 +807,7 @@ struct TextEditSheet: View {
 
         let editor = AIImageTextEditor(
             store: aiStore,
+            scene: requestScene,
             analyzeStyle: analyzeStyle,
             fallbackConfig: backup,
             configOverride: config,

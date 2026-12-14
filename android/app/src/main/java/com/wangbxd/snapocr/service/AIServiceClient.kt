@@ -270,6 +270,7 @@ object AIServiceClient {
         analyzeStyle: Boolean,
         backup: Pair<AIProviderConfig, String>?,
         styleInstruction: String = "",
+        scene: EvalSceneTag = EvalSceneTag.inferTextScene(target.currentText),
         onModelUsed: (AIProviderConfig) -> Unit = {},
         onProgress: (String) -> Unit
     ): Bitmap = withContext(Dispatchers.IO) {
@@ -281,7 +282,7 @@ object AIServiceClient {
         if (target.currentText == newText) return@withContext image
         suspend fun progress(message: String) = withContext(Dispatchers.Main) { onProgress(message) }
         progress("裁剪文字与相邻字形…")
-        val editor = AIImageTextEditor(image, target, newText)
+        val editor = AIImageTextEditor(image, target, newText, AgentPolicyStore.latestPolicy(scene))
         val reference = editor.reference(image)
         var prompt = editor.prompt
         if (analyzeStyle) {

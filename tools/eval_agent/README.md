@@ -43,3 +43,7 @@ python -m unittest discover -s tools/eval_agent -p "test_*.py" -v
   - 若在 GitHub Secrets 配置了 `DEEPSEEK_API_KEY`，则调用 `deepseek-chat`（仅发送脱敏文本摘要，不发图片）归纳共性问题并生成候选场景策略 JSON；
   - 若未配置 Key，则自动降级为内置零成本规则调优。
 - 严格通过白名单与范围校验后写入 `snapocr_agent_policies`，**默认发布到 `canary_invited`（受邀灰度）**（绝不跳过人工验证直接覆盖 `production`）。
+
+## V0.7.2 离线对照输入
+
+运行完整单测需要安装 pg8000 和 requirements.txt。两份清单使用相同且唯一的 sample_id 配对，若生成记录 ID 不同则另传共同的 pair_id。仅使用获授权、独立留出的 approved 验收样本。原图字节、场景、编辑框、原文与目标必须一致。若提供 model、parameters、instruction、mask_hash，也必须相同。缺失可选字段时工具无法证明模型和参数一致，人工验收需补查。输出 verified_pairs。报告中的 split_counts 仅描述分组，实际评分使用传入的整份固定验收集。禁止将调优集混入。此工具不会请求模型或发布策略。

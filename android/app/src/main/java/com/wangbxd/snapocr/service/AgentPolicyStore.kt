@@ -35,6 +35,19 @@ enum class EvalSceneTag(val rawValue: String, val displayName: String) {
     }
 
     companion object {
+        val textScenes = listOf(DOCUMENT, EMBOSSED, CURVED_PACK, RECEIPT, SIGNAGE)
+
+        fun inferTextScene(text: String): EvalSceneTag {
+            val clues = mapOf(
+                RECEIPT to listOf("收银员", "实付金额", "找零", "交易流水", "小票编号"),
+                CURVED_PACK to listOf("净含量", "配料表", "营养成分表", "瓶身"),
+                EMBOSSED to listOf("钢印", "压印编号", "浮雕"),
+                SIGNAGE to listOf("营业时间", "欢迎光临", "门店招牌")
+            )
+            return clues.filterValues { words -> words.any { text.contains(it) } }
+                .keys.singleOrNull() ?: DOCUMENT
+        }
+
         fun fromRaw(raw: String): EvalSceneTag? = entries.firstOrNull { it.rawValue == raw }
     }
 }

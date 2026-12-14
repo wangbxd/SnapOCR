@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 # Local brush feedback is kept for manual review, outside model prompt tuning.
+BATCH_SIZE = 30
 PHOTO_PROMPTS = {
     "photo_remove": "清除目标及残影，延续周围纹理、光照和透视。",
     "photo_replace": "按要求替换目标，保持比例、阴影和边缘自然。",
@@ -208,7 +209,7 @@ def build_multimodal_user_content(
             "user_note": s.style_note[:160],
             "session_history": sanitize_session_history(s.session_history),
         }
-        for idx, s in enumerate(samples[:30])
+        for idx, s in enumerate(samples[:BATCH_SIZE])
     ]
 
     text_payload = json.dumps(
@@ -232,7 +233,7 @@ def build_multimodal_user_content(
 
     attached_images = 0
     if supabase_url and service_role_key:
-        for idx, s in enumerate(samples[:max_visual_pairs]):
+        for idx, s in enumerate(samples[:BATCH_SIZE][:max_visual_pairs]):
             src_url = download_eval_crop_data_url(supabase_url, service_role_key, s.source_crop_path)
             res_url = download_eval_crop_data_url(supabase_url, service_role_key, s.result_crop_path)
             if src_url or res_url:
@@ -263,6 +264,7 @@ def call_openai_compat_tune_scene(
     supabase_url: str = "",
     service_role_key: str = "",
     enable_vision: bool = True,
+    evidence: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Call DashScope Qwen-VL-Max (multimodal) or DeepSeek (text) to propose tuned scene JSON."""
     system_prompt = (
@@ -337,6 +339,10 @@ def call_openai_compat_tune_scene(
         raise ValueError("Model response is not a JSON object")
 
     sanitized = sanitize_scene_policy(proposal, baseline)
+    if evidence is not None:
+        visual = sum(item["type"] == "text" for item in user_content[1:]) if img_count else 0
+        evidence.update(path=provider_label + ("_vision" if img_count else "_text"),
+                        images=img_count, visual_samples=visual, pairs=img_count - visual)
     mode_tag = f"{provider_label}:{model}:vision({img_count}imgs)" if img_count > 0 else f"{provider_label}:{model}:text"
     summary = str(proposal.get("summary", f"Auto-tuned {scene_tag} from {len(samples)} samples")).strip()
     return sanitized, f"[{mode_tag}] {summary[:220]}"
@@ -378,6 +384,8 @@ def run_auto_tune(
 ) -> dict[str, Any]:
     import pg8000.native
 
+    if min_samples < 1:
+        raise ValueError("min_samples must be positive")
     if target_stage not in {"draft", "canary_invited"}:
         raise ValueError("Auto-tune may only publish to 'draft' or 'canary_invited', never directly to 'production'.")
 
@@ -394,7 +402,7 @@ def run_auto_tune(
                    coalesce(result_crop_path, ''), coalesce(session_history, '[]'::jsonb)
             from public.snapocr_eval_samples
             where status = 'pending_review'
-            order by created_at asc
+            order by created_at asc, id asc
             """
         )
         by_scene: dict[str, list[PendingSample]] = {}
@@ -444,13 +452,22 @@ def run_auto_tune(
         summaries: list[str] = []
         consumed_ids: list[str] = []
 
-        for scene_tag, samples in sorted(eligible.items()):
+        analysis: dict[str, dict[str, Any]] = {}
+        for scene_tag, pending in sorted(eligible.items()):
+            # Leave overflow pending for later runs. Avoid stranding a short final batch.
+            limit = BATCH_SIZE
+            if BATCH_SIZE < len(pending) < BATCH_SIZE + min_samples and len(pending) >= 2 * min_samples:
+                limit = len(pending) - min_samples
+            samples = pending[:limit]
             if scene_tag in PHOTO_PROMPTS:
                 scenes_map.setdefault(scene_tag, photo_baseline(scene_tag))
             baseline_scene = scenes_map.get(scene_tag)
             if not isinstance(baseline_scene, dict):
                 continue
 
+            evidence = dict(path="rules", images=0, visual_samples=0, pairs=0,
+                            selected=len(samples), remaining=len(pending) - len(samples))
+            analysis[scene_tag] = evidence
             tuned_scene: dict[str, Any] | None = None
             summary = ""
 
@@ -466,7 +483,7 @@ def run_auto_tune(
                         provider_label="dashscope",
                         supabase_url=supabase_url,
                         service_role_key=supabase_service_role_key,
-                        enable_vision=True,
+                        enable_vision=True, evidence=evidence,
                     )
                 except Exception as exc:
                     summary = f"(DashScope fallback: {type(exc).__name__})"
@@ -481,7 +498,7 @@ def run_auto_tune(
                         base_url=deepseek_base_url,
                         model=deepseek_model,
                         provider_label="deepseek",
-                        enable_vision=False,
+                        enable_vision=False, evidence=evidence,
                     )
                     summary = f"{ds_summary} {summary}".strip()
                 except Exception as exc:
@@ -497,6 +514,8 @@ def run_auto_tune(
             summaries.append(summary)
             consumed_ids.extend(s.sample_id for s in samples)
 
+        if not consumed_ids:
+            return {"triggered": False, "reason": "No eligible scene has a baseline"}
         existing_versions = {r[0] for r in conn.run("select version from public.snapocr_agent_policies")}
         candidate_version = next_policy_version(existing_versions)
         notes = " | ".join(summaries)[:490]
@@ -533,12 +552,13 @@ def run_auto_tune(
             diff_payload = {
                 "baseline_version": base_version,
                 "candidate_version": candidate_version,
+                "analysis": analysis,
                 "tuned_scenes": {
                     tag: {
                         "before": base_policy_json.get("scenes", {}).get(tag, {}),
                         "after": scenes_map.get(tag, {}),
                     }
-                    for tag in sorted(eligible.keys())
+                    for tag in sorted(analysis)
                 },
             }
             conn.run(
@@ -570,7 +590,7 @@ def run_auto_tune(
                 base_ver=base_version,
                 cand_ver=candidate_version,
                 stage=target_stage,
-                scenes=sorted(eligible.keys()),
+                scenes=sorted(analysis),
                 cnt=len(consumed_ids),
                 summary=notes,
                 diff=json.dumps(diff_payload, ensure_ascii=False),
@@ -589,7 +609,8 @@ def run_auto_tune(
             "baseline_version": base_version,
             "candidate_version": candidate_version,
             "rollout_stage": target_stage,
-            "tuned_scenes": sorted(eligible.keys()),
+            "tuned_scenes": sorted(analysis),
+            "analysis": analysis,
             "consumed_sample_count": len(consumed_ids),
             "notes": notes,
         }
@@ -622,6 +643,7 @@ def main() -> None:
         supabase_service_role_key=os.getenv("SUPABASE_SERVICE_ROLE_KEY", ""),
         dry_run=args.dry_run,
     )
+    result.pop("notes", None)  # Never echo model-generated text in public CI logs.
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

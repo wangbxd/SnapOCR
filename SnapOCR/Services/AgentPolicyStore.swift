@@ -14,6 +14,20 @@ enum EvalSceneTag: String, CaseIterable, Identifiable, Codable {
     case photoGlobal = "photo_global"
     case photoLocal = "photo_local"
 
+    static let textScenes: [EvalSceneTag] = [.document, .embossed, .curvedPack, .receipt, .signage]
+
+    // Only use existing OCR. Conflicting signals stay on the document baseline.
+    static func inferTextScene(_ text: String) -> EvalSceneTag {
+        let clues: [(EvalSceneTag, [String])] = [
+            (.receipt, ["收银员", "实付金额", "找零", "交易流水", "小票编号"]),
+            (.curvedPack, ["净含量", "配料表", "营养成分表", "瓶身"]),
+            (.embossed, ["钢印", "压印编号", "浮雕"]),
+            (.signage, ["营业时间", "欢迎光临", "门店招牌"])
+        ]
+        let matches = clues.filter { item in item.1.contains { text.contains($0) } }
+        return matches.count == 1 ? matches[0].0 : .document
+    }
+
     var isPhoto: Bool { rawValue.hasPrefix("photo_") }
 
     var photoPrompt: String {

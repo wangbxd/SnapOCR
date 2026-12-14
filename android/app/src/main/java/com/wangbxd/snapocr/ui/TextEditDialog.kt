@@ -47,7 +47,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -64,7 +63,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -81,11 +79,7 @@ import com.wangbxd.snapocr.model.ReplacementTextAlignment
 import com.wangbxd.snapocr.model.TextReplacementStyle
 import com.wangbxd.snapocr.service.AIProviderStore
 import com.wangbxd.snapocr.service.recentImageModels
-import com.wangbxd.snapocr.service.AIImageTextEditor
 import com.wangbxd.snapocr.service.AIServiceClient
-import com.wangbxd.snapocr.service.AuthManager
-import com.wangbxd.snapocr.service.EvalSampleOutcome
-import com.wangbxd.snapocr.service.EvalSampleService
 import com.wangbxd.snapocr.service.EvalSceneTag
 import com.wangbxd.snapocr.service.EditFeedback
 import com.wangbxd.snapocr.service.ImageTextEditor
@@ -362,7 +356,9 @@ fun TextEditDialog(
     initialText: String? = null,
     preferences: PersonalEditPreferences? = null,
     startInAI: Boolean = false,
-    onApply: (String, TextReplacementStyle, ImageEditEngineMode, Boolean, AIProviderConfig?, AIProviderConfig, Boolean) -> Unit
+    inferredScene: EvalSceneTag,
+    initialScene: EvalSceneTag?,
+    onApply: (String, TextReplacementStyle, ImageEditEngineMode, Boolean, AIProviderConfig?, AIProviderConfig, Boolean, EvalSceneTag) -> Unit
 ) {
     var provider by remember { mutableStateOf(preferences?.provider ?: aiStore.selectedProvider) }
     var chosenLocalModel by remember { mutableStateOf(preferences?.model) }
@@ -372,6 +368,7 @@ fun TextEditDialog(
     } ?: saved.imageEditModel)
     val (modelOptions, refreshModels) = rememberImageModels(aiStore, provider)
     val hasKey = aiStore.getApiKey(provider).isNotBlank()
+    var sceneOverride by remember(block.id) { mutableStateOf(initialScene) }
     var newText by remember(block.id, initialText) { mutableStateOf(initialText ?: block.currentText) }
     var engineMode by remember {
         mutableStateOf(if (startInAI || (initialText == null && preferences?.preferAI == true && hasKey)) ImageEditEngineMode.AI
@@ -426,7 +423,7 @@ fun TextEditDialog(
                             onClick = {
                                 val chosenConfig = if (engineMode == ImageEditEngineMode.LOCAL && verifyWithAI &&
                                     effectiveProvider != null && effectiveProvider != provider) aiStore.getConfig(effectiveProvider) else config
-                                onApply(newText, style, engineMode, analyzeStyle, backupConfig, chosenConfig, verifyWithAI)
+                                onApply(newText, style, engineMode, analyzeStyle, backupConfig, chosenConfig, verifyWithAI, sceneOverride ?: inferredScene)
                             },
                             enabled = newText.trim().isNotEmpty(),
                             modifier = Modifier.padding(end = 8.dp)
@@ -567,6 +564,12 @@ fun TextEditDialog(
                         }
                     }
 
+                    val autoScene = "自动 · " + inferredScene.displayName
+                    EditModelMenu("改字场景", sceneOverride?.displayName ?: autoScene,
+                        listOf(autoScene) + EvalSceneTag.textScenes.map { it.displayName }) { label ->
+                        sceneOverride = EvalSceneTag.textScenes.firstOrNull { it.displayName == label }
+                    }
+
                     if (engineMode == ImageEditEngineMode.AI) {
                         Column(
                             modifier = Modifier
@@ -615,35 +618,6 @@ fun TextEditDialog(
                                 OutlinedButton(onClick = onOpenGuide, modifier = Modifier.weight(1f)) {
                                     Text("获取教程", fontSize = 12.sp)
                                 }
-                            }
-                            val evalInvite by EvalSampleService.inviteStatus.collectAsState()
-                            var showEvalDialog by remember { mutableStateOf(false) }
-                            val localCtx = LocalContext.current
-                            if (evalInvite.invited) {
-                                OutlinedButton(
-                                    onClick = { showEvalDialog = true },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("贡献脱敏案例（仅局部裁剪）", fontSize = 12.sp)
-                                }
-                            }
-                            if (showEvalDialog) {
-                                val srcCrop = remember(sourceBitmap, block) { AIImageTextEditor.minimalCrop(sourceBitmap, block) }
-                                val resCrop = remember(previewBitmap, block) { previewBitmap?.let { AIImageTextEditor.minimalCrop(it, block) } }
-                                val authMgr = remember(localCtx) { AuthManager(localCtx) }
-                                EvalContributionDialog(
-                                    authManager = authMgr,
-                                    sourceCrop = srcCrop,
-                                    resultCrop = resCrop,
-                                    originalText = block.currentText,
-                                    targetText = newText,
-                                    engineUsed = "ai",
-                                    provider = provider.name.lowercase(),
-                                    model = config.imageEditModel,
-                                    defaultScene = EvalSceneTag.DOCUMENT,
-                                    defaultOutcome = EvalSampleOutcome.SUCCESS,
-                                    onDismiss = { showEvalDialog = false }
-                                )
                             }
                         }
                     } else {
