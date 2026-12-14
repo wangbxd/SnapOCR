@@ -139,7 +139,7 @@ data class EvalSampleRecord(
     val outcomeDisplayName: String get() = EvalSampleOutcome.fromRaw(outcome)?.displayName ?: outcome
     val statusDisplayName: String
         get() = when (status) {
-            "pending_review" -> "待审核"
+            "pending_review" -> "待学习队列"
             "approved" -> "已入评测集"
             "rejected" -> "未采纳"
             "withdrawn" -> "已撤回"
@@ -583,6 +583,71 @@ object EvalSampleService {
             payload.put("p_manifest_sha", manifestSha.trim())
         }
         return JSONObject(comparisonRequest(auth, "snapocr_admin_upsert_comparison_config", payload))
+    }
+
+    suspend fun adminQueryEvalSamples(
+        auth: AuthManager,
+        scene: String? = null,
+        userQuery: String? = null,
+        status: String? = null,
+        fromIso: String? = null,
+        toIso: String? = null,
+        limit: Int = 80
+    ): JSONArray {
+        val payload = JSONObject().put("p_limit", limit)
+        if (!scene.isNullOrBlank() && scene != "all") payload.put("p_scene", scene)
+        if (!userQuery.isNullOrBlank()) payload.put("p_user_query", userQuery.trim())
+        if (!status.isNullOrBlank() && status != "all") payload.put("p_status", status)
+        if (!fromIso.isNullOrBlank()) payload.put("p_from_ts", fromIso)
+        if (!toIso.isNullOrBlank()) payload.put("p_to_ts", toIso)
+        return JSONArray(comparisonRequest(auth, "snapocr_admin_query_eval_samples", payload))
+    }
+
+    suspend fun adminFetchSampleBitmap(auth: AuthManager, path: String): Bitmap? = withContext(Dispatchers.IO) {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty()) return@withContext null
+        runCatching {
+            val (code, bytes) = auth.authorizedSupabaseDownloadBytes("/storage/v1/object/authenticated/eval-samples/$trimmed")
+            if (code in 200..299 && bytes.isNotEmpty()) android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) else null
+        }.getOrNull()
+    }
+
+    suspend fun adminGetQuotaConfig(auth: AuthManager): JSONObject =
+        JSONObject(comparisonRequest(auth, "snapocr_admin_get_quota_config", JSONObject()))
+
+    suspend fun adminUpdateQuotaConfig(
+        auth: AuthManager,
+        mode: String,
+        globalQuota: Int,
+        l1: Int,
+        l2: Int,
+        l3: Int
+    ): JSONObject {
+        val tiers = JSONObject().put("L1", l1).put("L2", l2).put("L3", l3)
+        return JSONObject(
+            comparisonRequest(
+                auth,
+                "snapocr_admin_update_quota_config",
+                JSONObject()
+                    .put("p_allocation_mode", mode)
+                    .put("p_global_quota", globalQuota)
+                    .put("p_tier_quotas", tiers)
+            )
+        )
+    }
+
+    suspend fun adminSetContributorTier(
+        auth: AuthManager,
+        userId: String,
+        tier: String,
+        customQuota: Int?
+    ): JSONObject {
+        val payload = JSONObject()
+            .put("p_user_id", userId)
+            .put("p_tier", tier)
+        if (customQuota != null && customQuota > 0) payload.put("p_custom_quota", customQuota)
+        else payload.put("p_custom_quota", JSONObject.NULL)
+        return JSONObject(comparisonRequest(auth, "snapocr_admin_set_contributor_tier", payload))
     }
 
     private suspend fun comparisonRequest(auth: AuthManager, rpc: String, payload: JSONObject): String {

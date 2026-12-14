@@ -243,7 +243,7 @@ struct EvalSampleRecord: Identifiable, Codable, Equatable {
 
     var statusDisplayName: String {
         switch status {
-        case "pending_review": return "待审核"
+        case "pending_review": return "待学习队列"
         case "approved": return "已入评测集"
         case "rejected": return "未采纳"
         case "withdrawn": return "已撤回"
@@ -828,6 +828,84 @@ extension EvalSampleService {
         return try decoder.decode([AdminComparisonConfigItem].self, from: data)
     }
 
+    func queryAdminEvalSamples(
+        scene: String?,
+        userQuery: String?,
+        status: String?,
+        fromDate: Date?,
+        toDate: Date?,
+        limit: Int = 80
+    ) async throws -> [AdminQueriedSample] {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        var body: [String: Any] = ["p_limit": limit]
+        if let scene, !scene.isEmpty, scene != "all" { body["p_scene"] = scene }
+        if let userQuery, !userQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["p_user_query"] = userQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let status, !status.isEmpty, status != "all" { body["p_status"] = status }
+        if let fromDate { body["p_from_ts"] = iso.string(from: fromDate) }
+        if let toDate { body["p_to_ts"] = iso.string(from: toDate) }
+        let data = try await comparisonRequest("snapocr_admin_query_eval_samples", body)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode([AdminQueriedSample].self, from: data)
+    }
+
+    func fetchAdminSampleImage(path: String) async -> UIImage? {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let user = AuthManager.shared.currentUser else { return nil }
+        do {
+            let (data, status) = try await AuthManager.shared.authorizedSupabaseRequest(
+                path: "/storage/v1/object/authenticated/eval-samples/\(trimmed)",
+                method: "GET",
+                body: nil,
+                contentType: nil,
+                extraHeaders: [:],
+                timeout: 25,
+                expectedUserID: user.id.lowercased()
+            )
+            guard (200..<300).contains(status) else { return nil }
+            return UIImage(data: data)
+        } catch {
+            return nil
+        }
+    }
+
+    func fetchAdminQuotaConfig() async throws -> AdminQuotaConfig {
+        let data = try await comparisonRequest("snapocr_admin_get_quota_config", [:])
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(AdminQuotaConfig.self, from: data)
+    }
+
+    func updateAdminQuotaConfig(mode: String, globalQuota: Int, tierQuotas: [String: Int]) async throws -> AdminQuotaConfig {
+        let data = try await comparisonRequest("snapocr_admin_update_quota_config", [
+            "p_allocation_mode": mode,
+            "p_global_quota": globalQuota,
+            "p_tier_quotas": tierQuotas
+        ])
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(AdminQuotaConfig.self, from: data)
+    }
+
+    func setAdminContributorTier(userId: String, tier: String, customQuota: Int?) async throws -> AdminQuotaConfig {
+        var payload: [String: Any] = [
+            "p_user_id": userId,
+            "p_tier": tier
+        ]
+        if let customQuota, customQuota > 0 {
+            payload["p_custom_quota"] = customQuota
+        } else {
+            payload["p_custom_quota"] = NSNull()
+        }
+        let data = try await comparisonRequest("snapocr_admin_set_contributor_tier", payload)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(AdminQuotaConfig.self, from: data)
+    }
+
     func upsertAdminComparisonConfig(
         agent: String,
         enabled: Bool,
@@ -1025,4 +1103,63 @@ struct AdminComparisonConfigItem: Decodable, Identifiable {
     let model: String
     let timeoutSeconds: Int
     var id: String { agent }
+}
+
+struct AdminQueriedSample: Decodable, Identifiable {
+    let id: String
+    let userId: String
+    let userEmail: String
+    let userNickname: String
+    let contributorTier: String
+    let sceneTag: String
+    let sourceCropPath: String
+    let resultCropPath: String?
+    let originalText: String
+    let targetText: String
+    let engineUsed: String
+    let provider: String
+    let model: String
+    let outcome: String
+    let styleNote: String
+    let status: String
+    let sessionHistory: [EvalSessionStep]?
+    let createdAt: String
+
+    var sceneDisplayName: String {
+        EvalSceneTag(rawValue: sceneTag)?.displayName ?? sceneTag
+    }
+
+    var outcomeDisplayName: String {
+        EvalSampleOutcome(rawValue: outcome)?.displayName ?? outcome
+    }
+
+    var statusDisplayName: String {
+        switch status {
+        case "pending_review": return "待学习队列"
+        case "approved": return "已入评测集"
+        case "rejected": return "未采纳"
+        case "withdrawn": return "已撤回"
+        default: return status
+        }
+    }
+}
+
+struct AdminContributorQuotaItem: Decodable, Identifiable {
+    let userId: String
+    let email: String
+    let nickname: String
+    let enabled: Bool
+    let contributorTier: String
+    let customQuotaOverride: Int?
+    let effectiveQuota: Int
+    let usedThisMonth: Int
+    var id: String { userId }
+}
+
+struct AdminQuotaConfig: Decodable {
+    let allocationMode: String
+    let globalQuota: Int
+    let tierQuotas: [String: Int]
+    let updatedAt: String?
+    let contributors: [AdminContributorQuotaItem]
 }

@@ -26,6 +26,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -45,6 +47,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
@@ -245,24 +248,53 @@ internal fun PhotoTranslationPanel(
         }
     }
 
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onCamera, enabled = !working) { Text("拍照") }
-            OutlinedButton(onClick = onGallery, enabled = !working) { Text("相册选图") }
-        }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         val display = if (showOriginal) image else result ?: image
-        display?.let {
-            Image(it.asImageBitmap(), if (showOriginal || result == null) "原图" else "译文覆盖图",
-                Modifier.fillMaxWidth().aspectRatio(it.width.toFloat() / it.height), contentScale = androidx.compose.ui.layout.ContentScale.FillWidth)
+        if (display != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onCamera, enabled = !working) { Text("拍照") }
+                OutlinedButton(onClick = onGallery, enabled = !working) { Text("相册选图") }
+            }
+            Image(display.asImageBitmap(), if (showOriginal || result == null) "原图" else "译文覆盖图",
+                Modifier.fillMaxWidth().aspectRatio(display.width.toFloat() / display.height), contentScale = androidx.compose.ui.layout.ContentScale.FillWidth)
+        } else {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("拍照或选图，全图智能翻译", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "支持离线双语对照与 AI 无痕译图写回原图",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = onCamera, enabled = !working, modifier = Modifier.weight(1f)) { Text("拍照译图") }
+                        OutlinedButton(onClick = onGallery, enabled = !working, modifier = Modifier.weight(1f)) { Text("相册选图") }
+                    }
+                }
+            }
         }
         if (result != null && !showOriginal && usedOfflineModel) {
             GoogleTranslationAttribution { showTranslationNotice = true }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(toChinese, { direction(true) }, { Text("英语 → 中文") }, enabled = !working)
-            FilterChip(!toChinese, { direction(false) }, { Text("中文 → 英语") }, enabled = !working)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+        ) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(toChinese, { direction(true) }, { Text("英语 → 中文") }, enabled = !working)
+                    FilterChip(!toChinese, { direction(false) }, { Text("中文 → 英语") }, enabled = !working)
+                }
+                Text("首次需联网下载语言包，下载后可离线翻译。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        Text("首次需联网下载语言包，下载后可离线翻译。", style = MaterialTheme.typography.bodySmall)
         if (recognizing) Text("正在识别全图文字…")
         else if (image != null && blocks.isEmpty()) Text("未识别到文字，可以重拍或换图。")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

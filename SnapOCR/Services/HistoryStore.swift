@@ -94,7 +94,16 @@ struct CloudWorkRow: Decodable, Identifiable {
     let recognized_text: String
     let edited_count: Int
     let image_path: String
+    let folder_name: String?
     let created_at: String
+
+    var normalizedFolder: String {
+        (folder_name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var displayFolder: String {
+        normalizedFolder.isEmpty ? "默认分组" : normalizedFolder
+    }
 
     var title: String {
         let firstLine = recognized_text.split(whereSeparator: { $0.isNewline }).first.map(String.init) ?? "图片记录"
@@ -113,6 +122,8 @@ final class HistoryStore: ObservableObject {
 
     @Published private var records: [HistoryRecord] = []
     @Published private var cloudWorks: [CloudWorkRow] = []
+    @Published var cloudThumbnails: [UUID: UIImage] = [:]
+    private var loadingThumbnails: Set<UUID> = []
 
     func localWorks(for accountID: String?) -> [HistoryRecord] {
         records.filter { $0.ownerUserID == nil || $0.ownerUserID?.lowercased() == accountID?.lowercased() }
@@ -120,6 +131,48 @@ final class HistoryStore: ObservableObject {
 
     func remoteWorks(for accountID: String?) -> [CloudWorkRow] {
         cloudWorks.filter { $0.user_id.lowercased() == accountID?.lowercased() }
+    }
+
+    func remoteFolders(for accountID: String?) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for work in remoteWorks(for: accountID) {
+            let folder = work.normalizedFolder
+            guard !folder.isEmpty else { continue }
+            let key = folder.lowercased()
+            if seen.insert(key).inserted {
+                result.append(folder)
+            }
+        }
+        return result.sorted()
+    }
+
+    func existingFolderMatch(named input: String, for accountID: String?) -> String? {
+        let cleaned = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleaned.isEmpty else { return nil }
+        return remoteFolders(for: accountID).first { $0.lowercased() == cleaned }
+    }
+
+    @MainActor
+    func loadCloudThumbnail(for work: CloudWorkRow) async {
+        if cloudThumbnails[work.id] != nil || loadingThumbnails.contains(work.id) { return }
+        if let local = records.first(where: { $0.id == work.id }), let img = loadImage(for: local) {
+            cloudThumbnails[work.id] = Self.downscaleIfNeeded(img, maxDimension: 320)
+            return
+        }
+        guard let user = AuthManager.shared.currentUser, user.isCloudVerified else { return }
+        let userID = user.id.lowercased()
+        guard work.user_id.lowercased() == userID else { return }
+        loadingThumbnails.insert(work.id)
+        defer { loadingThumbnails.remove(work.id) }
+        do {
+            let data = try await request("/storage/v1/object/authenticated/user-media/\(work.image_path)", userID: userID)
+            if let img = UIImage(data: data) {
+                cloudThumbnails[work.id] = Self.downscaleIfNeeded(img, maxDimension: 360)
+            }
+        } catch {
+            // Silent fail for individual thumbnail fetch; user can retry via refresh
+        }
     }
     @Published var isSyncingCloud: Bool = false
     @Published var cloudSyncStatus: String?
@@ -184,11 +237,14 @@ final class HistoryStore: ObservableObject {
     @MainActor
     func handleAccountChange(user: UserProfile?) {
         cloudWorks.removeAll { $0.user_id.lowercased() != user?.id.lowercased() }
+        cloudThumbnails = [:]
+        loadingThumbnails = []
         cloudSyncStatus = nil
     }
 
     @MainActor
-    func uploadSelected(_ selection: Set<UUID>) async {
+    func uploadSelected(_ selection: Set<UUID>, folderName: String = "") async {
+        let cleanedFolder = String(folderName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
         await performCloudAction { userID in
             let selected = self.localWorks(for: userID).filter { selection.contains($0.id) && !$0.isSyncedToCloud }
             var uploaded = 0
@@ -196,15 +252,16 @@ final class HistoryStore: ObservableObject {
             for record in selected {
                 guard AuthManager.shared.currentUser?.id.lowercased() == userID else { return "" }
                 do {
-                    try await self.upload(record, userID: userID)
+                    try await self.upload(record, userID: userID, folderName: cleanedFolder)
                     uploaded += 1
                 } catch {
                     lastError = error.localizedDescription
                     continue
                 }
             }
+            let folderSuffix = cleanedFolder.isEmpty ? "" : "（分组：\(cleanedFolder)）"
             if uploaded == selected.count {
-                return "已同步 \(uploaded) 项作品。"
+                return "已同步 \(uploaded) 项作品\(folderSuffix)。"
             }
             if let lastError, !lastError.isEmpty {
                 return "已同步 \(uploaded) 项，\(selected.count - uploaded) 项失败（\(lastError)），本地作品仍可重试。"
@@ -221,7 +278,7 @@ final class HistoryStore: ObservableObject {
             while true {
                 let offset = works.count
                 let data = try await self.request(
-                    "/rest/v1/snapocr_user_works?select=id,user_id,recognized_text,edited_count,image_path,created_at&user_id=eq.\(userID)&order=created_at.desc,id.asc&limit=\(pageSize)&offset=\(offset)",
+                    "/rest/v1/snapocr_user_works?select=id,user_id,recognized_text,edited_count,image_path,folder_name,created_at&user_id=eq.\(userID)&order=created_at.desc,id.asc&limit=\(pageSize)&offset=\(offset)",
                     userID: userID
                 )
                 let page = try JSONDecoder().decode([CloudWorkRow].self, from: data)
@@ -294,7 +351,7 @@ final class HistoryStore: ObservableObject {
     }
 
     @MainActor
-    private func upload(_ record: HistoryRecord, userID: String) async throws {
+    private func upload(_ record: HistoryRecord, userID: String, folderName: String = "") async throws {
         let id = record.id.uuidString.lowercased()
         let imagePath = "works/\(userID)/\(id).jpg"
         let data = try Data(contentsOf: directoryURL.appendingPathComponent(record.imageFilename))
@@ -305,10 +362,13 @@ final class HistoryStore: ObservableObject {
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let created = iso.string(from: record.createdAt)
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "id": id, "user_id": userID, "recognized_text": record.recognizedText,
             "edited_count": record.editedCount, "image_path": imagePath, "created_at": created
         ]
+        if !folderName.isEmpty {
+            payload["folder_name"] = folderName
+        }
         _ = try await request(
             "/rest/v1/snapocr_user_works", userID: userID, method: "POST",
             body: JSONSerialization.data(withJSONObject: payload),
@@ -319,9 +379,12 @@ final class HistoryStore: ObservableObject {
             records[index].cloudImagePath = imagePath
             persistIndex()
         }
+        if let img = UIImage(data: data) {
+            cloudThumbnails[record.id] = Self.downscaleIfNeeded(img, maxDimension: 360)
+        }
         cloudWorks.removeAll { $0.id == record.id }
         cloudWorks.insert(CloudWorkRow(id: record.id, user_id: userID, recognized_text: record.recognizedText,
-                                       edited_count: record.editedCount, image_path: imagePath, created_at: created), at: 0)
+                                       edited_count: record.editedCount, image_path: imagePath, folder_name: folderName, created_at: created), at: 0)
     }
 
     private enum GalleryCloudError: LocalizedError {

@@ -754,6 +754,8 @@ fun AdminConsoleDialog(
             ) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(selected = selectedTab == 3, onClick = { selectedTab = 3 }, label = { Text("学习中心", fontSize = 11.sp) })
+                    FilterChip(selected = selectedTab == 4, onClick = { selectedTab = 4 }, label = { Text("样本查询", fontSize = 11.sp) })
+                    FilterChip(selected = selectedTab == 5, onClick = { selectedTab = 5 }, label = { Text("配额管理", fontSize = 11.sp) })
                     FilterChip(selected = selectedTab == 0, onClick = { selectedTab = 0 }, label = { Text("贡献审批", fontSize = 11.sp) })
                     FilterChip(selected = selectedTab == 1, onClick = { selectedTab = 1 }, label = { Text("升级日志", fontSize = 11.sp) })
                     FilterChip(selected = selectedTab == 2, onClick = { selectedTab = 2 }, label = { Text("策略JSON", fontSize = 11.sp) })
@@ -768,6 +770,8 @@ fun AdminConsoleDialog(
                         Text("加载管理员数据…", fontSize = 12.sp)
                     }
                 } else when (selectedTab) {
+                    4 -> AdminSampleQueryPanel(authManager)
+                    5 -> AdminQuotaConfigPanel(authManager)
                     0 -> {
                         if (overview.requests.isEmpty()) {
                             Text("暂无贡献用户申请。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1754,4 +1758,254 @@ private fun AdminBackendAIConfigDialog(auth: AuthManager, close: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = close) { Text("关闭") } }
     )
+}
+
+@Composable
+private fun AdminSampleQueryPanel(authManager: AuthManager) {
+    val scope = rememberCoroutineScope()
+    var userQuery by remember { mutableStateOf("") }
+    var scene by remember { mutableStateOf("all") }
+    var status by remember { mutableStateOf("all") }
+    var daysBack by remember { mutableStateOf(0) } // 0=全部, 7=近7天, 30=近30天
+    var loading by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var items by remember { mutableStateOf<List<org.json.JSONObject>>(emptyList()) }
+    var detailItem by remember { mutableStateOf<org.json.JSONObject?>(null) }
+
+    fun query() {
+        loading = true
+        errorMsg = null
+        scope.launch {
+            val fromIso = if (daysBack > 0) {
+                val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+                cal.add(java.util.Calendar.DAY_OF_YEAR, -daysBack)
+                java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                }.format(cal.time)
+            } else null
+            runCatching {
+                val arr = EvalSampleService.adminQueryEvalSamples(
+                    auth = authManager,
+                    scene = scene,
+                    userQuery = userQuery,
+                    status = status,
+                    fromIso = fromIso
+                )
+                List(arr.length()) { idx -> arr.getJSONObject(idx) }
+            }.onSuccess { items = it }
+                .onFailure { errorMsg = it.message }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(Unit) { query() }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = userQuery,
+            onValueChange = { userQuery = it },
+            label = { Text("用户邮箱 / 昵称 / UUID（留空全查）", fontSize = 11.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(0 to "全部时间", 7 to "近7天", 30 to "近30天").forEach { (d, label) ->
+                FilterChip(selected = daysBack == d, onClick = { daysBack = d }, label = { Text(label, fontSize = 11.sp) })
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("all" to "全场景", "document" to "白底文档", "curved_pack" to "曲面包装", "receipt" to "小票", "photo_remove" to "AI消除", "photo_global" to "整图精修").forEach { (k, label) ->
+                FilterChip(selected = scene == k, onClick = { scene = k }, label = { Text(label, fontSize = 11.sp) })
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("all" to "全状态", "pending_review" to "待学习队列", "approved" to "已入评测集", "withdrawn" to "已撤回").forEach { (k, label) ->
+                FilterChip(selected = status == k, onClick = { status = k }, label = { Text(label, fontSize = 11.sp) })
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = !loading, onClick = { query() }) { Text("查询（${items.size}）", fontSize = 12.sp) }
+            OutlinedButton(enabled = !loading, onClick = {
+                userQuery = ""; scene = "all"; status = "all"; daysBack = 0; query()
+            }) { Text("重置全查", fontSize = 12.sp) }
+        }
+        errorMsg?.let { Text(it, fontSize = 11.sp, color = Color.Red) }
+        if (loading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+        items.forEach { obj ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable { detailItem = obj }
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("${obj.optString("scene_tag")} · ${obj.optString("outcome")}", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    Text(
+                        when (obj.optString("status")) {
+                            "pending_review" -> "待学习队列"
+                            "approved" -> "已入评测集"
+                            "withdrawn" -> "已撤回"
+                            else -> obj.optString("status")
+                        },
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Text("${obj.optString("user_nickname")} [${obj.optString("contributor_tier", "L1")}] · ${obj.optString("created_at").take(19)}", fontSize = 11.sp, color = Color.Gray)
+                val orig = obj.optString("original_text")
+                val tgt = obj.optString("target_text")
+                if (orig.isNotBlank() || tgt.isNotBlank()) {
+                    Text("「$orig」→「$tgt」", fontSize = 11.sp)
+                }
+            }
+        }
+    }
+
+    detailItem?.let { item ->
+        var srcBmp by remember(item) { mutableStateOf<Bitmap?>(null) }
+        var dstBmp by remember(item) { mutableStateOf<Bitmap?>(null) }
+        LaunchedEffect(item) {
+            srcBmp = EvalSampleService.adminFetchSampleBitmap(authManager, item.optString("source_crop_path"))
+            val resPath = item.optString("result_crop_path")
+            if (resPath.isNotBlank()) dstBmp = EvalSampleService.adminFetchSampleBitmap(authManager, resPath)
+        }
+        AlertDialog(
+            onDismissRequest = { detailItem = null },
+            title = { Text("贡献样本详情", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("用户：${item.optString("user_nickname")} (${item.optString("user_email")})", fontSize = 12.sp)
+                    Text("场景：${item.optString("scene_tag")} · 评价：${item.optString("outcome")}", fontSize = 12.sp)
+                    if (item.optString("style_note").isNotBlank()) Text("备注：${item.optString("style_note")}", fontSize = 12.sp)
+                    srcBmp?.let {
+                        Text("修改前（脱敏）", fontSize = 11.sp, color = Color.Gray)
+                        Image(it.asImageBitmap(), "修改前", Modifier.fillMaxWidth().height(150.dp), contentScale = ContentScale.Fit)
+                    }
+                    dstBmp?.let {
+                        Text("修改后（脱敏）", fontSize = 11.sp, color = Color.Gray)
+                        Image(it.asImageBitmap(), "修改后", Modifier.fillMaxWidth().height(150.dp), contentScale = ContentScale.Fit)
+                    }
+                    val hist = item.optJSONArray("session_history")
+                    if (hist != null && hist.length() > 0) {
+                        Text("多轮会话历史（${hist.length()} 轮）", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        for (i in 0 until hist.length()) {
+                            val s = hist.optJSONObject(i) ?: continue
+                            Text("第 ${s.optInt("step", i + 1)} 轮 · ${s.optString("operation")}：${s.optString("instruction")}", fontSize = 11.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { detailItem = null }) { Text("关闭") } }
+        )
+    }
+}
+
+@Composable
+private fun AdminQuotaConfigPanel(authManager: AuthManager) {
+    val scope = rememberCoroutineScope()
+    var mode by remember { mutableStateOf("global") }
+    var globalText by remember { mutableStateOf("200") }
+    var l1Text by remember { mutableStateOf("50") }
+    var l2Text by remember { mutableStateOf("150") }
+    var l3Text by remember { mutableStateOf("300") }
+    var contributors by remember { mutableStateOf<List<org.json.JSONObject>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var saving by remember { mutableStateOf(false) }
+    var infoMsg by remember { mutableStateOf<String?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun applyConfig(obj: org.json.JSONObject) {
+        mode = obj.optString("allocation_mode", "global")
+        globalText = obj.optInt("global_quota", 200).toString()
+        val tiers = obj.optJSONObject("tier_quotas")
+        l1Text = (tiers?.optInt("L1", 50) ?: 50).toString()
+        l2Text = (tiers?.optInt("L2", 150) ?: 150).toString()
+        l3Text = (tiers?.optInt("L3", 300) ?: 300).toString()
+        val arr = obj.optJSONArray("contributors")
+        contributors = if (arr != null) List(arr.length()) { arr.getJSONObject(it) } else emptyList()
+    }
+
+    LaunchedEffect(Unit) {
+        loading = true
+        runCatching { EvalSampleService.adminGetQuotaConfig(authManager) }
+            .onSuccess { applyConfig(it) }
+            .onFailure { errorMsg = it.message }
+        loading = false
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        infoMsg?.let { Text(it, fontSize = 11.sp, color = Color(0xFF16A34A)) }
+        errorMsg?.let { Text(it, fontSize = 11.sp, color = Color.Red) }
+        if (loading) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            return
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = mode == "global", onClick = { mode = "global" }, label = { Text("全员统一配额", fontSize = 11.sp) })
+            FilterChip(selected = mode == "tiered", onClick = { mode = "tiered" }, label = { Text("按级别分配", fontSize = 11.sp) })
+        }
+        if (mode == "global") {
+            OutlinedTextField(value = globalText, onValueChange = { globalText = it }, label = { Text("全员每月配额（1-10000）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        } else {
+            OutlinedTextField(value = l1Text, onValueChange = { l1Text = it }, label = { Text("L1 普通贡献者/月") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = l2Text, onValueChange = { l2Text = it }, label = { Text("L2 进阶贡献者/月") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = l3Text, onValueChange = { l3Text = it }, label = { Text("L3 核心贡献者/月") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        }
+        Button(enabled = !saving, onClick = {
+            saving = true; infoMsg = null; errorMsg = null
+            scope.launch {
+                runCatching {
+                    EvalSampleService.adminUpdateQuotaConfig(
+                        auth = authManager,
+                        mode = mode,
+                        globalQuota = (globalText.toIntOrNull() ?: 200).coerceIn(1, 10000),
+                        l1 = (l1Text.toIntOrNull() ?: 50).coerceIn(1, 10000),
+                        l2 = (l2Text.toIntOrNull() ?: 150).coerceIn(1, 10000),
+                        l3 = (l3Text.toIntOrNull() ?: 300).coerceIn(1, 10000)
+                    )
+                }.onSuccess {
+                    applyConfig(it)
+                    EvalSampleService.refreshInviteStatus(authManager)
+                    infoMsg = "月配额规则已保存并同步生效。"
+                }.onFailure { errorMsg = it.message }
+                saving = false
+            }
+        }) { Text("保存并同步全员配额", fontSize = 12.sp) }
+
+        Text("受邀贡献者级别管理（${contributors.size}）", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+        contributors.forEach { member ->
+            val uid = member.optString("user_id")
+            val tier = member.optString("contributor_tier", "L1")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("${member.optString("nickname")} · ${member.optInt("used_this_month")}/${member.optInt("effective_quota")}", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("L1", "L2", "L3").forEach { t ->
+                        FilterChip(
+                            selected = tier == t,
+                            onClick = {
+                                saving = true; infoMsg = null; errorMsg = null
+                                scope.launch {
+                                    runCatching { EvalSampleService.adminSetContributorTier(authManager, uid, t, null) }
+                                        .onSuccess { applyConfig(it); infoMsg = "已调整级别为 $t。" }
+                                        .onFailure { errorMsg = it.message }
+                                    saving = false
+                                }
+                            },
+                            label = { Text(t, fontSize = 11.sp) }
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

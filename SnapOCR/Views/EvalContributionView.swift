@@ -478,6 +478,9 @@ struct MyContributionsView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
+                    Text("「待学习队列」表示脱敏样本已入队，达到该场景学习门槛后由后台自动纳入学习；处理前随时可撤回删除。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 } else if service.inviteStatus.requestStatus == "pending" {
                     Text("你的贡献用户申请已提交，正在等待管理员审批。审批通过后下拉刷新即可生效。")
                         .font(.caption)
@@ -701,6 +704,8 @@ struct AdminConsoleView: View {
     @State private var expandedLogIDs: Set<String> = []
     @State private var expandedPolicyVersions: Set<String> = []
     @State private var showingBackendAIConfig = false
+    @State private var showingSampleQuery = false
+    @State private var showingQuotaManager = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -761,11 +766,27 @@ struct AdminConsoleView: View {
         .sheet(isPresented: $showingBackendAIConfig) {
             AdminBackendAIConfigView()
         }
+        .sheet(isPresented: $showingSampleQuery) {
+            AdminSampleQuerySheet()
+        }
+        .sheet(isPresented: $showingQuotaManager) {
+            AdminQuotaConfigSheet()
+        }
     }
 
     @ViewBuilder
     private var learningCenter: some View {
-        Section("后台模型路由（管理员纳管）") {
+        Section("后台管理与查询") {
+            Button {
+                showingSampleQuery = true
+            } label: {
+                Label("贡献样本查询（按时间/用户/场景/全查）", systemImage: "doc.text.magnifyingglass")
+            }
+            Button {
+                showingQuotaManager = true
+            } label: {
+                Label("贡献月配额与级别管理（全员/分级/单人）", systemImage: "person.3.sequence.fill")
+            }
             Button {
                 showingBackendAIConfig = true
             } label: {
@@ -791,6 +812,18 @@ struct AdminConsoleView: View {
 
     @ViewBuilder
     private var requestsSection: some View {
+        Section("配额与样本快速管理") {
+            Button {
+                showingQuotaManager = true
+            } label: {
+                Label("调整贡献月配额与用户级别（全员/分级）", systemImage: "person.3.sequence.fill")
+            }
+            Button {
+                showingSampleQuery = true
+            } label: {
+                Label("查询用户贡献样本内容", systemImage: "doc.text.magnifyingglass")
+            }
+        }
         Section("贡献用户申请列表（\(overview.requests.count)）") {
             if overview.requests.isEmpty {
                 Text("暂无贡献用户申请。普通用户可在「我的 → 我的贡献记录」发起申请。")
@@ -1898,6 +1931,525 @@ private struct AdminBackendAIConfigView: View {
             } catch {
                 errorMessage = error.localizedDescription
             }
+        }
+    }
+}
+
+private struct AdminSampleQuerySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var userQuery = ""
+    @State private var selectedScene = "all"
+    @State private var selectedStatus = "all"
+    @State private var timeRange = 0 // 0=全部, 1=近7天, 2=近30天, 3=自定义
+    @State private var fromDate = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
+    @State private var toDate = Date()
+    @State private var results: [AdminQueriedSample] = []
+    @State private var loading = false
+    @State private var errorMessage: String?
+    @State private var selectedSample: AdminQueriedSample?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("筛选条件") {
+                    TextField("用户信息（邮箱 / 昵称 / UUID，留空查全部）", text: $userQuery)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    Picker("场景类型", selection: $selectedScene) {
+                        Text("全部场景").tag("all")
+                        ForEach(EvalSceneTag.allCases) { tag in
+                            Text(tag.displayName).tag(tag.rawValue)
+                        }
+                    }
+
+                    Picker("样本状态", selection: $selectedStatus) {
+                        Text("全部状态").tag("all")
+                        Text("待学习队列").tag("pending_review")
+                        Text("已入评测集").tag("approved")
+                        Text("未采纳").tag("rejected")
+                        Text("已撤回").tag("withdrawn")
+                    }
+
+                    Picker("时间范围", selection: $timeRange) {
+                        Text("全部时间").tag(0)
+                        Text("近 7 天").tag(1)
+                        Text("近 30 天").tag(2)
+                        Text("自定义").tag(3)
+                    }
+                    .pickerStyle(.segmented)
+
+                    if timeRange == 3 {
+                        DatePicker("开始时间", selection: $fromDate, displayedComponents: [.date, .hourAndMinute])
+                        DatePicker("结束时间", selection: $toDate, displayedComponents: [.date, .hourAndMinute])
+                    }
+
+                    HStack(spacing: 12) {
+                        Button {
+                            Task { await runQuery() }
+                        } label: {
+                            Label("执行查询", systemImage: "magnifyingglass")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(loading)
+
+                        Button("重置全查") {
+                            userQuery = ""
+                            selectedScene = "all"
+                            selectedStatus = "all"
+                            timeRange = 0
+                            Task { await runQuery() }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(loading)
+                    }
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage).font(.caption).foregroundStyle(Color.red)
+                    }
+                }
+
+                Section("查询结果（共 \(results.count) 条）") {
+                    if loading {
+                        HStack { Spacer(); ProgressView("查询贡献样本中…"); Spacer() }
+                    } else if results.isEmpty {
+                        Text("暂无匹配的贡献记录。").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(results) { item in
+                            Button {
+                                selectedSample = item
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack {
+                                        Text("\(item.sceneDisplayName) · \(item.outcomeDisplayName)")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                        Spacer()
+                                        Text(item.statusDisplayName)
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(Color.accentColor.opacity(0.15), in: Capsule())
+                                    }
+                                    HStack(spacing: 6) {
+                                        Text(item.userNickname)
+                                            .font(.caption.weight(.medium))
+                                        Text("[\(item.contributorTier)]")
+                                            .font(.caption2)
+                                            .foregroundStyle(Color.orange)
+                                        if !item.userEmail.isEmpty && item.userEmail != item.userNickname {
+                                            Text(item.userEmail)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    if !item.originalText.isEmpty || !item.targetText.isEmpty {
+                                        Text("「\(item.originalText)」→「\(item.targetText)」")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                    } else if let firstStep = item.sessionHistory?.first, !firstStep.instruction.isEmpty {
+                                        Text("指令：\(firstStep.instruction)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                    }
+                                    HStack {
+                                        Text(item.createdAt.prefix(19).replacingOccurrences(of: "T", with: " "))
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        if let count = item.sessionHistory?.count, count > 0 {
+                                            Text("\(count) 轮对话")
+                                                .font(.caption2)
+                                                .foregroundStyle(Color.accentColor)
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, 3)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("贡献样本查询")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+            .task { await runQuery() }
+            .sheet(item: $selectedSample) { sample in
+                AdminSampleDetailSheet(sample: sample)
+            }
+        }
+    }
+
+    private func runQuery() async {
+        loading = true
+        errorMessage = nil
+        defer { loading = false }
+        let now = Date()
+        let start: Date?
+        let end: Date?
+        switch timeRange {
+        case 1:
+            start = Calendar.current.date(byAdding: .day, value: -7, to: now)
+            end = now
+        case 2:
+            start = Calendar.current.date(byAdding: .day, value: -30, to: now)
+            end = now
+        case 3:
+            start = fromDate
+            end = toDate
+        default:
+            start = nil
+            end = nil
+        }
+        do {
+            results = try await EvalSampleService.shared.queryAdminEvalSamples(
+                scene: selectedScene,
+                userQuery: userQuery,
+                status: selectedStatus,
+                fromDate: start,
+                toDate: end
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct AdminSampleDetailSheet: View {
+    let sample: AdminQueriedSample
+    @Environment(\.dismiss) private var dismiss
+    @State private var sourceImg: UIImage?
+    @State private var resultImg: UIImage?
+    @State private var loadingImages = true
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("基本信息") {
+                    LabeledContent("贡献用户", value: "\(sample.userNickname) (\(sample.contributorTier))")
+                    if !sample.userEmail.isEmpty { LabeledContent("邮箱", value: sample.userEmail) }
+                    LabeledContent("场景 / 评价", value: "\(sample.sceneDisplayName) · \(sample.outcomeDisplayName)")
+                    LabeledContent("状态", value: sample.statusDisplayName)
+                    LabeledContent("引擎 / 模型", value: "\(sample.provider.isEmpty ? sample.engineUsed : sample.provider) \(sample.model)")
+                    LabeledContent("提交时间", value: sample.createdAt.prefix(19).replacingOccurrences(of: "T", with: " "))
+                    if !sample.styleNote.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("用户备注").font(.caption).foregroundStyle(.secondary)
+                            Text(sample.styleNote).font(.footnote)
+                        }
+                    }
+                    if !sample.originalText.isEmpty || !sample.targetText.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("文字变更").font(.caption).foregroundStyle(.secondary)
+                            Text("「\(sample.originalText)」→「\(sample.targetText)」").font(.footnote)
+                        }
+                    }
+                }
+
+                Section("脱敏图片对照") {
+                    if loadingImages {
+                        HStack { Spacer(); ProgressView("正在加载脱敏图片…"); Spacer() }
+                    } else {
+                        if let sourceImg {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("修改前（脱敏）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                Image(uiImage: sourceImg).resizable().scaledToFit()
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                        } else {
+                            Text("未能加载修改前图片（可能已撤回或路径失效）").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let resultImg {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("修改后（脱敏）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                Image(uiImage: resultImg).resizable().scaledToFit()
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                        }
+                    }
+                }
+
+                if let history = sample.sessionHistory, !history.isEmpty {
+                    Section("多轮修改会话历史（共 \(history.count) 轮）") {
+                        ForEach(history) { step in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("第 \(step.step) 轮 · \(step.operation) \(step.model.isEmpty ? "" : "(\(step.model))")")
+                                    .font(.caption.weight(.semibold))
+                                if !step.instruction.isEmpty {
+                                    Text("指令：\(step.instruction)").font(.caption).foregroundStyle(.secondary)
+                                }
+                                if !step.notice.isEmpty {
+                                    Text("回读：\(step.notice)").font(.caption2).foregroundStyle(Color.orange)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("贡献样本详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+            .task {
+                loadingImages = true
+                async let s = EvalSampleService.shared.fetchAdminSampleImage(path: sample.sourceCropPath)
+                async let r: UIImage? = {
+                    if let path = sample.resultCropPath, !path.isEmpty {
+                        return await EvalSampleService.shared.fetchAdminSampleImage(path: path)
+                    }
+                    return nil
+                }()
+                sourceImg = await s
+                resultImg = await r
+                loadingImages = false
+            }
+        }
+    }
+}
+
+private struct AdminQuotaConfigSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var config: AdminQuotaConfig?
+    @State private var allocationMode = "global"
+    @State private var globalQuotaText = "200"
+    @State private var l1QuotaText = "50"
+    @State private var l2QuotaText = "150"
+    @State private var l3QuotaText = "300"
+    @State private var loading = true
+    @State private var saving = false
+    @State private var infoMessage: String?
+    @State private var errorMessage: String?
+    @State private var editingContributor: AdminContributorQuotaItem?
+    @State private var editTier = "L1"
+    @State private var editCustomQuota = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let infoMessage {
+                    Section { Text(infoMessage).font(.caption).foregroundStyle(Color.green) }
+                }
+                if let errorMessage {
+                    Section { Text(errorMessage).font(.caption).foregroundStyle(Color.red) }
+                }
+
+                if loading {
+                    HStack { Spacer(); ProgressView("加载配额配置…"); Spacer() }
+                } else {
+                    Section {
+                        Picker("分配模式", selection: $allocationMode) {
+                            Text("全员统一配额").tag("global")
+                            Text("按级别分配").tag("tiered")
+                        }
+                        .pickerStyle(.segmented)
+
+                        if allocationMode == "global" {
+                            HStack {
+                                Text("全员每月配额")
+                                Spacer()
+                                TextField("200", text: $globalQuotaText)
+                                    .keyboardType(.numberPad)
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(width: 90)
+                                Text("条/月").font(.caption).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            HStack {
+                                Text("L1 普通贡献者")
+                                Spacer()
+                                TextField("50", text: $l1QuotaText)
+                                    .keyboardType(.numberPad)
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(width: 90)
+                                Text("条/月").font(.caption).foregroundStyle(.secondary)
+                            }
+                            HStack {
+                                Text("L2 进阶贡献者")
+                                Spacer()
+                                TextField("150", text: $l2QuotaText)
+                                    .keyboardType(.numberPad)
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(width: 90)
+                                Text("条/月").font(.caption).foregroundStyle(.secondary)
+                            }
+                            HStack {
+                                Text("L3 核心贡献者")
+                                Spacer()
+                                TextField("300", text: $l3QuotaText)
+                                    .keyboardType(.numberPad)
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(width: 90)
+                                Text("条/月").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+
+                        Button {
+                            Task { await saveGlobalPolicy() }
+                        } label: {
+                            if saving {
+                                ProgressView()
+                            } else {
+                                Text("保存并同步给所有贡献用户")
+                                    .fontWeight(.semibold)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(saving)
+                    } header: {
+                        Text("全局 / 分级月配额规则")
+                    } footer: {
+                        Text("切换为「全员统一配额」时所有未单设覆盖的用户共享同一上限；切换为「按级别分配」时按 L1/L2/L3 自动生效（1–10000）。")
+                    }
+
+                    Section("受邀贡献用户级别与配额（\(config?.contributors.count ?? 0)）") {
+                        ForEach(config?.contributors ?? []) { member in
+                            Button {
+                                editingContributor = member
+                                editTier = member.contributorTier
+                                editCustomQuota = member.customQuotaOverride.map(String.init) ?? ""
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(member.nickname)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                            Text(member.contributorTier)
+                                                .font(.caption2.weight(.bold))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.orange.opacity(0.18), in: Capsule())
+                                                .foregroundStyle(Color.orange)
+                                            if member.customQuotaOverride != nil {
+                                                Text("单人覆写")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(Color.blue)
+                                            }
+                                        }
+                                        if !member.email.isEmpty && member.email != member.nickname {
+                                            Text(member.email).font(.caption2).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    VStack(alignment: .trailing, spacing: 2) {
+                                        Text("\(member.usedThisMonth) / \(member.effectiveQuota)")
+                                            .font(.subheadline.monospacedDigit())
+                                            .foregroundStyle(.primary)
+                                        Text("点此调级/覆写").font(.caption2).foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("贡献配额与级别管理")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+            .task { await reload() }
+            .sheet(item: $editingContributor) { member in
+                NavigationStack {
+                    Form {
+                        Section("用户：\(member.nickname)") {
+                            Picker("贡献级别", selection: $editTier) {
+                                Text("L1 普通贡献者").tag("L1")
+                                Text("L2 进阶贡献者").tag("L2")
+                                Text("L3 核心贡献者").tag("L3")
+                            }
+                            HStack {
+                                Text("单人专属月配额（选填）")
+                                Spacer()
+                                TextField("留空按规则生效", text: $editCustomQuota)
+                                    .keyboardType(.numberPad)
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(width: 120)
+                            }
+                        }
+                        Section {
+                            Button("保存该用户配置") {
+                                Task {
+                                    saving = true
+                                    defer { saving = false }
+                                    do {
+                                        let overrideVal = Int(editCustomQuota.trimmingCharacters(in: .whitespaces))
+                                        config = try await EvalSampleService.shared.setAdminContributorTier(
+                                            userId: member.userId,
+                                            tier: editTier,
+                                            customQuota: overrideVal
+                                        )
+                                        infoMessage = "已更新「\(member.nickname)」为 \(editTier) 级别。"
+                                        editingContributor = nil
+                                    } catch {
+                                        errorMessage = error.localizedDescription
+                                    }
+                                }
+                            }
+                            .disabled(saving)
+                        }
+                    }
+                    .navigationTitle("调整用户级别与配额")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("取消") { editingContributor = nil } }
+                    }
+                }
+            }
+        }
+    }
+
+    private func reload() async {
+        loading = true
+        errorMessage = nil
+        defer { loading = false }
+        do {
+            let fetched = try await EvalSampleService.shared.fetchAdminQuotaConfig()
+            config = fetched
+            allocationMode = fetched.allocationMode
+            globalQuotaText = "\(fetched.globalQuota)"
+            l1QuotaText = "\(fetched.tierQuotas["L1"] ?? 50)"
+            l2QuotaText = "\(fetched.tierQuotas["L2"] ?? 150)"
+            l3QuotaText = "\(fetched.tierQuotas["L3"] ?? 300)"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveGlobalPolicy() async {
+        saving = true
+        infoMessage = nil
+        errorMessage = nil
+        defer { saving = false }
+        let g = max(1, min(10000, Int(globalQuotaText.trimmingCharacters(in: .whitespaces)) ?? 200))
+        let l1 = max(1, min(10000, Int(l1QuotaText.trimmingCharacters(in: .whitespaces)) ?? 50))
+        let l2 = max(1, min(10000, Int(l2QuotaText.trimmingCharacters(in: .whitespaces)) ?? 150))
+        let l3 = max(1, min(10000, Int(l3QuotaText.trimmingCharacters(in: .whitespaces)) ?? 300))
+        do {
+            config = try await EvalSampleService.shared.updateAdminQuotaConfig(
+                mode: allocationMode,
+                globalQuota: g,
+                tierQuotas: ["L1": l1, "L2": l2, "L3": l3]
+            )
+            await EvalSampleService.shared.refreshInviteStatus()
+            infoMessage = allocationMode == "global"
+                ? "已更新全员统一月配额为 \(g) 条/月并同步生效。"
+                : "已更新分级月配额（L1:\(l1) / L2:\(l2) / L3:\(l3)）并同步生效。"
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

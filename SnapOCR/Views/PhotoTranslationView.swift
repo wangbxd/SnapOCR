@@ -121,26 +121,26 @@ struct PhotoTranslationView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        Button(action: openCamera) {
-                            Label("拍照", systemImage: "camera")
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+            VStack(alignment: .leading, spacing: 14) {
+                if let shown = displayedImage {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button(action: openCamera) {
+                                Label("拍照", systemImage: "camera")
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
 
-                        Button(action: openGallery) {
-                            Label("相册", systemImage: "photo.on.rectangle")
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                            Button(action: openGallery) {
+                                Label("相册", systemImage: "photo.on.rectangle")
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
 
-                        if image != nil {
                             Button(action: openCrop) {
                                 Label("裁剪", systemImage: "crop")
                                     .lineLimit(1)
@@ -148,116 +148,214 @@ struct PhotoTranslationView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                        }
 
-                        if !translations.isEmpty || !versions.isEmpty {
-                            Button {
-                                resetTranslation()
-                                versions = []
-                                confirmedTextProviders = []
-                                confirmedImageProviders = []
-                                message = "已开启新会话，请重新选择翻译方式。"
-                            } label: {
-                                Label("新会话", systemImage: "arrow.counterclockwise")
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
+                            if !translations.isEmpty || !versions.isEmpty {
+                                Button {
+                                    resetTranslation()
+                                    versions = []
+                                    confirmedTextProviders = []
+                                    confirmedImageProviders = []
+                                    message = "已开启新会话，请重新选择翻译方式。"
+                                } label: {
+                                    Label("新会话", systemImage: "arrow.counterclockwise")
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
                         }
                     }
-                }
-                .disabled(working)
-                if let shown = displayedImage {
+                    .disabled(working)
+
                     Image(uiImage: shown)
                         .resizable().scaledToFit().frame(maxWidth: .infinity)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                        )
                         .accessibilityLabel(showingOriginal || displayMode == .cleanList ? "原图" : "译文图")
+                } else {
+                    // Redesigned hero empty state card
+                    VStack(spacing: 16) {
+                        ZStack {
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.cyan.opacity(0.28), Color.indigo.opacity(0.24)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 72, height: 72)
+                            Image(systemName: "translate")
+                                .font(.system(size: 30, weight: .semibold))
+                                .foregroundStyle(
+                                    LinearGradient(colors: [Color.cyan, Color.blue], startPoint: .topLeading, endPoint: .bottomTrailing)
+                                )
+                        }
+
+                        VStack(spacing: 6) {
+                            Text("拍照或选图，全图智能翻译")
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                            Text("14 种语言离线极速对照 · 支持 AI 无痕译图写回原图")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+
+                        HStack(spacing: 12) {
+                            Button(action: openCamera) {
+                                Label("拍照译图", systemImage: "camera.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .clipShape(Capsule())
+
+                            Button(action: openGallery) {
+                                Label("相册选图", systemImage: "photo.on.rectangle.angled")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                            }
+                            .buttonStyle(.bordered)
+                            .clipShape(Capsule())
+                        }
+                        .disabled(working)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 26)
+                    .padding(.horizontal, 18)
+                    .background(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(Color(.secondarySystemGroupedBackground))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                    )
                 }
 
-                // Multi-language selector (Source -> Target)
-                HStack(spacing: 8) {
-                    Menu {
-                        Button("自动检测") { sourceLanguage = nil }
-                        Divider()
-                        ForEach(TranslationLanguage.allCases) { lang in
-                            Button(lang.displayName) { sourceLanguage = lang }
+                // Multi-language selector card (Source <-> Target)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Menu {
+                            Button("自动检测") { sourceLanguage = nil }
+                            Divider()
+                            ForEach(TranslationLanguage.allCases) { lang in
+                                Button(lang.displayName) { sourceLanguage = lang }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(sourceLanguage?.displayName ?? "自动检测")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(sourceLanguage?.displayName ?? "自动检测")
-                                .font(.subheadline)
-                                .fontWeight(.medium)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.caption2)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .disabled(working)
+                        .disabled(working)
 
-                    Button {
-                        if let src = sourceLanguage {
-                            let oldTarget = targetLanguage
-                            sourceLanguage = oldTarget
-                            targetLanguage = src
-                        } else {
-                            let nextTarget: TranslationLanguage = (targetLanguage == .zhHans) ? .en : .zhHans
-                            targetLanguage = nextTarget
+                        Button {
+                            if let src = sourceLanguage {
+                                let oldTarget = targetLanguage
+                                sourceLanguage = oldTarget
+                                targetLanguage = src
+                            } else {
+                                let nextTarget: TranslationLanguage = (targetLanguage == .zhHans) ? .en : .zhHans
+                                targetLanguage = nextTarget
+                            }
+                        } label: {
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 34, height: 34)
+                                .background(Color.accentColor.opacity(0.14), in: Circle())
                         }
-                    } label: {
-                        Image(systemName: "arrow.left.arrow.right")
-                            .font(.subheadline)
-                            .foregroundStyle(Color.accentColor)
-                            .padding(8)
-                    }
-                    .disabled(working)
+                        .disabled(working)
 
-                    Menu {
-                        ForEach(TranslationLanguage.allCases) { lang in
-                            Button(lang.displayName) { targetLanguage = lang }
+                        Menu {
+                            ForEach(TranslationLanguage.allCases) { lang in
+                                Button(lang.displayName) { targetLanguage = lang }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(targetLanguage.displayName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(targetLanguage.displayName)
-                                .font(.subheadline)
-                                .fontWeight(.medium)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.caption2)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .disabled(working)
                     }
-                    .disabled(working)
+                    .onChange(of: sourceLanguage) { _, _ in resetTranslation() }
+                    .onChange(of: targetLanguage) { _, _ in resetTranslation() }
+
+                    HStack(spacing: 10) {
+                        Button {
+                            startOfflineTranslation()
+                        } label: {
+                            Label("系统离线翻译", systemImage: "bolt.shield.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .disabled(!canTranslate)
+
+                        Button {
+                            if !cloudConfigured {
+                                openAISettings()
+                            } else if confirmedTextProviders.contains(provider) {
+                                translateWithCloudAI()
+                            } else {
+                                confirmCloud = true
+                            }
+                        } label: {
+                            Label(cloudConfigured ? "AI 翻译" : "配置 AI 翻译", systemImage: "sparkles")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                        }
+                        .buttonStyle(.bordered)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .disabled(working || (cloudConfigured && !canTranslate))
+                    }
+
+                    Text("支持中/英/日/韩/法/德/西/俄等 14 种语言，首次下载离线包后可断网运行。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
-                .onChange(of: sourceLanguage) { _, _ in resetTranslation() }
-                .onChange(of: targetLanguage) { _, _ in resetTranslation() }
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                Text("支持中/英/日/韩/法/德/西/俄等 14 种语言，首次由系统下载离线语言包后可断网运行。")
-                    .font(.caption).foregroundStyle(.secondary)
                 if recognizing { ProgressView("正在识别全图文字…") }
                 if !recognizing && image != nil && blocks.isEmpty {
                     Text("未识别到文字，可以裁剪、重拍或换图。").foregroundStyle(.secondary)
                 }
-                HStack {
-                    Button("系统离线翻译") { startOfflineTranslation() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!canTranslate)
-                    Button(cloudConfigured ? "AI 翻译" : "配置 AI 翻译") {
-                        if !cloudConfigured {
-                            openAISettings()
-                        } else if confirmedTextProviders.contains(provider) {
-                            translateWithCloudAI()
-                        } else {
-                            confirmCloud = true
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(working || (cloudConfigured && !canTranslate))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("AI 翻译与译图模型")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    modelControls
                 }
-                modelControls
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 if task != nil || aiInpaintTask != nil || isOfflineTranslating {
                     AIProgressBarView(
                         title: aiInpaintTask != nil

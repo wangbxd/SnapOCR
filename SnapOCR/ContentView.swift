@@ -530,39 +530,70 @@ private struct CloudGalleryView: View {
     @ObservedObject var store: HistoryStore
     @ObservedObject var auth: AuthManager
     @State private var selected: Set<UUID> = []
+    @State private var folderInput: String = ""
+    @State private var duplicateFolderMatch: String?
     @State private var pendingDeletion: CloudWorkRow?
+    @State private var previewingWork: CloudWorkRow?
 
     private var localWorks: [HistoryRecord] { store.localWorks(for: auth.currentUser?.id) }
     private var available: [HistoryRecord] { localWorks.filter { !$0.isSyncedToCloud } }
     private var selectedIDs: Set<UUID> { selected.intersection(available.map(\.id)) }
+    private var existingFolders: [String] { store.remoteFolders(for: auth.currentUser?.id) }
+    private var groupedRemoteWorks: [(folder: String, items: [CloudWorkRow])] {
+        let works = store.remoteWorks(for: auth.currentUser?.id)
+        let dict = Dictionary(grouping: works, by: { $0.displayFolder })
+        return dict.keys.sorted { a, b in
+            if a == "默认分组" { return false }
+            if b == "默认分组" { return true }
+            return a < b
+        }.map { ($0, dict[$0] ?? []) }
+    }
+
+    private func triggerUpload() {
+        let ids = selectedIDs
+        guard !ids.isEmpty else { return }
+        let trimmed = folderInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, let matched = store.existingFolderMatch(named: trimmed, for: auth.currentUser?.id) {
+            duplicateFolderMatch = matched
+            return
+        }
+        Task {
+            await store.uploadSelected(ids, folderName: trimmed)
+            selected.subtract(ids)
+        }
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    if let status = store.cloudSyncStatus {
-                        Text(status).font(.footnote)
+                if store.cloudSyncStatus != nil || store.isSyncingCloud {
+                    Section {
+                        if let status = store.cloudSyncStatus {
+                            Text(status).font(.footnote)
+                        }
+                        if store.isSyncingCloud { ProgressView("正在处理…") }
                     }
-                    if store.isSyncingCloud { ProgressView("正在处理…") }
                 }
                 Section {
                     ForEach(available) { work in
                         Button {
                             if !selected.insert(work.id).inserted { selected.remove(work.id) }
                         } label: {
-                            HStack {
+                            HStack(spacing: 10) {
                                 if let image = store.loadImage(for: work) {
                                     Image(uiImage: image)
                                         .resizable().scaledToFill()
-                                        .frame(width: 44, height: 40).clipped()
+                                        .frame(width: 46, height: 42)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                         .accessibilityHidden(true)
                                 }
-                                VStack(alignment: .leading) {
-                                    Text(work.summaryTitle)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(work.summaryTitle).lineLimit(1)
                                     Text(work.relativeDateText).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Image(systemName: selected.contains(work.id) ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selected.contains(work.id) ? Color.accentColor : Color.secondary)
                             }
                         }
                         .buttonStyle(.plain)
@@ -571,50 +602,135 @@ private struct CloudGalleryView: View {
                     if available.isEmpty {
                         Text("没有待同步的本地作品。").foregroundStyle(.secondary)
                     } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "folder.badge.plus")
+                                    .foregroundStyle(Color.accentColor)
+                                TextField("输入上传文件夹名称（选填，留空归入默认分组）", text: $folderInput)
+                                    .font(.subheadline)
+                                if !folderInput.isEmpty {
+                                    Button { folderInput = "" } label: {
+                                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            if !existingFolders.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        Text("已有分组:").font(.caption2).foregroundStyle(.secondary)
+                                        ForEach(existingFolders, id: \.self) { folder in
+                                            Button(folder) {
+                                                folderInput = folder
+                                            }
+                                            .font(.caption2)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(
+                                                folderInput.lowercased() == folder.lowercased() ? Color.accentColor.opacity(0.22) : Color(.tertiarySystemGroupedBackground),
+                                                in: Capsule()
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+
                         Button(selectedIDs.count == available.count ? "取消全选" : "全选") {
                             selected = selectedIDs.count == available.count ? [] : Set(available.map(\.id))
                         }
-                        Button("一键同步所选（\(selectedIDs.count)）") {
-                            let ids = selectedIDs
-                            Task { await store.uploadSelected(ids) }
+                        Button {
+                            triggerUpload()
+                        } label: {
+                            let tag = folderInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            Text(tag.isEmpty ? "一键同步所选（\(selectedIDs.count)）" : "打包上传到「\(tag)」（\(selectedIDs.count)）")
+                                .fontWeight(.semibold)
                         }
                         .disabled(selectedIDs.isEmpty)
                     }
                 } header: {
                     Text("选择要上传的本地作品")
                 } footer: {
-                    Text("上传所选作品的图片、识别文字和时间。未选作品留在本机。")
+                    Text("支持多选作品归入同一文件夹上传；若与已有文件夹重名，将先询问您是否合并加入。")
                 }
+
                 Section {
                     Button("查看／刷新云端作品") {
                         Task { await store.refreshCloudWorks() }
                     }
-                    ForEach(store.remoteWorks(for: auth.currentUser?.id)) { work in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(work.title)
-                                if let date = work.createdAt {
-                                    Text(date.formatted(date: .abbreviated, time: .shortened))
+                    if groupedRemoteWorks.isEmpty {
+                        Text("暂无云端作品，点击上方刷新查看。").font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(groupedRemoteWorks, id: \.folder) { group in
+                            DisclosureGroup {
+                                ForEach(group.items) { work in
+                                    HStack(spacing: 10) {
+                                        Button {
+                                            previewingWork = work
+                                        } label: {
+                                            HStack(spacing: 10) {
+                                                Group {
+                                                    if let thumb = store.cloudThumbnails[work.id] {
+                                                        Image(uiImage: thumb)
+                                                            .resizable().scaledToFill()
+                                                    } else {
+                                                        ZStack {
+                                                            Color(.tertiarySystemGroupedBackground)
+                                                            Image(systemName: "photo")
+                                                                .foregroundStyle(.secondary)
+                                                        }
+                                                    }
+                                                }
+                                                .frame(width: 48, height: 44)
+                                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                                .task(id: work.id) {
+                                                    await store.loadCloudThumbnail(for: work)
+                                                }
+
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(work.title).lineLimit(1).foregroundStyle(.primary)
+                                                    if let date = work.createdAt {
+                                                        Text(date.formatted(date: .abbreviated, time: .shortened))
+                                                            .font(.caption)
+                                                            .foregroundStyle(.secondary)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        Spacer()
+                                        Menu {
+                                            Button("查看大图") { previewingWork = work }
+                                            if !localWorks.contains(where: { $0.id == work.id }) {
+                                                Button("下载到本机") { Task { await store.download(work) } }
+                                            }
+                                            Button("删除云端副本", role: .destructive) { pendingDeletion = work }
+                                        } label: {
+                                            Image(systemName: "ellipsis.circle")
+                                                .accessibilityLabel("管理\(work.title)")
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: group.folder == "默认分组" ? "tray.full.fill" : "folder.fill")
+                                        .foregroundStyle(group.folder == "默认分组" ? Color.secondary : Color.accentColor)
+                                    Text(group.folder)
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Text("\(group.items.count) 项")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
                             }
-                            Spacer()
-                            Menu {
-                                if !localWorks.contains(where: { $0.id == work.id }) {
-                                    Button("下载到本机") { Task { await store.download(work) } }
-                                }
-                                Button("删除云端副本", role: .destructive) { pendingDeletion = work }
-                            } label: {
-                                Image(systemName: "ellipsis.circle")
-                                    .accessibilityLabel("管理\(work.title)")
-                            }
                         }
                     }
                 } header: {
-                    Text("云端作品")
+                    Text("云端作品（按分组文件夹）")
                 } footer: {
-                    Text("删除云端副本会保留本机已有的作品。")
+                    Text("点击任意作品可预览缩略图与识别内容；删除云端副本会保留本机已有的作品。")
                 }
             }
             .disabled(store.isSyncingCloud)
@@ -623,7 +739,76 @@ private struct CloudGalleryView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
+            .task {
+                if store.remoteWorks(for: auth.currentUser?.id).isEmpty {
+                    await store.refreshCloudWorks()
+                }
+            }
             .onChange(of: auth.currentUser?.id) { _, _ in dismiss() }
+            .alert("云端已存在同名分组", isPresented: Binding(
+                get: { duplicateFolderMatch != nil },
+                set: { if !$0 { duplicateFolderMatch = nil } }
+            ), presenting: duplicateFolderMatch) { existing in
+                Button("加入已有分组「\(existing)」") {
+                    let ids = selectedIDs
+                    duplicateFolderMatch = nil
+                    Task {
+                        await store.uploadSelected(ids, folderName: existing)
+                        selected.subtract(ids)
+                    }
+                }
+                Button("重新命名新建") {
+                    folderInput = "\(existing) (2)"
+                    duplicateFolderMatch = nil
+                }
+                Button("取消", role: .cancel) {
+                    duplicateFolderMatch = nil
+                }
+            } message: { existing in
+                Text("当前账号云端已有文件夹「\(existing)」。您可以选择将本次所选的 \(selectedIDs.count) 项作品合并加入该分组，或重新命名新建文件夹。")
+            }
+            .sheet(item: $previewingWork) { work in
+                NavigationStack {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            if let img = store.cloudThumbnails[work.id] {
+                                Image(uiImage: img)
+                                    .resizable().scaledToFit()
+                                    .frame(maxWidth: .infinity)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            } else {
+                                ProgressView("正在加载云端图片…")
+                                    .frame(maxWidth: .infinity, minHeight: 180)
+                                    .task { await store.loadCloudThumbnail(for: work) }
+                            }
+                            HStack {
+                                Label(work.displayFolder, systemImage: "folder.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                Spacer()
+                                if let date = work.createdAt {
+                                    Text(date.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            if !work.recognized_text.isEmpty {
+                                Text(work.recognized_text)
+                                    .font(.footnote)
+                                    .textSelection(.enabled)
+                                    .padding(12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                            }
+                        }
+                        .padding()
+                    }
+                    .navigationTitle(work.title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("完成") { previewingWork = nil } }
+                    }
+                }
+            }
             .alert("删除云端副本？", isPresented: Binding(
                 get: { pendingDeletion != nil },
                 set: { if !$0 { pendingDeletion = nil } }
