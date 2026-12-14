@@ -117,9 +117,16 @@ struct AdminPolicyRecord: Identifiable, Equatable {
     }
 }
 
+struct LearningDay: Decodable, Equatable {
+    let day: String
+    let total: Int
+}
+
 struct LearningHead: Decodable, Identifiable, Equatable {
     let agent, live, revision: String
     let trial, previous, draft: String?
+    let positive, negative: Int
+    let trend: [LearningDay]
     var id: String { agent }
     var title: String { agent == "photo" ? "图片 Agent" : "文字 Agent" }
 }
@@ -580,6 +587,22 @@ final class EvalSampleService: ObservableObject {
         guard (200..<300).contains(status) else {
             throw EvalSampleError.uploadFailed("审批操作失败（HTTP \(status)）。")
         }
+    }
+
+    func trialFeedback(_ loaded: String, agent: String? = nil, rating: Int = 0) async throws -> [String: Int] {
+        let auth = AuthManager.shared
+        guard let user = auth.currentUser else { throw AuthError.serverError("请先登录") }
+        var payload: [String: Any] = ["p_loaded": loaded]
+        if let agent {
+            payload["p_agent"] = agent
+            payload["p_rating"] = rating
+        }
+        let (data, code) = try await auth.authorizedSupabaseRequest(
+            path: "/rest/v1/rpc/snapocr_trial_feedback", method: "POST",
+            body: try JSONSerialization.data(withJSONObject: payload), contentType: "application/json",
+            timeout: 20, expectedUserID: user.id.lowercased())
+        guard (200..<300).contains(code) else { throw AuthError.serverError("请刷新灰度版本后重试") }
+        return try JSONDecoder().decode([String: Int].self, from: data)
     }
 
     func updateLearning(subject: String, revision: String, action: String, value: String) async throws {

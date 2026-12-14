@@ -91,6 +91,16 @@ begin
 end $$;
 revoke all on function public.snapocr_claim_learning(int) from public,anon,authenticated;
 
+create table public.snapocr_trial_votes (
+ voter uuid references auth.users(id) on delete cascade,
+ agent text references public.snapocr_agent_heads(agent),
+ version text references public.snapocr_agent_policies(version),
+ rating int not null check(rating in (-1,1)),
+ primary key(voter,agent,version)
+);
+alter table public.snapocr_trial_votes enable row level security;
+revoke all on public.snapocr_trial_votes from public,anon,authenticated;
+
 -- Wrap the existing administrator read RPC to keep the previous client contract.
 alter function public.snapocr_admin_overview() rename to snapocr_admin_overview_v072;
 revoke all on function public.snapocr_admin_overview_v072() from public,anon,authenticated;
@@ -112,7 +122,15 @@ begin
    from (select created_at,diff_json->'analysis'->q.scene a from public.snapocr_agent_upgrade_logs
     where (diff_json->'analysis') ? q.scene) d
   ) stats),
- 'heads',(select jsonb_agg(to_jsonb(h) order by agent) from public.snapocr_agent_heads h));
+ 'heads',(select jsonb_agg(to_jsonb(h) || jsonb_build_object(
+   'positive',(select count(*) from public.snapocr_trial_votes v where v.agent=h.agent and v.version=h.trial and rating=1),
+   'negative',(select count(*) from public.snapocr_trial_votes v where v.agent=h.agent and v.version=h.trial and rating=-1),
+   'trend',(select jsonb_agg(jsonb_build_object('day',to_char(d.dt,'MM/DD'),'total',(
+     select coalesce(sum((l.diff_json->'analysis'->q.scene->>'selected')::int),0)
+     from public.snapocr_agent_upgrade_logs l join public.snapocr_learning q on q.agent=h.agent
+     where (l.created_at at time zone interval '+08:00')::date=d.dt
+   )) order by d.dt) from (select (now() at time zone interval '+08:00')::date-i dt from generate_series(0,6) i) d)
+ ) order by agent) from public.snapocr_agent_heads h));
 end $$;
 revoke all on function public.snapocr_admin_overview() from public,anon;
 grant execute on function public.snapocr_admin_overview() to authenticated;
@@ -188,4 +206,30 @@ returns jsonb language sql security definer set search_path='' as $$
    join public.snapocr_learning l on l.agent=a.agent and l.scene=s.key)))
  from active;
 $$;
+create function public.snapocr_trial_feedback(p_loaded text,p_agent text default null,p_rating int default null)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare target text;
+begin
+ if not exists(select 1 from public.snapocr_eval_invites where user_id=auth.uid() and enabled) then
+  raise exception 'Invite required' using errcode='42501'; end if;
+ perform 1 from public.snapocr_agent_heads order by agent for share;
+ if p_loaded is distinct from (public.snapocr_get_active_policy('1.6.3')->>'version') then
+  raise exception 'Refresh required'; end if;
+ if p_agent is not null then
+  select trial into strict target from public.snapocr_agent_heads where agent=p_agent and trial is not null;
+  if target<>split_part(p_loaded,' / ',case when p_agent='text' then 1 else 2 end) then raise exception 'Inactive trial'; end if;
+  if p_rating=0 then
+   delete from public.snapocr_trial_votes where voter=auth.uid() and agent=p_agent and version=target;
+  else
+   insert into public.snapocr_trial_votes values(auth.uid(),p_agent,target,p_rating)
+   on conflict(voter,agent,version) do update set rating=excluded.rating;
+  end if;
+ end if;
+ return coalesce((select jsonb_object_agg(h.agent,coalesce(v.rating,0))
+ from public.snapocr_agent_heads h left join public.snapocr_trial_votes v
+ on v.agent=h.agent and v.version=h.trial and v.voter=auth.uid()
+ where h.trial=split_part(p_loaded,' / ',case when h.agent='text' then 1 else 2 end)),'{}');
+end $$;
+revoke all on function public.snapocr_trial_feedback(text,text,int) from public,anon;
+grant execute on function public.snapocr_trial_feedback(text,text,int) to authenticated;
 commit;

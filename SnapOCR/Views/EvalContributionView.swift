@@ -521,6 +521,9 @@ struct MyContributionsView: View {
                 }
             }
 
+            if service.inviteStatus.invited {
+                TrialFeedbackView()
+            }
             Section("我的贡献记录") {
                 if service.isLoadingSamples {
                     HStack {
@@ -978,6 +981,52 @@ struct AdminConsoleView: View {
     }
 }
 
+private struct TrialFeedbackView: View {
+    @ObservedObject private var store = AgentPolicyStore.shared
+    @State private var votes: [String: Int] = [:]
+    @State private var busy = false
+    @State private var failed = false
+
+    var body: some View {
+        Section {
+            if let loaded = store.activePolicy?.version {
+                ForEach(votes.keys.sorted(), id: \.self) { agent in
+                    VStack(alignment: .leading) {
+                        Text(agent == "photo" ? "图片灰度体验" : "文字灰度体验").bold()
+                        Text(loaded.components(separatedBy: " / ").dropFirst(agent == "photo" ? 1 : 0).first ?? "").font(.caption)
+                        HStack {
+                            ForEach([1, -1], id: \.self) { rating in
+                                let selected = votes[agent] == rating
+                                Button((selected ? "✓ " : "") + (rating == 1 ? "有改善" : "有退步")) {
+                                    Task { await submit(loaded, agent, selected ? 0 : rating) }
+                                }.buttonStyle(.bordered).disabled(busy)
+                            }
+                        }
+                        Text("再次点击可撤销，仅提交当前版本的评价。").font(.caption)
+                    }
+                }
+                if failed {
+                    Button("灰度反馈不可用，点此刷新") { Task { await submit(loaded) } }
+                }
+            }
+        }.task(id: store.activePolicy?.version) {
+            votes = [:]
+            if let loaded = store.activePolicy?.version, loaded.contains(" / ") { await submit(loaded) }
+        }
+    }
+
+    private func submit(_ loaded: String, _ agent: String? = nil, _ rating: Int = 0) async {
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await EvalSampleService.shared.trialFeedback(loaded, agent: agent, rating: rating)
+            guard loaded == store.activePolicy?.version else { return }
+            votes = result
+            failed = false
+        } catch { failed = true }
+    }
+}
+
 private struct AgentVersionActions: View {
     let head: LearningHead
     let apply: (String, String, String, String) -> Void
@@ -992,8 +1041,20 @@ private struct AgentVersionActions: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("正式版 \(head.live)", systemImage: "checkmark.seal")
                 .font(.subheadline.bold())
+            Text("近 7 天处理样本 · UTC+8").font(.caption)
+            HStack(alignment: .bottom, spacing: 4) {
+                ForEach(head.trend, id: \.day) { item in
+                    VStack(spacing: 3) {
+                        Text(String(item.total))
+                        Capsule().fill(Color.accentColor)
+                            .frame(width: 9, height: 40 * CGFloat(item.total) / CGFloat(max(1, head.trend.map(\.total).max() ?? 1)))
+                        Text(item.day).minimumScaleFactor(0.6).lineLimit(1)
+                    }.frame(maxWidth: .infinity)
+                }
+            }.font(.caption2)
             if let trial = head.trial {
                 Text("受邀灰度 \(trial)").font(.caption)
+                Text("有改善 \(head.positive) · 有退步 \(head.negative)").font(.caption)
                 HStack {
                     action("转正", "promote", trial)
                     action("撤销灰度", "discard", trial)

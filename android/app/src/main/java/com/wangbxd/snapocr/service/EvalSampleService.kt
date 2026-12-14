@@ -72,7 +72,8 @@ data class AdminPolicyRecord(
 }
 
 data class LearningHead(val agent: String, val live: String, val revision: String,
-                        val trial: String?, val previous: String?, val draft: String?)
+                        val trial: String?, val previous: String?, val draft: String?,
+                        val positive: Int, val negative: Int, val trend: List<Pair<String, Int>>)
 data class LearningScene(val scene: String, val agent: String, val revision: String, val state: String,
                          val threshold: Int, val pending: Int, val processed: Int, val images: Int,
                          val failures: Int, val lastLimit: Int, val lastPath: String, val recent: List<Int>)
@@ -408,7 +409,13 @@ object EvalSampleService {
         val heads = List(versions.length()) { index ->
             with(versions.getJSONObject(index)) {
                 LearningHead(getString("agent"), getString("live"), getString("revision"),
-                    optional("trial"), optional("previous"), optional("draft"))
+                    optional("trial"), optional("previous"), optional("draft"),
+                    getInt("positive"), getInt("negative"), getJSONArray("trend").let { days ->
+                        List(days.length()) { index ->
+                            val day = days.getJSONObject(index)
+                            day.getString("day") to day.getInt("total")
+                        }
+                    })
             }
         }
         val stats = root.optJSONArray("learning") ?: JSONArray()
@@ -439,6 +446,18 @@ object EvalSampleService {
                 contentType = "application/json"
             )
             check(code in 200..299) { "审批失败（HTTP $code）。" }
+        }
+
+    suspend fun trialFeedback(auth: AuthManager, loaded: String, agent: String? = null, rating: Int = 0) =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject().put("p_loaded", loaded)
+            if (agent != null) payload.put("p_agent", agent).put("p_rating", rating)
+            val (code, body) = auth.authorizedSupabaseRequest(
+                path = "/rest/v1/rpc/snapocr_trial_feedback", method = "POST",
+                bodyBytes = payload.toString().toByteArray(Charsets.UTF_8), contentType = "application/json")
+            check(code in 200..299)
+            val result = JSONObject(body)
+            result.keys().asSequence().associateWith { result.getInt(it) }
         }
 
     suspend fun updateLearning(authManager: AuthManager, subject: String, revision: String, action: String, value: String) =

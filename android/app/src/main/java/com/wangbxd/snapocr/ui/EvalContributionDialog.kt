@@ -457,6 +457,41 @@ fun EvalContributionDialog(
 }
 
 @Composable
+private fun TrialFeedback(auth: AuthManager) {
+    val policy by AgentPolicyStore.getInstance(androidx.compose.ui.platform.LocalContext.current).activePolicy.collectAsState()
+    val loaded = policy?.version ?: return
+    val versions = loaded.split(" / ")
+    if (versions.size != 2) return
+    val scope = rememberCoroutineScope()
+    var votes by remember(loaded) { mutableStateOf(emptyMap<String, Int>()) }
+    var busy by remember(loaded) { mutableStateOf(false) }
+    var failed by remember(loaded) { mutableStateOf(false) }
+    suspend fun submit(agent: String? = null, rating: Int = 0) {
+        busy = true
+        try {
+            votes = EvalSampleService.trialFeedback(auth, loaded, agent, rating)
+            failed = false
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            failed = true
+        } finally { busy = false }
+    }
+    LaunchedEffect(loaded) { submit() }
+    votes.forEach { (agent, current) ->
+        Text(if (agent == "photo") "图片灰度体验 · " + versions[1] else "文字灰度体验 · " + versions[0])
+        Row {
+            listOf(1, -1).forEach { rating ->
+                TextButton(enabled = !busy, onClick = {
+                    scope.launch { submit(agent, if (current == rating) 0 else rating) }
+                }) { Text((if (current == rating) "✓ " else "") + if (rating == 1) "有改善" else "有退步") }
+            }
+        }
+        Text("再次点击可撤销，仅提交当前版本的评价。", fontSize = 12.sp)
+    }
+    if (failed) TextButton(onClick = { scope.launch { submit() } }) { Text("灰度反馈不可用，点此刷新") }
+}
+
+@Composable
 fun MyContributionsDialog(
     authManager: AuthManager,
     onDismiss: () -> Unit
@@ -489,6 +524,7 @@ fun MyContributionsDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (inviteStatus.invited) TrialFeedback(authManager)
                 Text(
                     when {
                         inviteStatus.invited -> "受邀状态：已受邀（本月 ${inviteStatus.usedThisMonth} / ${inviteStatus.quotaPerMonth}）"
@@ -851,9 +887,21 @@ private fun LearningCenter(data: AdminOverviewData, enabled: Boolean, save: (Lea
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(title, fontWeight = FontWeight.Bold)
             Text("正式版 ${head.live}", fontSize = 12.sp)
+            Text("近 7 天处理样本 · UTC+8", fontSize = 12.sp)
+            val peak = (head.trend.maxOfOrNull { it.second } ?: 0).coerceAtLeast(1)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.Bottom) {
+                head.trend.forEach { (day, total) ->
+                    Column(Modifier.weight(1f), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                        Text(total.toString(), fontSize = 11.sp)
+                        Box(Modifier.size(9.dp, (40f * total / peak).dp).background(MaterialTheme.colorScheme.primary))
+                        Text(day, fontSize = 9.sp, maxLines = 1)
+                    }
+                }
+            }
             val trial = head.trial
             if (trial != null) {
                 Text("受邀灰度 $trial", fontSize = 12.sp)
+                Text("有改善 " + head.positive + " · 有退步 " + head.negative, fontSize = 12.sp)
                 Row {
                     TextButton(enabled = enabled, onClick = { propose("promote", trial, "转正") }) { Text("转正") }
                     TextButton(enabled = enabled, onClick = { propose("discard", trial, "撤销灰度") }) { Text("撤销灰度") }

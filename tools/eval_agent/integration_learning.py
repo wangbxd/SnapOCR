@@ -97,8 +97,19 @@ def test():
         assert not auto_tune.run_auto_tune(url)['triggered']
     version=outcome['candidate_version']
     assert version not in one("select snapocr_get_active_policy()")['version']
+    try:
+        one("select snapocr_trial_feedback('stale')")
+        raise AssertionError('uninvited feedback')
+    except psycopg.errors.InsufficientPrivilege:
+        pass
     run('insert into snapocr_eval_invites(user_id) values(auth.uid())')
     assert version in one("select snapocr_get_active_policy()")['version']
+    loaded=one("select snapocr_get_active_policy()")['version']
+    for rating in (1,-1,0,1):
+        assert one("select snapocr_trial_feedback(%s,'text',%s)",(loaded,rating))=={'text':rating}
+    stats=next(h for h in one('select snapocr_admin_overview()')['heads'] if h['agent']=='text')
+    assert stats['positive']==1 and stats['negative']==0
+    assert len(stats['trend'])==7 and stats['trend'][-1]['total']==2
     update('text','promote',version,head('text'))
     assert one("select live from snapocr_agent_heads where agent='text'")==version
     update('text','rollback',outcome['baseline_version'],head('text'))
