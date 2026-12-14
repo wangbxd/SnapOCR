@@ -371,6 +371,12 @@ try:
     test()
     test_v074()
     test_v075()
+except Exception as exc:
+    import traceback
+    tb = traceback.format_exc()
+    print(tb)
+    print(f"::error::{type(exc).__name__}: {exc}")
+    raise
 finally:
     db.close()
     owner.execute('drop database '+name+' with (force)')

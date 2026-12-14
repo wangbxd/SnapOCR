@@ -366,7 +366,7 @@ class AgentPolicyStore private constructor(context: Context) {
         }
 
         runCatching {
-            val token = authManager.currentAccessToken()
+            val token = account.currentAccessToken()
             var (code, body) = execute(token)
             if (code !in 200..299 && !token.isNullOrBlank()) {
                 val fallback = execute(null)
