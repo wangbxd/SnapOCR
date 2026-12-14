@@ -9,6 +9,7 @@ from unittest.mock import patch
 from PIL import Image
 
 import comparison
+from make_comparison_fixtures import create
 
 
 def make_pack(folder, agent="photo"):
@@ -44,6 +45,17 @@ class ComparisonTests(unittest.TestCase):
             fixture.write_bytes(b"corrupt")
             with self.assertRaisesRegex(ValueError, "Input hash mismatch"):
                 comparison.load_pack(path, "photo", digest)
+
+    def test_authorized_synthetic_benchmark_has_all_production_scenes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            for agent, digest in create(folder).items():
+                _, cases = comparison.load_pack(folder / f"{digest}.json", agent, digest)
+                self.assertEqual(len(cases), 3 * len(comparison.SCENES[agent]))
+                for case in cases:
+                    image, _, prompt, *_ = comparison.prepare(case, {})
+                    self.assertEqual(image.size, (comparison.SIDE, comparison.SIDE))
+                    self.assertIn(case["instruction"], prompt)
 
     def test_prompt_and_render_use_the_policy_but_input_fixture_stays_fixed(self):
         with tempfile.TemporaryDirectory() as folder:

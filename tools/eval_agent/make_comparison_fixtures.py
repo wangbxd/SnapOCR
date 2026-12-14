@@ -66,8 +66,8 @@ def text_fixture(scene, variant, colors):
         for y in (535, 580, 625):
             draw.line((165, y, 594, y), fill=accent, width=2)
     if scene == "embossed":
-        label(draw, (194, 334), original, "#e0e2e5", 55)
-        label(draw, (190, 330), original, "#3e444a", 55)
+        label(draw, (192, 332), original, "#b4b7bb", 55)
+        label(draw, (190, 330), original, "#34383c", 55)
     else:
         label(draw, (190, 330), original, ink if scene != "curved_pack" else "#f9f7ee", 55)
     protected = [[150, 205, 597, 279], [150, 462, 590, 520]]
