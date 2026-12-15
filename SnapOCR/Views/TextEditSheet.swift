@@ -315,7 +315,7 @@ struct TextEditSheet: View {
                     targetText: isWhole ? "" : (revision?.replacement ?? newText),
                     engineUsed: revision?.feedback.engine == "AI" ? "ai" : "local",
                     provider: revision?.feedback.provider ?? activeProvider.rawValue,
-                    model: revision?.feedback.model ?? activeConfig.imageEditModel,
+                    model: revision?.feedback.model ?? aiStore.config(for: activeProvider).imageEditModel,
                     defaultScene: isWhole ? .photoGlobal : (revision?.scene ?? textScene),
                     defaultOutcome: aiErrorMessage != nil ? .failed : (aiNoticeMessage != nil ? .wrongText : .success),
                     sessionHistory: historySteps

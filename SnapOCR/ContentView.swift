@@ -722,6 +722,143 @@ private struct CloudGalleryView: View {
         }
     }
 
+    private var localWorksSection: some View {
+        Section {
+            ForEach(localWorks) { work in
+                localWorkRow(work)
+            }
+            if localWorks.isEmpty {
+                Text("暂无本地作品。").foregroundStyle(.secondary)
+            } else {
+                folderInputControls
+                localActionButtons
+            }
+        } header: {
+            Text("本地作品管理与分组上传")
+        } footer: {
+            Text("支持先归类本地分组、直接删除本地作品，或打包上传到云端文件夹；若与云端已有文件夹重名，将先询问是否合并。")
+        }
+    }
+
+    private func localWorkRow(_ work: HistoryRecord) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                if !selected.insert(work.id).inserted { selected.remove(work.id) }
+            } label: {
+                HStack(spacing: 10) {
+                    if let image = store.loadImage(for: work) {
+                        Image(uiImage: image)
+                            .resizable().scaledToFill()
+                            .frame(width: 46, height: 42)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text(work.summaryTitle).lineLimit(1)
+                            if work.isSyncedToCloud {
+                                Image(systemName: "icloud.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        HStack(spacing: 6) {
+                            Text(work.displayFolder)
+                                .font(.caption2)
+                                .foregroundStyle(Color.indigo)
+                            Text("· \(work.relativeDateText)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Image(systemName: selected.contains(work.id) ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selected.contains(work.id) ? Color.accentColor : Color.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected.contains(work.id) ? .isSelected : [])
+
+            Button(role: .destructive) {
+                selected.remove(work.id)
+                store.deleteLocal(work)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.caption)
+                    .foregroundStyle(Color.red.opacity(0.85))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var folderInputControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "folder.badge.plus")
+                    .foregroundStyle(Color.accentColor)
+                TextField("输入分组文件夹名称（留空归入默认分组）", text: $folderInput)
+                    .font(.subheadline)
+                if !folderInput.isEmpty {
+                    Button { folderInput = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if !existingFolders.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Text("已有分组:").font(.caption2).foregroundStyle(.secondary)
+                        ForEach(existingFolders, id: \.self) { folder in
+                            Button(folder) {
+                                folderInput = folder
+                            }
+                            .font(.caption2)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                folderInput.lowercased() == folder.lowercased() ? Color.accentColor.opacity(0.22) : Color(.tertiarySystemGroupedBackground),
+                                in: Capsule()
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private var localActionButtons: some View {
+        let tag = folderInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        Button(selectedIDs.count == localWorks.count ? "取消全选" : "全选（\(localWorks.count)）") {
+            selected = selectedIDs.count == localWorks.count ? [] : Set(localWorks.map(\.id))
+        }
+
+        Button {
+            store.setLocalFolder(selectedIDs, folderName: tag)
+            store.cloudSyncStatus = "已将 \(selectedIDs.count) 项本地作品归入「\(tag.isEmpty ? "默认分组" : tag)」。"
+        } label: {
+            Label(tag.isEmpty ? "设为默认分组（\(selectedIDs.count)）" : "本地归入分组「\(tag)」（\(selectedIDs.count)）", systemImage: "folder")
+        }
+        .disabled(selectedIDs.isEmpty)
+
+        Button {
+            triggerUpload()
+        } label: {
+            Text(tag.isEmpty ? "一键上传未同步项（\(selectedUploadableIDs.count)）" : "打包上传到「\(tag)」（\(selectedUploadableIDs.count)）")
+                .fontWeight(.semibold)
+        }
+        .disabled(selectedUploadableIDs.isEmpty)
+
+        Button(role: .destructive) {
+            confirmDeleteLocalSelected = true
+        } label: {
+            Label("删除所选本地作品（\(selectedIDs.count)）", systemImage: "trash")
+        }
+        .disabled(selectedIDs.isEmpty)
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -733,130 +870,7 @@ private struct CloudGalleryView: View {
                         if store.isSyncingCloud { ProgressView("正在处理…") }
                     }
                 }
-                Section {
-                    ForEach(localWorks) { work in
-                        HStack(spacing: 10) {
-                            Button {
-                                if !selected.insert(work.id).inserted { selected.remove(work.id) }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    if let image = store.loadImage(for: work) {
-                                        Image(uiImage: image)
-                                            .resizable().scaledToFill()
-                                            .frame(width: 46, height: 42)
-                                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                            .accessibilityHidden(true)
-                                    }
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 4) {
-                                            Text(work.summaryTitle).lineLimit(1)
-                                            if work.isSyncedToCloud {
-                                                Image(systemName: "icloud.fill")
-                                                    .font(.caption2)
-                                                    .foregroundStyle(Color.accentColor)
-                                            }
-                                        }
-                                        HStack(spacing: 6) {
-                                            Text(work.displayFolder)
-                                                .font(.caption2)
-                                                .foregroundStyle(Color.indigo)
-                                            Text("· \(work.relativeDateText)")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    Spacer()
-                                    Image(systemName: selected.contains(work.id) ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(selected.contains(work.id) ? Color.accentColor : Color.secondary)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(selected.contains(work.id) ? .isSelected : [])
-
-                            Button(role: .destructive) {
-                                selected.remove(work.id)
-                                store.deleteLocal(work)
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.caption)
-                                    .foregroundStyle(Color.red.opacity(0.85))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    if localWorks.isEmpty {
-                        Text("暂无本地作品。").foregroundStyle(.secondary)
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "folder.badge.plus")
-                                    .foregroundStyle(Color.accentColor)
-                                TextField("输入分组文件夹名称（留空归入默认分组）", text: $folderInput)
-                                    .font(.subheadline)
-                                if !folderInput.isEmpty {
-                                    Button { folderInput = "" } label: {
-                                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            if !existingFolders.isEmpty {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 6) {
-                                        Text("已有分组:").font(.caption2).foregroundStyle(.secondary)
-                                        ForEach(existingFolders, id: \.self) { folder in
-                                            Button(folder) {
-                                                folderInput = folder
-                                            }
-                                            .font(.caption2)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .background(
-                                                folderInput.lowercased() == folder.lowercased() ? Color.accentColor.opacity(0.22) : Color(.tertiarySystemGroupedBackground),
-                                                in: Capsule()
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.vertical, 2)
-
-                        Button(selectedIDs.count == localWorks.count ? "取消全选" : "全选（\(localWorks.count)）") {
-                            selected = selectedIDs.count == localWorks.count ? [] : Set(localWorks.map(\.id))
-                        }
-
-                        Button {
-                            let tag = folderInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                            store.setLocalFolder(selectedIDs, folderName: tag)
-                            store.cloudSyncStatus = "已将 \(selectedIDs.count) 项本地作品归入「\(tag.isEmpty ? "默认分组" : tag)」。"
-                        } label: {
-                            let tag = folderInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                            Label(tag.isEmpty ? "设为默认分组（\(selectedIDs.count)）" : "本地归入分组「\(tag)」（\(selectedIDs.count)）", systemImage: "folder")
-                        }
-                        .disabled(selectedIDs.isEmpty)
-
-                        Button {
-                            triggerUpload()
-                        } label: {
-                            let tag = folderInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                            Text(tag.isEmpty ? "一键上传未同步项（\(selectedUploadableIDs.count)）" : "打包上传到「\(tag)」（\(selectedUploadableIDs.count)）")
-                                .fontWeight(.semibold)
-                        }
-                        .disabled(selectedUploadableIDs.isEmpty)
-
-                        Button(role: .destructive) {
-                            confirmDeleteLocalSelected = true
-                        } label: {
-                            Label("删除所选本地作品（\(selectedIDs.count)）", systemImage: "trash")
-                        }
-                        .disabled(selectedIDs.isEmpty)
-                    }
-                } header: {
-                    Text("本地作品管理与分组上传")
-                } footer: {
-                    Text("支持先归类本地分组、直接删除本地作品，或打包上传到云端文件夹；若与云端已有文件夹重名，将先询问是否合并。")
-                }
+                localWorksSection
 
                 Section {
                     Button("查看／刷新云端作品") {
