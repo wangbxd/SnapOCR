@@ -60,6 +60,8 @@ private struct HomeDashboardView: View {
     @ObservedObject var historyStore: HistoryStore
     @State private var showCloudGallery = false
     @State private var showRecentGallery = false
+    @State private var selectedGalleryFolder: String = "全部"
+    @State private var inspectingRecord: HistoryRecord?
     @State private var pendingGalleryAction: GalleryCloudAction?
 
     private enum GalleryCloudAction: Identifiable {
@@ -228,27 +230,55 @@ private struct HomeDashboardView: View {
                             }
 
                             if showRecentGallery {
+                                let localFolders = historyStore.allLocalFolders(for: authManager.currentUser?.id)
+                                let filteredWorks = selectedGalleryFolder == "全部"
+                                    ? localWorks
+                                    : localWorks.filter { $0.displayFolder == selectedGalleryFolder }
                                 if localWorks.isEmpty {
                                     Text("还没有本地作品。拍照识字或保存改图后，作品会显示在这里。")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .padding(.horizontal, 4)
                                 } else {
+                                    if !localFolders.isEmpty {
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 8) {
+                                                ForEach(["全部"] + localFolders, id: \.self) { folder in
+                                                    let active = selectedGalleryFolder == folder
+                                                    Button {
+                                                        selectedGalleryFolder = folder
+                                                    } label: {
+                                                        Text(folder)
+                                                            .font(.caption.weight(active ? .semibold : .regular))
+                                                            .padding(.horizontal, 10)
+                                                            .padding(.vertical, 5)
+                                                            .background(
+                                                                active ? Color.indigo : Color(.secondarySystemGroupedBackground),
+                                                                in: Capsule()
+                                                            )
+                                                            .foregroundStyle(active ? Color.white : Color.primary)
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     ScrollView(.horizontal, showsIndicators: false) {
                                         HStack(spacing: 12) {
-                                            ForEach(localWorks) { record in
-                                                NavigationLink {
-                                                    OCRWorkspaceView(
-                                                        initialMode: .imageEdit,
-                                                        aiStore: aiStore,
-                                                        historyStore: historyStore,
-                                                        preloadImage: historyStore.loadImage(for: record)
-                                                    )
+                                            ForEach(filteredWorks) { record in
+                                                Button {
+                                                    inspectingRecord = record
                                                 } label: {
                                                     historyCard(record: record)
                                                 }
                                                 .buttonStyle(.plain)
                                                 .contextMenu {
+                                                    Button {
+                                                        inspectingRecord = record
+                                                    } label: {
+                                                        Label("查看修改历史与详情", systemImage: "clock.arrow.circlepath")
+                                                    }
                                                     if authManager.currentUser?.isCloudVerified == true {
                                                         if record.isSyncedToCloud {
                                                             Button(role: .destructive) {
@@ -297,6 +327,13 @@ private struct HomeDashboardView: View {
         .sheet(isPresented: $showCloudGallery) {
             CloudGalleryView(store: historyStore, auth: authManager)
         }
+        .sheet(item: $inspectingRecord) { record in
+            HistoryRecordDetailSheet(
+                record: record,
+                historyStore: historyStore,
+                aiStore: aiStore
+            )
+        }
         .alert(pendingGalleryAction?.title ?? "", isPresented: Binding(
             get: { pendingGalleryAction != nil },
             set: { if !$0 { pendingGalleryAction = nil } }
@@ -338,7 +375,15 @@ private struct HomeDashboardView: View {
                         .frame(width: 136, height: 96)
                 }
 
-                if record.editedCount > 0 {
+                if record.revisionList.count > 1 {
+                    Text("\(record.revisionList.count - 1) 轮历史")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.indigo.opacity(0.88), in: Capsule())
+                        .padding(6)
+                } else if record.editedCount > 0 {
                     Text("改字 \(record.editedCount)")
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(Color.white)
@@ -357,9 +402,14 @@ private struct HomeDashboardView: View {
                 .lineLimit(1)
 
             HStack(spacing: 4) {
-                Text(record.relativeDateText)
+                Text(record.displayFolder)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Color.indigo)
+                    .lineLimit(1)
+                Text("· \(record.relativeDateText)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 Spacer()
                 if record.isSyncedToCloud {
                     Image(systemName: "icloud.fill")
@@ -525,6 +575,103 @@ private struct HomeDashboardView: View {
 
 // MARK: - Immersive Darkroom Studio (OCR + In-Place Text Edit + Compare Slider + Laser Scan)
 
+private struct HistoryRecordDetailSheet: View {
+    let record: HistoryRecord
+    @ObservedObject var historyStore: HistoryStore
+    @ObservedObject var aiStore: AIProviderStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("作品概览") {
+                    if let img = historyStore.loadImage(for: record) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: 260)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    LabeledContent("所属分组", value: record.displayFolder)
+                    LabeledContent("保存时间", value: record.relativeDateText)
+                    LabeledContent("修改轮数", value: "\(max(record.editedCount, max(0, record.revisionList.count - 1))) 轮")
+                    if let img = historyStore.loadImage(for: record) {
+                        NavigationLink {
+                            OCRWorkspaceView(
+                                initialMode: .imageEdit,
+                                aiStore: aiStore,
+                                historyStore: historyStore,
+                                preloadImage: img
+                            )
+                        } label: {
+                            Label("基于当前结果继续改字", systemImage: "wand.and.stars")
+                                .fontWeight(.semibold)
+                        }
+                    }
+                }
+
+                if !record.revisionList.isEmpty {
+                    Section("本次修改历史（原图与每轮生成图 · 共 \(record.revisionList.count) 步）") {
+                        ForEach(record.revisionList) { rev in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text(rev.title)
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    if !rev.model.isEmpty {
+                                        Text(rev.model)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    } else if !rev.provider.isEmpty {
+                                        Text(rev.provider)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                if !rev.instruction.isEmpty {
+                                    Text("提问 / 指令：\(rev.instruction)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if let revImg = historyStore.loadRevisionImage(filename: rev.imageFilename) {
+                                    Image(uiImage: revImg)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(maxWidth: .infinity, maxHeight: 200)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    NavigationLink {
+                                        OCRWorkspaceView(
+                                            initialMode: .imageEdit,
+                                            aiStore: aiStore,
+                                            historyStore: historyStore,
+                                            preloadImage: revImg
+                                        )
+                                    } label: {
+                                        Label("从这一步继续改字", systemImage: "arrow.uturn.right")
+                                            .font(.caption.weight(.medium))
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                } else {
+                    Section("修改历史") {
+                        Text("该作品为早期保存的单图记录；后续保存的改字/修图作品会自动保留原图、每轮指令及生成效果图。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle(record.summaryTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+        }
+    }
+}
+
 private struct CloudGalleryView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: HistoryStore
@@ -533,12 +680,24 @@ private struct CloudGalleryView: View {
     @State private var folderInput: String = ""
     @State private var duplicateFolderMatch: String?
     @State private var pendingDeletion: CloudWorkRow?
+    @State private var pendingFolderDeletion: String?
+    @State private var confirmDeleteLocalSelected = false
     @State private var previewingWork: CloudWorkRow?
 
     private var localWorks: [HistoryRecord] { store.localWorks(for: auth.currentUser?.id) }
-    private var available: [HistoryRecord] { localWorks.filter { !$0.isSyncedToCloud } }
-    private var selectedIDs: Set<UUID> { selected.intersection(available.map(\.id)) }
-    private var existingFolders: [String] { store.remoteFolders(for: auth.currentUser?.id) }
+    private var selectedIDs: Set<UUID> { selected.intersection(localWorks.map(\.id)) }
+    private var selectedUploadableIDs: Set<UUID> {
+        Set(localWorks.filter { selectedIDs.contains($0.id) && !$0.isSyncedToCloud }.map(\.id))
+    }
+    private var existingFolders: [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for f in store.remoteFolders(for: auth.currentUser?.id) + store.allLocalFolders(for: auth.currentUser?.id) {
+            guard f != "默认分组" else { continue }
+            if seen.insert(f.lowercased()).inserted { result.append(f) }
+        }
+        return result.sorted()
+    }
     private var groupedRemoteWorks: [(folder: String, items: [CloudWorkRow])] {
         let works = store.remoteWorks(for: auth.currentUser?.id)
         let dict = Dictionary(grouping: works, by: { $0.displayFolder })
@@ -550,7 +709,7 @@ private struct CloudGalleryView: View {
     }
 
     private func triggerUpload() {
-        let ids = selectedIDs
+        let ids = selectedUploadableIDs
         guard !ids.isEmpty else { return }
         let trimmed = folderInput.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty, let matched = store.existingFolderMatch(named: trimmed, for: auth.currentUser?.id) {
@@ -575,38 +734,64 @@ private struct CloudGalleryView: View {
                     }
                 }
                 Section {
-                    ForEach(available) { work in
-                        Button {
-                            if !selected.insert(work.id).inserted { selected.remove(work.id) }
-                        } label: {
-                            HStack(spacing: 10) {
-                                if let image = store.loadImage(for: work) {
-                                    Image(uiImage: image)
-                                        .resizable().scaledToFill()
-                                        .frame(width: 46, height: 42)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                        .accessibilityHidden(true)
+                    ForEach(localWorks) { work in
+                        HStack(spacing: 10) {
+                            Button {
+                                if !selected.insert(work.id).inserted { selected.remove(work.id) }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    if let image = store.loadImage(for: work) {
+                                        Image(uiImage: image)
+                                            .resizable().scaledToFill()
+                                            .frame(width: 46, height: 42)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                            .accessibilityHidden(true)
+                                    }
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 4) {
+                                            Text(work.summaryTitle).lineLimit(1)
+                                            if work.isSyncedToCloud {
+                                                Image(systemName: "icloud.fill")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(Color.accentColor)
+                                            }
+                                        }
+                                        HStack(spacing: 6) {
+                                            Text(work.displayFolder)
+                                                .font(.caption2)
+                                                .foregroundStyle(Color.indigo)
+                                            Text("· \(work.relativeDateText)")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    Image(systemName: selected.contains(work.id) ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(selected.contains(work.id) ? Color.accentColor : Color.secondary)
                                 }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(work.summaryTitle).lineLimit(1)
-                                    Text(work.relativeDateText).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: selected.contains(work.id) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selected.contains(work.id) ? Color.accentColor : Color.secondary)
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected.contains(work.id) ? .isSelected : [])
+
+                            Button(role: .destructive) {
+                                selected.remove(work.id)
+                                store.deleteLocal(work)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.red.opacity(0.85))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selected.contains(work.id) ? .isSelected : [])
                     }
-                    if available.isEmpty {
-                        Text("没有待同步的本地作品。").foregroundStyle(.secondary)
+                    if localWorks.isEmpty {
+                        Text("暂无本地作品。").foregroundStyle(.secondary)
                     } else {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
                                 Image(systemName: "folder.badge.plus")
                                     .foregroundStyle(Color.accentColor)
-                                TextField("输入上传文件夹名称（选填，留空归入默认分组）", text: $folderInput)
+                                TextField("输入分组文件夹名称（留空归入默认分组）", text: $folderInput)
                                     .font(.subheadline)
                                 if !folderInput.isEmpty {
                                     Button { folderInput = "" } label: {
@@ -637,22 +822,40 @@ private struct CloudGalleryView: View {
                         }
                         .padding(.vertical, 2)
 
-                        Button(selectedIDs.count == available.count ? "取消全选" : "全选") {
-                            selected = selectedIDs.count == available.count ? [] : Set(available.map(\.id))
+                        Button(selectedIDs.count == localWorks.count ? "取消全选" : "全选（\(localWorks.count)）") {
+                            selected = selectedIDs.count == localWorks.count ? [] : Set(localWorks.map(\.id))
                         }
+
+                        Button {
+                            let tag = folderInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            store.setLocalFolder(selectedIDs, folderName: tag)
+                            store.cloudSyncStatus = "已将 \(selectedIDs.count) 项本地作品归入「\(tag.isEmpty ? "默认分组" : tag)」。"
+                        } label: {
+                            let tag = folderInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            Label(tag.isEmpty ? "设为默认分组（\(selectedIDs.count)）" : "本地归入分组「\(tag)」（\(selectedIDs.count)）", systemImage: "folder")
+                        }
+                        .disabled(selectedIDs.isEmpty)
+
                         Button {
                             triggerUpload()
                         } label: {
                             let tag = folderInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                            Text(tag.isEmpty ? "一键同步所选（\(selectedIDs.count)）" : "打包上传到「\(tag)」（\(selectedIDs.count)）")
+                            Text(tag.isEmpty ? "一键上传未同步项（\(selectedUploadableIDs.count)）" : "打包上传到「\(tag)」（\(selectedUploadableIDs.count)）")
                                 .fontWeight(.semibold)
+                        }
+                        .disabled(selectedUploadableIDs.isEmpty)
+
+                        Button(role: .destructive) {
+                            confirmDeleteLocalSelected = true
+                        } label: {
+                            Label("删除所选本地作品（\(selectedIDs.count)）", systemImage: "trash")
                         }
                         .disabled(selectedIDs.isEmpty)
                     }
                 } header: {
-                    Text("选择要上传的本地作品")
+                    Text("本地作品管理与分组上传")
                 } footer: {
-                    Text("支持多选作品归入同一文件夹上传；若与已有文件夹重名，将先询问您是否合并加入。")
+                    Text("支持先归类本地分组、直接删除本地作品，或打包上传到云端文件夹；若与云端已有文件夹重名，将先询问是否合并。")
                 }
 
                 Section {
@@ -723,6 +926,14 @@ private struct CloudGalleryView: View {
                                     Text("\(group.items.count) 项")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
+                                    Button(role: .destructive) {
+                                        pendingFolderDeletion = group.folder
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.caption)
+                                            .foregroundStyle(Color.red.opacity(0.85))
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                         }
@@ -730,7 +941,7 @@ private struct CloudGalleryView: View {
                 } header: {
                     Text("云端作品（按分组文件夹）")
                 } footer: {
-                    Text("点击任意作品可预览缩略图与识别内容；删除云端副本会保留本机已有的作品。")
+                    Text("点击分组右侧垃圾桶可整组删除该云端文件夹；删除云端副本会保留本机已有的作品。")
                 }
             }
             .disabled(store.isSyncingCloud)
@@ -745,12 +956,33 @@ private struct CloudGalleryView: View {
                 }
             }
             .onChange(of: auth.currentUser?.id) { _, _ in dismiss() }
+            .alert("删除所选本地作品？", isPresented: $confirmDeleteLocalSelected) {
+                Button("删除（\(selectedIDs.count) 项）", role: .destructive) {
+                    let ids = selectedIDs
+                    store.deleteLocalBatch(ids)
+                    selected.subtract(ids)
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将从本机移除所选 \(selectedIDs.count) 项作品及其本地修改历史（已上传的云端副本不受影响）。")
+            }
+            .alert("删除整个云端分组？", isPresented: Binding(
+                get: { pendingFolderDeletion != nil },
+                set: { if !$0 { pendingFolderDeletion = nil } }
+            ), presenting: pendingFolderDeletion) { folder in
+                Button("整组删除「\(folder)」", role: .destructive) {
+                    Task { await store.deleteCloudFolder(folder) }
+                }
+                Button("取消", role: .cancel) {}
+            } message: { folder in
+                Text("将删除云端分组「\(folder)」下的全部作品副本，本机已有作品会继续保留。")
+            }
             .alert("云端已存在同名分组", isPresented: Binding(
                 get: { duplicateFolderMatch != nil },
                 set: { if !$0 { duplicateFolderMatch = nil } }
             ), presenting: duplicateFolderMatch) { existing in
                 Button("加入已有分组「\(existing)」") {
-                    let ids = selectedIDs
+                    let ids = selectedUploadableIDs
                     duplicateFolderMatch = nil
                     Task {
                         await store.uploadSelected(ids, folderName: existing)
@@ -765,7 +997,7 @@ private struct CloudGalleryView: View {
                     duplicateFolderMatch = nil
                 }
             } message: { existing in
-                Text("当前账号云端已有文件夹「\(existing)」。您可以选择将本次所选的 \(selectedIDs.count) 项作品合并加入该分组，或重新命名新建文件夹。")
+                Text("当前账号云端已有文件夹「\(existing)」。您可以选择将本次所选的 \(selectedUploadableIDs.count) 项待上传作品合并加入该分组，或重新命名新建文件夹。")
             }
             .sheet(item: $previewingWork) { work in
                 NavigationStack {
@@ -844,7 +1076,20 @@ struct OCRWorkspaceView: View {
     @State private var recognizedText: String = ""
 
     @State private var showTextOverlays: Bool = true
+    @State private var includeFragmentText: Bool = false
+    @State private var showWholeContributionSheet: Bool = false
     @State private var showCompareSlider: Bool = false
+    @ObservedObject private var evalService = EvalSampleService.shared
+
+    private var filteredNoiseCount: Int {
+        textBlocks.filter(\.isFragmentNoise).count
+    }
+
+    private var visibleTextBlocks: [RecognizedTextBlock] {
+        if includeFragmentText { return textBlocks }
+        let main = textBlocks.filter { !$0.isFragmentNoise }
+        return main.isEmpty ? textBlocks : main
+    }
     @State private var wholeImageEditor = false
     @State private var editingBlock: RecognizedTextBlock?
     @State private var editorSheetVisible = false
@@ -947,6 +1192,35 @@ struct OCRWorkspaceView: View {
         }
         .sheet(isPresented: $showAISettings) {
             AICenterView(store: aiStore, showDoneButton: true)
+        }
+        .sheet(isPresented: $showWholeContributionSheet) {
+            if let orig = originalImage, let cur = currentImage {
+                let prevImg: UIImage? = sessionVersions.count > 1 ? sessionVersions[sessionVersions.count - 2].image : nil
+                let historySteps = sessionVersions.enumerated().map { idx, rev in
+                    EvalSessionStep(
+                        step: idx + 1,
+                        operation: rev.operation,
+                        provider: rev.feedback.provider ?? rev.feedback.engine,
+                        model: rev.feedback.model ?? "",
+                        instruction: rev.instruction.isEmpty ? (rev.replacement ?? "") : rev.instruction,
+                        notice: rev.notice ?? ""
+                    )
+                }
+                let lastRev = sessionVersions.last
+                EvalContributionSheet(
+                    sourceCrop: orig,
+                    previousCrop: prevImg,
+                    resultCrop: cur,
+                    originalText: "",
+                    targetText: "",
+                    engineUsed: lastRev?.feedback.engine == "本地" ? "local" : "ai",
+                    provider: lastRev?.feedback.provider ?? aiStore.selectedProvider.rawValue,
+                    model: lastRev?.feedback.model ?? aiStore.activeConfig.imageEditModel,
+                    defaultScene: .photoGlobal,
+                    defaultOutcome: .success,
+                    sessionHistory: historySteps
+                )
+            }
         }
         .fullScreenCover(isPresented: $showCropSheet) {
             if let imgToCrop = (workspaceMode == .imageTranslation ? originalImage : currentImage) ?? originalImage {
@@ -1101,7 +1375,7 @@ struct OCRWorkspaceView: View {
                     } else {
                         ImageTextEditView(
                             image: image,
-                            blocks: textBlocks,
+                            blocks: visibleTextBlocks,
                             showOverlays: showTextOverlays
                         ) { tappedBlock in
                             HapticFeedback.light()
@@ -1203,12 +1477,25 @@ struct OCRWorkspaceView: View {
                     .disabled(isProcessing)
 
                     if !isProcessing {
-                        Text(showCompareSlider ? "左右拖动发光竖线对比原图与修后效果" : (textBlocks.isEmpty ? "未检测到可编辑文字" : "已识别 \(textBlocks.count) 处文字 · 点选蓝框改字"))
-                            .font(.caption2)
-                            .foregroundStyle(Color.white.opacity(0.82))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.55), in: Capsule())
+                        HStack(spacing: 8) {
+                            Text(showCompareSlider ? "左右拖动发光竖线对比原图与修后效果" : (visibleTextBlocks.isEmpty ? "未检测到可编辑文字" : "已识别 \(visibleTextBlocks.count) 处文字 · 点选蓝框改字"))
+                                .font(.caption2)
+                                .foregroundStyle(Color.white.opacity(0.82))
+                            if !showCompareSlider && filteredNoiseCount > 0 {
+                                Button {
+                                    HapticFeedback.light()
+                                    includeFragmentText.toggle()
+                                } label: {
+                                    Text(includeFragmentText ? "隐藏散碎字(\(filteredNoiseCount))" : "含散碎字(+\(filteredNoiseCount))")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(includeFragmentText ? Color.yellow : Color.cyan)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.55), in: Capsule())
                     }
 
                     HStack(spacing: 0) {
@@ -1310,6 +1597,16 @@ struct OCRWorkspaceView: View {
         }
         .buttonStyle(.borderedProminent)
         .disabled(sessionVersions.isEmpty)
+
+        if evalService.inviteStatus.invited && (!sessionVersions.isEmpty || !editHistory.isEmpty) && originalImage != nil && currentImage != nil {
+            Button {
+                showWholeContributionSheet = true
+            } label: {
+                Label("贡献案例", systemImage: "doc.badge.plus")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.teal)
+        }
     }
 
     // MARK: - Text Extract & AI Assistant Mode
@@ -1677,8 +1974,27 @@ struct OCRWorkspaceView: View {
                 switch result {
                 case .success:
                     HapticFeedback.success()
-                    historyStore.save(image: image, recognizedText: recognizedText, editedCount: editHistory.count)
-                    showToast("已保存到系统相册并收录到作品画廊")
+                    var revs: [HistoryRevisionInput] = []
+                    if let orig = originalImage {
+                        revs.append(HistoryRevisionInput(step: 0, title: "初始原图", instruction: "", provider: "", model: "", image: orig))
+                    }
+                    for (idx, item) in sessionVersions.enumerated() {
+                        revs.append(HistoryRevisionInput(
+                            step: idx + 1,
+                            title: "第 \(idx + 1) 轮 · \(item.operation)",
+                            instruction: item.instruction.isEmpty ? (item.replacement ?? "") : item.instruction,
+                            provider: item.feedback.provider ?? item.feedback.engine,
+                            model: item.feedback.model ?? "",
+                            image: item.image
+                        ))
+                    }
+                    historyStore.save(
+                        image: image,
+                        recognizedText: recognizedText,
+                        editedCount: max(editHistory.count, sessionVersions.count),
+                        revisions: revs
+                    )
+                    showToast("已保存到系统相册并收录到作品画廊（含修改历史）")
                 case .failure(let error):
                     errorMessage = "保存失败：\(error.localizedDescription)"
                 }

@@ -293,8 +293,10 @@ struct TextEditSheet: View {
                 APIKeyGuideView(initialProvider: activeProvider)
             }
             .sheet(isPresented: $showEvalContributionSheet) {
-                let srcCrop = AIImageTextEditor.minimalCrop(from: sourceImage, block: block)
-                let resCrop = revision.map { AIImageTextEditor.minimalCrop(from: $0.image, block: block) }
+                let isWhole = wholeImage || revision?.replacement == nil
+                let srcCrop = isWhole ? sessionOriginal : AIImageTextEditor.minimalCrop(from: sourceImage, block: block)
+                let prevCrop: UIImage? = (isWhole && revisions.count > 1) ? sourceImage : nil
+                let resCrop: UIImage? = isWhole ? (revision?.image ?? activeDisplayedFullImage) : revision.map { AIImageTextEditor.minimalCrop(from: $0.image, block: block) }
                 let historySteps = revisions.enumerated().map { idx, rev in
                     EvalSessionStep(
                         step: idx + 1,
@@ -307,13 +309,14 @@ struct TextEditSheet: View {
                 }
                 EvalContributionSheet(
                     sourceCrop: srcCrop,
+                    previousCrop: prevCrop,
                     resultCrop: resCrop,
-                    originalText: block.currentText,
-                    targetText: revision?.replacement ?? newText,
+                    originalText: isWhole ? "" : block.currentText,
+                    targetText: isWhole ? "" : (revision?.replacement ?? newText),
                     engineUsed: revision?.feedback.engine == "AI" ? "ai" : "local",
-                    provider: revision?.feedback.provider ?? "",
-                    model: revision?.feedback.model ?? "",
-                    defaultScene: revision?.scene ?? textScene,
+                    provider: revision?.feedback.provider ?? activeProvider.rawValue,
+                    model: revision?.feedback.model ?? activeConfig.imageEditModel,
+                    defaultScene: isWhole ? .photoGlobal : (revision?.scene ?? textScene),
                     defaultOutcome: aiErrorMessage != nil ? .failed : (aiNoticeMessage != nil ? .wrongText : .success),
                     sessionHistory: historySteps
                 )
@@ -384,11 +387,11 @@ struct TextEditSheet: View {
                             .font(.caption.weight(.semibold))
                     }
                 }
-                if evalService.inviteStatus.invited && !wholeImage {
+                if evalService.inviteStatus.invited {
                     Button {
                         showEvalContributionSheet = true
                     } label: {
-                        Label("贡献脱敏失败案例（仅局部裁剪）", systemImage: "doc.badge.plus")
+                        Label(wholeImage ? "贡献脱敏失败案例" : "贡献脱敏失败案例（仅局部裁剪）", systemImage: "doc.badge.plus")
                             .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.borderless)
@@ -408,7 +411,7 @@ struct TextEditSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                 }
-                if evalService.inviteStatus.invited && !wholeImage {
+                if evalService.inviteStatus.invited {
                     Button {
                         showEvalContributionSheet = true
                     } label: {
@@ -421,7 +424,7 @@ struct TextEditSheet: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(Color.orange.opacity(0.1))
-        } else if revision?.editSession == editSession && revision?.replacement != nil && evalService.inviteStatus.invited && !wholeImage {
+        } else if revision?.editSession == editSession && evalService.inviteStatus.invited && (wholeImage || revision?.replacement != nil) {
             HStack(spacing: 6) {
                 Image(systemName: "checkmark.seal.fill")
                     .foregroundStyle(Color.teal)
@@ -1081,13 +1084,21 @@ struct TextEditSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             let uniqueSuggestions = Array(NSOrderedSet(array: recommendations).compactMap { $0 as? String })
             ForEach(uniqueSuggestions, id: \.self) { suggestion in
-                let isSelected = aiStyleInstruction.trimmingCharacters(in: .whitespacesAndNewlines) == suggestion
+                let trimmedCurrent = aiStyleInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isSelected = trimmedCurrent.contains(suggestion)
                 HStack(alignment: .top, spacing: 8) {
                     Button {
                         if isSelected {
-                            aiStyleInstruction = ""
-                        } else {
+                            let parts = trimmedCurrent
+                                .components(separatedBy: CharacterSet(charactersIn: "；;\n"))
+                                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                .filter { !$0.isEmpty && $0 != suggestion }
+                            aiStyleInstruction = parts.joined(separator: "；")
+                        } else if trimmedCurrent.isEmpty {
                             aiStyleInstruction = suggestion
+                        } else {
+                            let cleanExisting = trimmedCurrent.trimmingCharacters(in: CharacterSet(charactersIn: "；;。 "))
+                            aiStyleInstruction = "\(cleanExisting)；\(suggestion)"
                         }
                     } label: {
                         HStack(alignment: .top, spacing: 6) {

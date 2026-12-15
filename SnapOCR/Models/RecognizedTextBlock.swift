@@ -12,6 +12,10 @@ struct RecognizedTextBlock: Identifiable, Equatable {
     let rotationAngle: CGFloat
     /// Optional per-character Vision normalized boxes parallel to Array(originalText)
     let charBoxes: [CGRect]
+    /// Recognition confidence (0...1)
+    let confidence: Float
+    /// True when the block looks like disconnected/rotated/low-confidence decorative fragment noise
+    let isFragmentNoise: Bool
 
     init(
         id: UUID = UUID(),
@@ -19,7 +23,9 @@ struct RecognizedTextBlock: Identifiable, Equatable {
         currentText: String? = nil,
         boundingBox: CGRect,
         rotationAngle: CGFloat = 0,
-        charBoxes: [CGRect] = []
+        charBoxes: [CGRect] = [],
+        confidence: Float = 1.0,
+        isFragmentNoise: Bool = false
     ) {
         self.id = id
         self.originalText = originalText
@@ -27,6 +33,8 @@ struct RecognizedTextBlock: Identifiable, Equatable {
         self.boundingBox = boundingBox
         self.rotationAngle = rotationAngle
         self.charBoxes = charBoxes
+        self.confidence = confidence
+        self.isFragmentNoise = isFragmentNoise
     }
 
     /// Converts Vision normalized bounding box to UIKit/SwiftUI coordinate space (origin at top-left)

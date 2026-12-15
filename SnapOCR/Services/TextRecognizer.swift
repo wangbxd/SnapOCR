@@ -73,13 +73,41 @@ struct TextRecognizer {
                     }
 
                     let leading = str.prefix(while: \.isWhitespace).count
-                    let finalCharBoxes = Array(charBoxes.dropFirst(leading).prefix(trimmed.count))
+                    var cleanText = trimmed
+                    var finalCharBoxes = Array(charBoxes.dropFirst(leading).prefix(cleanText.count))
+                    var adjustedBox = observation.boundingBox
+
+                    // Trim isolated trailing crease/shadow artifact glyph (e.g. packaging seam misread as 1 extra char)
+                    if !forVerification, cleanText.count >= 4, finalCharBoxes.count == cleanText.count {
+                        let boxes = finalCharBoxes
+                        let last = boxes[boxes.count - 1]
+                        let prev = boxes[boxes.count - 2]
+                        let avgWidth = boxes.dropLast().map(\.width).reduce(0, +) / CGFloat(max(1, boxes.count - 1))
+                        let gap = last.minX - prev.maxX
+                        let weirdGap = avgWidth > 0 && gap > avgWidth * 1.15
+                        let weirdShape = last.width > 0 && last.height > 0 && (last.height / last.width > 3.2 || last.width < avgWidth * 0.28)
+                        if (weirdGap || weirdShape) && candidate.confidence < 0.72 {
+                            cleanText = String(cleanText.dropLast())
+                            finalCharBoxes = Array(boxes.dropLast())
+                            let union = finalCharBoxes.filter { !$0.isEmpty }.reduce(CGRect.null) { $0.union($1) }
+                            if !union.isNull && !union.isEmpty { adjustedBox = union }
+                        }
+                    }
+
+                    let asciiLettersOnly = cleanText.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) && $0.isASCII }
+                    let symbolsOnly = cleanText.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.union(.symbols).contains($0) }
+                    let isTiltedDecorative = abs(angle) > 0.34 // > ~19.5 degrees
+                    let isShortLatinFragment = asciiLettersOnly && cleanText.count <= 3 && (adjustedBox.height < 0.045 || candidate.confidence < 0.72)
+                    let isLowConfFragment = candidate.confidence < 0.42 || (symbolsOnly && cleanText.count <= 2)
+                    let isFragment = isTiltedDecorative || isShortLatinFragment || isLowConfFragment
 
                     return RecognizedTextBlock(
-                        originalText: trimmed,
-                        boundingBox: observation.boundingBox,
+                        originalText: cleanText,
+                        boundingBox: adjustedBox,
                         rotationAngle: angle,
-                        charBoxes: finalCharBoxes
+                        charBoxes: finalCharBoxes,
+                        confidence: candidate.confidence,
+                        isFragmentNoise: isFragment
                     )
                 }
 
@@ -153,7 +181,8 @@ struct TextRecognizer {
                     }
                     return RecognizedTextBlock(id: block.id, originalText: block.originalText,
                                                boundingBox: block.boundingBox, rotationAngle: block.rotationAngle,
-                                               charBoxes: boxes)
+                                               charBoxes: boxes, confidence: block.confidence,
+                                               isFragmentNoise: block.isFragmentNoise)
                 }
                 continuation.resume(returning: OCRResult(normalizedImage: normalized, blocks: enriched))
             }

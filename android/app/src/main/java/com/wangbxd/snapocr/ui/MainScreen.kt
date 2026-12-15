@@ -635,6 +635,15 @@ fun MainScreen(
                         configuring = showAISettings)
                 } else {
                     // Immersive Darkroom Canvas
+                    val noiseCount = textBlocks.count { it.isFragmentNoise }
+                    var includeFragmentText by remember { mutableStateOf(false) }
+                    val visibleBlocks = if (includeFragmentText) textBlocks else {
+                        val main = textBlocks.filterNot { it.isFragmentNoise }
+                        main.ifEmpty { textBlocks }
+                    }
+                    var showWholeEvalDialog by remember { mutableStateOf(false) }
+                    val evalInviteMain by EvalSampleService.inviteStatus.collectAsState()
+
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -647,7 +656,7 @@ fun MainScreen(
                         if (bmp != null) {
                             InteractiveImageOverlay(
                                 bitmap = bmp,
-                                blocks = textBlocks,
+                                blocks = visibleBlocks,
                                 showOverlays = showOverlays,
                                 onBlockClick = { editingBlock = it }
                             )
@@ -691,6 +700,41 @@ fun MainScreen(
                             OutlinedButton(onClick = { showImageHistory = true }, enabled = !isProcessing && sessionVersions.isNotEmpty()) {
                                 Text("修改历史")
                             }
+                            if (noiseCount > 0) {
+                                OutlinedButton(onClick = { includeFragmentText = !includeFragmentText }, enabled = !isProcessing) {
+                                    Text(if (includeFragmentText) "隐藏散碎字($noiseCount)" else "含散碎字(+$noiseCount)")
+                                }
+                            }
+                            if (evalInviteMain.invited && sessionVersions.isNotEmpty() && originalBitmap != null && currentBitmap != null) {
+                                Button(onClick = { showWholeEvalDialog = true }, enabled = !isProcessing) {
+                                    Text("贡献案例")
+                                }
+                            }
+                        }
+                        if (showWholeEvalDialog && originalBitmap != null && currentBitmap != null) {
+                            val steps = sessionVersions.mapIndexed { idx, v ->
+                                EvalSessionStep(
+                                    step = idx + 1,
+                                    operation = v.feedback.engine,
+                                    provider = v.feedback.provider ?: "",
+                                    model = v.feedback.model ?: "",
+                                    instruction = v.description
+                                )
+                            }
+                            EvalContributionDialog(
+                                authManager = authManager,
+                                sourceCrop = originalBitmap!!,
+                                previousCrop = if (sessionVersions.size > 1) sessionVersions[sessionVersions.size - 2].image else null,
+                                resultCrop = currentBitmap!!,
+                                originalText = "",
+                                targetText = "",
+                                engineUsed = "ai",
+                                provider = aiStore.selectedProvider.key,
+                                model = aiStore.getConfig(aiStore.selectedProvider).imageEditModel,
+                                defaultScene = EvalSceneTag.PHOTO_GLOBAL,
+                                sessionHistory = steps,
+                                onDismiss = { showWholeEvalDialog = false }
+                            )
                         }
                     }
 

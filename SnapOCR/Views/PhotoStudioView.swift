@@ -258,7 +258,12 @@ struct PhotoStudioView: View {
                 Text("保留原图与最近 12 轮。回到早期版本后应用新修改，会替换后续版本。").font(.footnote).padding()
                 if let source {
                     Button("保存当前图到本机作品") {
-                        HistoryStore.shared.save(image: source, recognizedText: "", editedCount: versions.index)
+                        HistoryStore.shared.save(
+                            image: source,
+                            recognizedText: "",
+                            editedCount: versions.index,
+                            revisions: buildHistoryRevisions()
+                        )
                         showVersions = false
                     }
                 }
@@ -918,6 +923,28 @@ struct PhotoStudioView: View {
         pen = 0
     }
 
+    private func buildHistoryRevisions() -> [HistoryRevisionInput] {
+        var result: [HistoryRevisionInput] = []
+        for idx in versions.files.indices {
+            guard let img = versions.image(at: idx) else { continue }
+            if idx == 0 {
+                result.append(HistoryRevisionInput(
+                    step: 0, title: "初始原图", instruction: "", provider: "", model: "", image: img
+                ))
+            } else if let step = versions.rounds[idx]?.step {
+                result.append(HistoryRevisionInput(
+                    step: step.step,
+                    title: "第 \(step.step) 轮 · \(step.operation)",
+                    instruction: step.instruction,
+                    provider: step.provider,
+                    model: step.model,
+                    image: img
+                ))
+            }
+        }
+        return result
+    }
+
     private func save(_ image: UIImage) {
         writing = true
         Task { @MainActor in
@@ -926,7 +953,12 @@ struct PhotoStudioView: View {
                 try await PHPhotoLibrary.shared().performChanges {
                     PHAssetChangeRequest.creationRequestForAsset(from: image)
                 }
-                HistoryStore.shared.save(image: image, recognizedText: "", editedCount: versions.index)
+                HistoryStore.shared.save(
+                    image: image,
+                    recognizedText: "",
+                    editedCount: versions.index,
+                    revisions: buildHistoryRevisions()
+                )
                 notice = "已保存副本到相册"
             } catch { notice = error.localizedDescription }
         }

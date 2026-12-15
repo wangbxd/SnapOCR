@@ -94,12 +94,19 @@ object TextRecognizerService {
                     }
                 }
                 val trimStart = line.text.indexOf(trimmed)
+                val asciiLettersOnly = trimmed.all { it in 'A'..'Z' || it in 'a'..'z' }
+                val symbolsOnly = trimmed.all { !it.isLetterOrDigit() }
+                val isTiltedDecorative = abs(angle) > 19.5f
+                val relHeight = box.height().toFloat() / bitmap.height.coerceAtLeast(1)
+                val isShortLatinFragment = asciiLettersOnly && trimmed.length <= 3 && relHeight < 0.045f
+                val isSymbolFragment = symbolsOnly && trimmed.length <= 2
                 blocks.add(
                     RecognizedTextBlock(
                         originalText = trimmed,
                         boundingBox = RectF(box),
                         rotationDegrees = angle,
-                        charBoxes = boxes.subList(trimStart, trimStart + trimmed.length).toList()
+                        charBoxes = boxes.subList(trimStart, trimStart + trimmed.length).toList(),
+                        isFragmentNoise = isTiltedDecorative || isShortLatinFragment || isSymbolFragment
                     )
                 )
             }

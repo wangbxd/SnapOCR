@@ -14,7 +14,8 @@ data class RecognizedTextBlock(
     val boundingBox: RectF,
     /** Auto-detected clockwise rotation angle in degrees */
     val rotationDegrees: Float = 0f,
-    val charBoxes: List<RectF?> = emptyList()
+    val charBoxes: List<RectF?> = emptyList(),
+    val isFragmentNoise: Boolean = false
 )
 
 enum class ReplacementFontFamily(val label: String) {

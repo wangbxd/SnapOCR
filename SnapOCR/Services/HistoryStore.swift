@@ -59,6 +59,26 @@ enum EditFeedbackLog {
     }
 }
 
+struct HistoryRevisionSnapshot: Identifiable, Codable, Equatable {
+    let id: UUID
+    let step: Int
+    let title: String
+    let instruction: String
+    let provider: String
+    let model: String
+    let imageFilename: String
+    let createdAt: Date
+}
+
+struct HistoryRevisionInput {
+    let step: Int
+    let title: String
+    let instruction: String
+    let provider: String
+    let model: String
+    let image: UIImage
+}
+
 struct HistoryRecord: Identifiable, Codable, Equatable {
     let id: UUID
     let createdAt: Date
@@ -67,9 +87,23 @@ struct HistoryRecord: Identifiable, Codable, Equatable {
     let imageFilename: String
     var ownerUserID: String?
     var cloudImagePath: String?
+    var folderName: String? = nil
+    var revisions: [HistoryRevisionSnapshot]? = nil
 
     var isSyncedToCloud: Bool {
         cloudImagePath != nil
+    }
+
+    var normalizedFolder: String {
+        (folderName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var displayFolder: String {
+        normalizedFolder.isEmpty ? "默认分组" : normalizedFolder
+    }
+
+    var revisionList: [HistoryRevisionSnapshot] {
+        revisions ?? []
     }
 
     var summaryTitle: String {
@@ -147,6 +181,23 @@ final class HistoryStore: ObservableObject {
         return result.sorted()
     }
 
+    func allLocalFolders(for accountID: String?) -> [String] {
+        var seen: Set<String> = []
+        var named: [String] = []
+        var hasDefault = false
+        for work in localWorks(for: accountID) {
+            let folder = work.normalizedFolder
+            if folder.isEmpty {
+                hasDefault = true
+            } else if seen.insert(folder.lowercased()).inserted {
+                named.append(folder)
+            }
+        }
+        var result = named.sorted()
+        if hasDefault { result.append("默认分组") }
+        return result
+    }
+
     func existingFolderMatch(named input: String, for accountID: String?) -> String? {
         let cleaned = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleaned.isEmpty else { return nil }
@@ -199,17 +250,48 @@ final class HistoryStore: ObservableObject {
     }
 
     @MainActor
-    func save(image: UIImage, recognizedText: String, editedCount: Int) {
+    func save(
+        image: UIImage,
+        recognizedText: String,
+        editedCount: Int,
+        folderName: String? = nil,
+        revisions: [HistoryRevisionInput] = []
+    ) {
         let id = UUID()
         let filename = "\(id.uuidString).jpg"
         let fileURL = directoryURL.appendingPathComponent(filename)
         let prepared = Self.downscaleIfNeeded(image, maxDimension: 1800)
         guard let data = prepared.jpegData(compressionQuality: 0.82),
               (try? data.write(to: fileURL, options: .atomic)) != nil else { return }
+
+        var savedRevisions: [HistoryRevisionSnapshot] = []
+        for rev in revisions.suffix(13) {
+            let revID = UUID()
+            let revFile = "\(id.uuidString)_rev_\(rev.step)_\(revID.uuidString.prefix(6)).jpg"
+            let revURL = directoryURL.appendingPathComponent(revFile)
+            let scaled = Self.downscaleIfNeeded(rev.image, maxDimension: 1280)
+            if let revData = scaled.jpegData(compressionQuality: 0.78),
+               (try? revData.write(to: revURL, options: .atomic)) != nil {
+                savedRevisions.append(HistoryRevisionSnapshot(
+                    id: revID,
+                    step: rev.step,
+                    title: rev.title,
+                    instruction: rev.instruction,
+                    provider: rev.provider,
+                    model: rev.model,
+                    imageFilename: revFile,
+                    createdAt: Date()
+                ))
+            }
+        }
+
+        let cleanedFolder = (folderName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let accountID = AuthManager.shared.currentUser?.id
         records.insert(HistoryRecord(
             id: id, createdAt: Date(), recognizedText: recognizedText, editedCount: editedCount,
-            imageFilename: filename, ownerUserID: accountID, cloudImagePath: nil
+            imageFilename: filename, ownerUserID: accountID, cloudImagePath: nil,
+            folderName: cleanedFolder.isEmpty ? nil : String(cleanedFolder.prefix(60)),
+            revisions: savedRevisions.isEmpty ? nil : savedRevisions
         ), at: 0)
         let overflow = Array(records.filter { $0.ownerUserID?.lowercased() == accountID?.lowercased() }.dropFirst(maxRecords))
         for record in overflow { removeLocalFile(record) }
@@ -217,9 +299,24 @@ final class HistoryStore: ObservableObject {
     }
 
     func loadImage(for record: HistoryRecord) -> UIImage? {
-        let url = directoryURL.appendingPathComponent(record.imageFilename)
+        loadRevisionImage(filename: record.imageFilename)
+    }
+
+    func loadRevisionImage(filename: String) -> UIImage? {
+        let url = directoryURL.appendingPathComponent(filename)
         guard let data = try? Data(contentsOf: url) else { return nil }
         return UIImage(data: data)
+    }
+
+    @MainActor
+    func setLocalFolder(_ ids: Set<UUID>, folderName: String) {
+        guard !ids.isEmpty else { return }
+        let cleaned = String(folderName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+        let stored: String? = (cleaned.isEmpty || cleaned == "默认分组") ? nil : cleaned
+        for idx in records.indices where ids.contains(records[idx].id) {
+            records[idx].folderName = stored
+        }
+        persistIndex()
     }
 
     @MainActor
@@ -229,8 +326,21 @@ final class HistoryStore: ObservableObject {
         persistIndex()
     }
 
+    @MainActor
+    func deleteLocalBatch(_ ids: Set<UUID>) {
+        guard !isSyncingCloud, !ids.isEmpty else { return }
+        let targets = records.filter { ids.contains($0.id) }
+        for target in targets {
+            removeLocalFile(target)
+        }
+        persistIndex()
+    }
+
     private func removeLocalFile(_ record: HistoryRecord) {
         try? FileManager.default.removeItem(at: directoryURL.appendingPathComponent(record.imageFilename))
+        for rev in record.revisionList {
+            try? FileManager.default.removeItem(at: directoryURL.appendingPathComponent(rev.imageFilename))
+        }
         records.removeAll { $0.id == record.id }
     }
 
@@ -286,9 +396,16 @@ final class HistoryStore: ObservableObject {
                 if page.count < pageSize { break }
             }
             self.cloudWorks = works
-            let synced = Dictionary(works.map { ($0.id, $0.image_path) }, uniquingKeysWith: { first, _ in first })
+            let synced = Dictionary(works.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             for index in self.records.indices where self.records[index].ownerUserID?.lowercased() == userID {
-                self.records[index].cloudImagePath = synced[self.records[index].id]
+                if let remote = synced[self.records[index].id] {
+                    self.records[index].cloudImagePath = remote.image_path
+                    if self.records[index].normalizedFolder.isEmpty && !remote.normalizedFolder.isEmpty {
+                        self.records[index].folderName = remote.normalizedFolder
+                    }
+                } else {
+                    self.records[index].cloudImagePath = nil
+                }
             }
             self.persistIndex()
             return "云端共 \(works.count) 项作品。"
@@ -307,10 +424,39 @@ final class HistoryStore: ObservableObject {
             self.records.insert(HistoryRecord(
                 id: work.id, createdAt: work.createdAt ?? Date(),
                 recognizedText: work.recognized_text, editedCount: work.edited_count, imageFilename: filename,
-                ownerUserID: userID, cloudImagePath: work.image_path
+                ownerUserID: userID, cloudImagePath: work.image_path,
+                folderName: work.normalizedFolder.isEmpty ? nil : work.normalizedFolder
             ), at: 0)
             self.persistIndex()
             return "作品已下载到本机。"
+        }
+    }
+
+    @MainActor
+    func deleteCloudFolder(_ displayFolder: String) async {
+        await performCloudAction { userID in
+            let targets = self.cloudWorks.filter {
+                $0.user_id.lowercased() == userID && $0.displayFolder == displayFolder
+            }
+            guard !targets.isEmpty else { return "该分组下暂无云端作品。" }
+            let paths = targets.map(\.image_path).filter { $0.hasPrefix("works/\(userID)/") }
+            if !paths.isEmpty {
+                let body = try JSONSerialization.data(withJSONObject: ["prefixes": paths])
+                _ = try await self.request("/storage/v1/object/user-media", userID: userID, method: "DELETE", body: body)
+            }
+            let targetIDs = Set(targets.map(\.id))
+            for item in targets {
+                _ = try await self.request(
+                    "/rest/v1/snapocr_user_works?id=eq.\(item.id.uuidString.lowercased())&user_id=eq.\(userID)",
+                    userID: userID, method: "DELETE"
+                )
+            }
+            self.cloudWorks.removeAll { targetIDs.contains($0.id) }
+            for idx in self.records.indices where targetIDs.contains(self.records[idx].id) {
+                self.records[idx].cloudImagePath = nil
+            }
+            self.persistIndex()
+            return "已删除云端分组「\(displayFolder)」下的 \(targets.count) 项作品（本机作品已保留）。"
         }
     }
 
@@ -377,6 +523,9 @@ final class HistoryStore: ObservableObject {
         if let index = records.firstIndex(where: { $0.id == record.id }) {
             records[index].ownerUserID = userID
             records[index].cloudImagePath = imagePath
+            if !folderName.isEmpty {
+                records[index].folderName = folderName
+            }
             persistIndex()
         }
         if let img = UIImage(data: data) {

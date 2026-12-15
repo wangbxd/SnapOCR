@@ -48,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,6 +64,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -80,7 +82,10 @@ import com.wangbxd.snapocr.model.TextReplacementStyle
 import com.wangbxd.snapocr.service.AIProviderStore
 import com.wangbxd.snapocr.service.recentImageModels
 import com.wangbxd.snapocr.service.AIServiceClient
+import com.wangbxd.snapocr.service.AuthManager
+import com.wangbxd.snapocr.service.EvalSampleService
 import com.wangbxd.snapocr.service.EvalSceneTag
+import com.wangbxd.snapocr.service.EvalSessionStep
 import com.wangbxd.snapocr.service.EditFeedback
 import com.wangbxd.snapocr.service.ImageTextEditor
 import com.wangbxd.snapocr.service.TextRecognizerService
@@ -270,7 +275,8 @@ internal fun WholeImageEditDialog(
                     enabled = !running
                 )
                 suggestions.distinct().forEach { suggestion ->
-                    val isSelected = instruction.trim() == suggestion
+                    val currentTrimmed = instruction.trim()
+                    val isSelected = currentTrimmed.contains(suggestion)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -280,10 +286,20 @@ internal fun WholeImageEditDialog(
                             enabled = !running,
                             modifier = Modifier.weight(1f),
                             onClick = {
-                                instruction = if (isSelected) "" else suggestion
+                                instruction = if (isSelected) {
+                                    currentTrimmed
+                                        .split("；", ";", "\n")
+                                        .map { it.trim() }
+                                        .filter { it.isNotEmpty() && it != suggestion }
+                                        .joinToString("；")
+                                } else if (currentTrimmed.isEmpty()) {
+                                    suggestion
+                                } else {
+                                    "${currentTrimmed.trimEnd('；', ';', '。', ' ')}；$suggestion"
+                                }
                             }
                         ) {
-                            Text(if (isSelected) "✓ $suggestion" else suggestion)
+                            Text(if (isSelected) "✓ $suggestion" else "+ $suggestion")
                         }
                         TextButton(
                             enabled = !running,
@@ -322,6 +338,40 @@ internal fun WholeImageEditDialog(
                     Text(revision.description)
                     if (revision.feedback.provider != null) {
                         Text("预览由 ${revision.feedback.provider} · ${revision.feedback.model} 生成")
+                    }
+                    val evalInvite by EvalSampleService.inviteStatus.collectAsState()
+                    var showContrib by remember { mutableStateOf(false) }
+                    if (evalInvite.invited) {
+                        TextButton(onClick = { showContrib = true }, enabled = !running) {
+                            Text("贡献本轮脱敏案例")
+                        }
+                    }
+                    if (showContrib) {
+                        val ctx = LocalContext.current
+                        val auth = remember { AuthManager(ctx) }
+                        val historySteps = versions.mapIndexed { idx, v ->
+                            EvalSessionStep(
+                                step = idx + 1,
+                                operation = "整图精修",
+                                provider = v.feedback.provider ?: "",
+                                model = v.feedback.model ?: "",
+                                instruction = v.description
+                            )
+                        }
+                        EvalContributionDialog(
+                            authManager = auth,
+                            sourceCrop = original,
+                            previousCrop = if (versions.size > 1) source else null,
+                            resultCrop = revision.image,
+                            originalText = "",
+                            targetText = "",
+                            engineUsed = "ai",
+                            provider = revision.feedback.provider ?: provider.key,
+                            model = revision.feedback.model ?: config.imageEditModel,
+                            defaultScene = EvalSceneTag.PHOTO_GLOBAL,
+                            sessionHistory = historySteps,
+                            onDismiss = { showContrib = false }
+                        )
                     }
                 }
                 if (running) Text("正在生成整图预览…")
