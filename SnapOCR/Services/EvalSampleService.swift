@@ -941,7 +941,11 @@ extension EvalSampleService {
             contentType: "application/json", timeout: 20, expectedUserID: user.id.lowercased()
         )
         guard auth.currentUser?.id == user.id, (200..<300).contains(status) else {
-            throw AuthError.serverError("对照实测资料不可用或已更新，请刷新。")
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let msg = (obj["message"] as? String ?? obj["error"] as? String), !msg.isEmpty {
+                throw AuthError.serverError("操作失败（HTTP \(status)）：\(msg)")
+            }
+            throw AuthError.serverError("操作失败（HTTP \(status)），请刷新重试。")
         }
         return data
     }

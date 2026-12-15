@@ -655,7 +655,13 @@ object EvalSampleService {
         val (code, body) = auth.authorizedSupabaseRequest(
             "/rest/v1/rpc/$rpc", "POST", payload.toString().toByteArray(Charsets.UTF_8), "application/json"
         )
-        check(auth.loadCurrentUser()?.id == owner && code in 200..299) { "对照实测资料不可用或已更新，请刷新。" }
+        if (auth.loadCurrentUser()?.id != owner || code !in 200..299) {
+            val detail = runCatching {
+                val obj = JSONObject(body)
+                obj.optString("message").ifBlank { obj.optString("error") }
+            }.getOrNull().orEmpty()
+            error(if (detail.isNotBlank()) "操作失败（HTTP $code）：$detail" else "操作失败（HTTP $code），请刷新重试。")
+        }
         return body
     }
 

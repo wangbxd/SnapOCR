@@ -25,6 +25,8 @@ struct EvalContributionSheet: View {
 
     @State private var sceneTag: EvalSceneTag
     @State private var outcome: EvalSampleOutcome
+    @State private var customIssueType: String = ""
+    @State private var selectedIssueTags: Set<String> = []
     @State private var styleNote: String = ""
     @State private var strokes: [RedactionStroke] = []
     @State private var activeStroke: RedactionStroke?
@@ -157,6 +159,39 @@ struct EvalContributionSheet: View {
                             Text(item.displayName).tag(item)
                         }
                     }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("快捷异常标签（可多选，也可下方自定义填写）")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(["多余线条/残影", "误改主体", "背景畸变", "构图变形", "色彩异常", "边缘不自然"], id: \.self) { tag in
+                                    let active = selectedIssueTags.contains(tag)
+                                    Button {
+                                        if active { selectedIssueTags.remove(tag) } else { selectedIssueTags.insert(tag) }
+                                    } label: {
+                                        Text(active ? "✓ \(tag)" : tag)
+                                            .font(.caption2.weight(active ? .semibold : .regular))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(
+                                                active ? Color.orange.opacity(0.22) : Color(.tertiarySystemGroupedBackground),
+                                                in: Capsule()
+                                            )
+                                            .foregroundStyle(active ? Color.orange : Color.primary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        TextField("自定义问题/场景分类（选填，如：多出红线/遮挡变形）", text: $customIssueType)
+                            .font(.subheadline)
+                            .focused($isNoteFocused)
+                            .submitLabel(.done)
+                            .onSubmit { isNoteFocused = false }
+                    }
+                    .padding(.vertical, 2)
 
                     HStack(spacing: 8) {
                         TextField("一句话改进建议（选填，如：字体偏细/背景偏亮）", text: $styleNote)
@@ -414,6 +449,15 @@ struct EvalContributionSheet: View {
         errorMessage = nil
         let bakedSource = bakeRedactions(onto: activeSourceCrop)
         let bakedResult = (includeResultCrop ? resultCrop : nil).map { bakeRedactions(onto: $0) }
+        let customTags = Array(selectedIssueTags).sorted()
+        let trimmedCustom = customIssueType.trimmingCharacters(in: .whitespacesAndNewlines)
+        let issuePrefixParts = customTags + (trimmedCustom.isEmpty ? [] : [trimmedCustom])
+        let mergedNote: String = {
+            let trimmedNote = styleNote.trimmingCharacters(in: .whitespacesAndNewlines)
+            if issuePrefixParts.isEmpty { return trimmedNote }
+            let prefix = "[异常分类：\(issuePrefixParts.joined(separator: "、"))]"
+            return trimmedNote.isEmpty ? prefix : "\(prefix) \(trimmedNote)"
+        }()
         Task {
             do {
                 try await service.contributeSample(
@@ -426,7 +470,7 @@ struct EvalContributionSheet: View {
                     provider: provider,
                     model: model,
                     outcome: outcome,
-                    styleNote: styleNote,
+                    styleNote: String(mergedNote.prefix(300)),
                     sessionHistory: includeSessionHistory ? sessionHistory : [],
                     allowMemoryReuse: allowMemoryReuse
                 )
@@ -2082,6 +2126,11 @@ private struct AdminSampleQuerySheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
+            .fullScreenCover(isPresented: $showFullCompare) {
+                if let src = sourceImg {
+                    FullScreenImagePreview(originalImage: src, editedImage: resultImg ?? src)
+                }
+            }
             .task { await runQuery() }
             .sheet(item: $selectedSample) { sample in
                 AdminSampleDetailSheet(sample: sample)
@@ -2130,6 +2179,7 @@ private struct AdminSampleDetailSheet: View {
     @State private var sourceImg: UIImage?
     @State private var resultImg: UIImage?
     @State private var loadingImages = true
+    @State private var showFullCompare = false
 
     var body: some View {
         NavigationStack {
@@ -2155,15 +2205,33 @@ private struct AdminSampleDetailSheet: View {
                     }
                 }
 
-                Section("脱敏图片对照") {
+                Section("脱敏图片对照（点击可全屏缩放）") {
                     if loadingImages {
                         HStack { Spacer(); ProgressView("正在加载脱敏图片…"); Spacer() }
                     } else {
+                        if let sourceImg, let resultImg {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("左右拖动滑动对比（原图 ↔ 修改后）")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                CompareSliderView(originalImage: sourceImg, editedImage: resultImg)
+                                    .frame(height: 260)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                Button {
+                                    showFullCompare = true
+                                } label: {
+                                    Label("全屏双指缩放查看原图与修改后", systemImage: "arrow.up.left.and.arrow.down.right")
+                                        .font(.caption.weight(.semibold))
+                                }
+                            }
+                        }
                         if let sourceImg {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("修改前（脱敏）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                                 Image(uiImage: sourceImg).resizable().scaledToFit()
+                                    .frame(maxWidth: .infinity, minHeight: 160)
                                     .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .onTapGesture { showFullCompare = true }
                             }
                         } else {
                             Text("未能加载修改前图片（可能已撤回或路径失效）").font(.caption).foregroundStyle(.secondary)
@@ -2172,7 +2240,9 @@ private struct AdminSampleDetailSheet: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("修改后（脱敏）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                                 Image(uiImage: resultImg).resizable().scaledToFit()
+                                    .frame(maxWidth: .infinity, minHeight: 160)
                                     .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .onTapGesture { showFullCompare = true }
                             }
                         }
                     }
@@ -2200,6 +2270,11 @@ private struct AdminSampleDetailSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+            .fullScreenCover(isPresented: $showFullCompare) {
+                if let src = sourceImg {
+                    FullScreenImagePreview(originalImage: src, editedImage: resultImg ?? src)
+                }
             }
             .task {
                 loadingImages = true
@@ -2360,6 +2435,11 @@ private struct AdminQuotaConfigSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+            .fullScreenCover(isPresented: $showFullCompare) {
+                if let src = sourceImg {
+                    FullScreenImagePreview(originalImage: src, editedImage: resultImg ?? src)
+                }
             }
             .task { await reload() }
             .sheet(item: $editingContributor) { member in

@@ -111,6 +111,8 @@ fun EvalContributionDialog(
     val inviteStatus by EvalSampleService.inviteStatus.collectAsState()
     var sceneTag by remember { mutableStateOf(defaultScene) }
     var outcome by remember { mutableStateOf(defaultOutcome) }
+    var customIssueType by remember { mutableStateOf("") }
+    var selectedIssueTags by remember { mutableStateOf(setOf<String>()) }
     var styleNote by remember { mutableStateOf("") }
     var includeResult by remember { mutableStateOf(resultCrop != null) }
     var includeSessionHistory by remember { mutableStateOf(sessionHistory.isNotEmpty()) }
@@ -382,6 +384,26 @@ fun EvalContributionDialog(
                     }
                 }
 
+                OutlinedTextField(
+                    value = customIssueType,
+                    onValueChange = { customIssueType = it },
+                    label = { Text("自定义异常分类（选填，如：多余红线/遮挡变形）", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("多余线条/残影", "误改主体", "背景畸变", "构图变形", "色彩异常").forEach { tag ->
+                        val active = tag in selectedIssueTags
+                        FilterChip(
+                            selected = active,
+                            onClick = {
+                                selectedIssueTags = if (active) selectedIssueTags - tag else selectedIssueTags + tag
+                            },
+                            label = { Text(tag, fontSize = 11.sp) }
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -454,6 +476,9 @@ fun EvalContributionDialog(
                     scope.launch {
                         val bakedSource = bakeRedactions(activeSource)
                         val bakedResult = if (includeResult && resultCrop != null) bakeRedactions(resultCrop) else null
+                        val issueParts = selectedIssueTags.sorted() + listOfNotNull(customIssueType.trim().takeIf { it.isNotEmpty() })
+                        val mergedNote = if (issueParts.isEmpty()) styleNote.trim()
+                        else "[异常分类：${issueParts.joinToString("、")}] ${styleNote.trim()}".trim()
                         runCatching {
                             EvalSampleService.contributeSample(
                                 authManager = authManager,
@@ -466,7 +491,7 @@ fun EvalContributionDialog(
                                 provider = provider,
                                 model = model,
                                 outcome = outcome,
-                                styleNote = styleNote,
+                                styleNote = mergedNote.take(300),
                                 sessionHistory = if (includeSessionHistory) sessionHistory else emptyList(),
                                 allowMemoryReuse = allowMemoryReuse
                             )
@@ -1882,11 +1907,11 @@ private fun AdminSampleQueryPanel(authManager: AuthManager) {
                     if (item.optString("style_note").isNotBlank()) Text("备注：${item.optString("style_note")}", fontSize = 12.sp)
                     srcBmp?.let {
                         Text("修改前（脱敏）", fontSize = 11.sp, color = Color.Gray)
-                        Image(it.asImageBitmap(), "修改前", Modifier.fillMaxWidth().height(150.dp), contentScale = ContentScale.Fit)
+                        Image(it.asImageBitmap(), "修改前", Modifier.fillMaxWidth().height(220.dp), contentScale = ContentScale.Fit)
                     }
                     dstBmp?.let {
                         Text("修改后（脱敏）", fontSize = 11.sp, color = Color.Gray)
-                        Image(it.asImageBitmap(), "修改后", Modifier.fillMaxWidth().height(150.dp), contentScale = ContentScale.Fit)
+                        Image(it.asImageBitmap(), "修改后", Modifier.fillMaxWidth().height(220.dp), contentScale = ContentScale.Fit)
                     }
                     val hist = item.optJSONArray("session_history")
                     if (hist != null && hist.length() > 0) {

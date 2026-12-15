@@ -251,12 +251,31 @@ internal fun PhotoTranslationPanel(
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         val display = if (showOriginal) image else result ?: image
         if (display != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onCamera, enabled = !working) { Text("拍照") }
-                OutlinedButton(onClick = onGallery, enabled = !working) { Text("相册选图") }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            ) {
+                Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onCamera, enabled = !working) { Text("拍照") }
+                        OutlinedButton(onClick = onGallery, enabled = !working) { Text("相册选图") }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF141821))
+                            .padding(8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            display.asImageBitmap(),
+                            if (showOriginal || result == null) "原图" else "译文覆盖图",
+                            Modifier.fillMaxWidth().aspectRatio(display.width.toFloat() / display.height),
+                            contentScale = androidx.compose.ui.layout.ContentScale.FillWidth
+                        )
+                    }
+                }
             }
-            Image(display.asImageBitmap(), if (showOriginal || result == null) "原图" else "译文覆盖图",
-                Modifier.fillMaxWidth().aspectRatio(display.width.toFloat() / display.height), contentScale = androidx.compose.ui.layout.ContentScale.FillWidth)
         } else {
             Card(
                 modifier = Modifier.fillMaxWidth(),

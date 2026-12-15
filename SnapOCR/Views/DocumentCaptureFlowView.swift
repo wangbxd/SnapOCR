@@ -27,6 +27,8 @@ struct DocumentCaptureFlowView: View {
     @ObservedObject private var store = DocumentVaultStore.shared
 
     @State private var collected: [UIImage] = []
+    @State private var qualityWarnings: [Int: String] = [:]
+    @State private var confirmSaveWithWarning = false
     @State private var showDocCamera = false
     @State private var showSystemCamera = false
     @State private var systemCameraImage: UIImage?
@@ -114,6 +116,19 @@ struct DocumentCaptureFlowView: View {
             systemCameraImage = nil
             queueForCrop([image])
         }
+        .alert("扫描清晰度提醒", isPresented: $confirmSaveWithWarning) {
+            Button("仍要保存") { performSave() }
+            Button("返回检查/重拍", role: .cancel) {}
+        } message: {
+            Text(qualityWarningSummary + "\n\n建议重新拍摄以确保打印和文字识别清晰，或选择仍要保存。")
+        }
+    }
+
+    private var qualityWarningSummary: String {
+        qualityWarnings.keys.sorted().compactMap { idx in
+            guard let msg = qualityWarnings[idx] else { return nil }
+            return "第 \(idx + 1) 页：\(msg)"
+        }.joined(separator: "\n")
     }
 
     private var currentSideTitle: String? {
@@ -297,6 +312,25 @@ struct DocumentCaptureFlowView: View {
                 }
                 .pickerStyle(.segmented)
             }
+            if !collected.isEmpty {
+                if qualityWarnings.isEmpty {
+                    Label("本机画质校验通过：清晰度与曝光良好", systemImage: "checkmark.seal.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color.green)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("检测到画质预警，建议核对或重拍", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.orange)
+                        Text(qualityWarningSummary)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
             Button {
                 save()
             } label: {
@@ -331,16 +365,89 @@ struct DocumentCaptureFlowView: View {
 
     private func append(_ images: [UIImage]) {
         guard !images.isEmpty else { return }
+        let startIndex = collected.count
+        let added: [UIImage]
         if template != nil {
             let remaining = max(0, requiredSides - collected.count)
-            collected.append(contentsOf: images.prefix(remaining))
+            added = Array(images.prefix(remaining))
         } else {
-            collected.append(contentsOf: images)
+            added = images
         }
+        collected.append(contentsOf: added)
+        for (offset, img) in added.enumerated() {
+            let pageIndex = startIndex + offset
+            Task.detached(priority: .utility) {
+                let warning = Self.evaluateScanQuality(img)
+                await MainActor.run {
+                    if let warning {
+                        qualityWarnings[pageIndex] = warning
+                    } else {
+                        qualityWarnings.removeValue(forKey: pageIndex)
+                    }
+                }
+            }
+        }
+    }
+
+    private static func evaluateScanQuality(_ image: UIImage) -> String? {
+        guard let cg = image.cgImage else { return "无法读取图像像素" }
+        let w = 160, h = max(60, min(220, Int(Double(cg.height) / Double(max(1, cg.width)) * 160.0)))
+        var gray = [UInt8](repeating: 0, count: w * h)
+        let space = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(data: &gray, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: space, bitmapInfo: 0) else {
+            return nil
+        }
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        var sum: Double = 0
+        var brightCount = 0
+        var darkCount = 0
+        var lapSum: Double = 0
+        var lapSqSum: Double = 0
+        let total = w * h
+
+        for y in 0..<h {
+            for x in 0..<w {
+                let v = Double(gray[y * w + x])
+                sum += v
+                if v > 246 { brightCount += 1 }
+                if v < 25 { darkCount += 1 }
+                if x > 0 && x < w - 1 && y > 0 && y < h - 1 {
+                    let lap = 4.0 * v
+                        - Double(gray[y * w + (x - 1)])
+                        - Double(gray[y * w + (x + 1)])
+                        - Double(gray[(y - 1) * w + x])
+                        - Double(gray[(y + 1) * w + x])
+                    lapSum += lap
+                    lapSqSum += lap * lap
+                }
+            }
+        }
+        let inner = Double(max(1, (w - 2) * (h - 2)))
+        let meanLap = lapSum / inner
+        let lapVar = max(0, lapSqSum / inner - meanLap * meanLap)
+        let meanBright = sum / Double(max(1, total))
+        let overRatio = Double(brightCount) / Double(max(1, total))
+        let underRatio = Double(darkCount) / Double(max(1, total))
+
+        var issues: [String] = []
+        if lapVar < 85 { issues.append("画面偏模糊/可能失焦") }
+        if overRatio > 0.42 && meanBright > 225 { issues.append("存在明显反光/过曝") }
+        if underRatio > 0.55 || meanBright < 55 { issues.append("光线偏暗") }
+        return issues.isEmpty ? nil : issues.joined(separator: "、")
     }
 
     private func save() {
         titleFocused = false
+        if !qualityWarnings.isEmpty {
+            confirmSaveWithWarning = true
+            return
+        }
+        performSave()
+    }
+
+    private func performSave() {
         let finalCategory: DocumentCategory = template != nil ? .idCard : category
         if let document = store.createDocument(images: collected, title: title, category: finalCategory, template: template) {
             onSaved(document.id)

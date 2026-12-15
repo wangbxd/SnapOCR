@@ -123,10 +123,10 @@ struct PhotoTranslationView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if let shown = displayedImage {
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    VStack(spacing: 10) {
                         HStack(spacing: 8) {
                             Button(action: openCamera) {
-                                Label("拍照", systemImage: "camera")
+                                Label("拍照", systemImage: "camera.fill")
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
@@ -149,6 +149,8 @@ struct PhotoTranslationView: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
 
+                            Spacer()
+
                             if !translations.isEmpty || !versions.isEmpty {
                                 Button {
                                     resetTranslation()
@@ -165,17 +167,26 @@ struct PhotoTranslationView: View {
                                 .controlSize(.small)
                             }
                         }
-                    }
-                    .disabled(working)
+                        .disabled(working)
 
-                    Image(uiImage: shown)
-                        .resizable().scaledToFit().frame(maxWidth: .infinity)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(Color(red: 0.08, green: 0.09, blue: 0.13))
+                            Image(uiImage: shown)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: .infinity, minHeight: 190, maxHeight: 340)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .padding(10)
+                        }
                         .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(Color.primary.opacity(0.10), lineWidth: 1)
                         )
                         .accessibilityLabel(showingOriginal || displayMode == .cleanList ? "原图" : "译文图")
+                    }
+                    .padding(12)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 } else {
                     // Redesigned hero empty state card
                     VStack(spacing: 16) {
