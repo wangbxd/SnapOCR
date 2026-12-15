@@ -2126,11 +2126,6 @@ private struct AdminSampleQuerySheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
-            .fullScreenCover(isPresented: $showFullCompare) {
-                if let src = sourceImg {
-                    FullScreenImagePreview(originalImage: src, editedImage: resultImg ?? src)
-                }
-            }
             .task { await runQuery() }
             .sheet(item: $selectedSample) { sample in
                 AdminSampleDetailSheet(sample: sample)
@@ -2435,11 +2430,6 @@ private struct AdminQuotaConfigSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
-            }
-            .fullScreenCover(isPresented: $showFullCompare) {
-                if let src = sourceImg {
-                    FullScreenImagePreview(originalImage: src, editedImage: resultImg ?? src)
-                }
             }
             .task { await reload() }
             .sheet(item: $editingContributor) { member in
