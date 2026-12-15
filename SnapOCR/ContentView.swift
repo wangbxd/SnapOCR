@@ -859,6 +859,103 @@ private struct CloudGalleryView: View {
         .disabled(selectedIDs.isEmpty)
     }
 
+    private var remoteWorksSection: some View {
+        Section {
+            Button("查看／刷新云端作品") {
+                Task { await store.refreshCloudWorks() }
+            }
+            if groupedRemoteWorks.isEmpty {
+                Text("暂无云端作品，点击上方刷新查看。").font(.footnote).foregroundStyle(.secondary)
+            } else {
+                ForEach(groupedRemoteWorks, id: \.folder) { group in
+                    DisclosureGroup {
+                        ForEach(group.items) { work in
+                            remoteWorkRow(work)
+                        }
+                    } label: {
+                        remoteFolderHeader(folder: group.folder, count: group.items.count)
+                    }
+                }
+            }
+        } header: {
+            Text("云端作品（按分组文件夹）")
+        } footer: {
+            Text("点击分组右侧垃圾桶可整组删除该云端文件夹；删除云端副本会保留本机已有的作品。")
+        }
+    }
+
+    private func remoteFolderHeader(folder: String, count: Int) -> some View {
+        let isDefault = (folder == "默认分组")
+        return HStack(spacing: 8) {
+            Image(systemName: isDefault ? "tray.full.fill" : "folder.fill")
+                .foregroundStyle(isDefault ? Color.secondary : Color.accentColor)
+            Text(folder)
+                .font(.subheadline.weight(.semibold))
+            Spacer()
+            Text("\(count) 项")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Button(role: .destructive) {
+                pendingFolderDeletion = folder
+            } label: {
+                Image(systemName: "trash")
+                    .font(.caption)
+                    .foregroundStyle(Color.red.opacity(0.85))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func remoteWorkRow(_ work: CloudWorkRow) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                previewingWork = work
+            } label: {
+                HStack(spacing: 10) {
+                    Group {
+                        if let thumb = store.cloudThumbnails[work.id] {
+                            Image(uiImage: thumb)
+                                .resizable().scaledToFill()
+                        } else {
+                            ZStack {
+                                Color(.tertiarySystemGroupedBackground)
+                                Image(systemName: "photo")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .frame(width: 48, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .task(id: work.id) {
+                        await store.loadCloudThumbnail(for: work)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(work.title).lineLimit(1).foregroundStyle(.primary)
+                        if let date = work.createdAt {
+                            Text(date.formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+            Menu {
+                Button("查看大图") { previewingWork = work }
+                if !localWorks.contains(where: { $0.id == work.id }) {
+                    Button("下载到本机") { Task { await store.download(work) } }
+                }
+                Button("删除云端副本", role: .destructive) { pendingDeletion = work }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .accessibilityLabel("管理\(work.title)")
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -871,92 +968,7 @@ private struct CloudGalleryView: View {
                     }
                 }
                 localWorksSection
-
-                Section {
-                    Button("查看／刷新云端作品") {
-                        Task { await store.refreshCloudWorks() }
-                    }
-                    if groupedRemoteWorks.isEmpty {
-                        Text("暂无云端作品，点击上方刷新查看。").font(.footnote).foregroundStyle(.secondary)
-                    } else {
-                        ForEach(groupedRemoteWorks, id: \.folder) { group in
-                            DisclosureGroup {
-                                ForEach(group.items) { work in
-                                    HStack(spacing: 10) {
-                                        Button {
-                                            previewingWork = work
-                                        } label: {
-                                            HStack(spacing: 10) {
-                                                Group {
-                                                    if let thumb = store.cloudThumbnails[work.id] {
-                                                        Image(uiImage: thumb)
-                                                            .resizable().scaledToFill()
-                                                    } else {
-                                                        ZStack {
-                                                            Color(.tertiarySystemGroupedBackground)
-                                                            Image(systemName: "photo")
-                                                                .foregroundStyle(.secondary)
-                                                        }
-                                                    }
-                                                }
-                                                .frame(width: 48, height: 44)
-                                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                                .task(id: work.id) {
-                                                    await store.loadCloudThumbnail(for: work)
-                                                }
-
-                                                VStack(alignment: .leading, spacing: 2) {
-                                                    Text(work.title).lineLimit(1).foregroundStyle(.primary)
-                                                    if let date = work.createdAt {
-                                                        Text(date.formatted(date: .abbreviated, time: .shortened))
-                                                            .font(.caption)
-                                                            .foregroundStyle(.secondary)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        .buttonStyle(.plain)
-
-                                        Spacer()
-                                        Menu {
-                                            Button("查看大图") { previewingWork = work }
-                                            if !localWorks.contains(where: { $0.id == work.id }) {
-                                                Button("下载到本机") { Task { await store.download(work) } }
-                                            }
-                                            Button("删除云端副本", role: .destructive) { pendingDeletion = work }
-                                        } label: {
-                                            Image(systemName: "ellipsis.circle")
-                                                .accessibilityLabel("管理\(work.title)")
-                                        }
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: group.folder == "默认分组" ? "tray.full.fill" : "folder.fill")
-                                        .foregroundStyle(group.folder == "默认分组" ? Color.secondary : Color.accentColor)
-                                    Text(group.folder)
-                                        .font(.subheadline.weight(.semibold))
-                                    Spacer()
-                                    Text("\(group.items.count) 项")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Button(role: .destructive) {
-                                        pendingFolderDeletion = group.folder
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.caption)
-                                            .foregroundStyle(Color.red.opacity(0.85))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    }
-                } header: {
-                    Text("云端作品（按分组文件夹）")
-                } footer: {
-                    Text("点击分组右侧垃圾桶可整组删除该云端文件夹；删除云端副本会保留本机已有的作品。")
-                }
+                remoteWorksSection
             }
             .disabled(store.isSyncingCloud)
             .navigationTitle("作品云端管理")
