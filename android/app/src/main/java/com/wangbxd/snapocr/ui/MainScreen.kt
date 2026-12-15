@@ -111,6 +111,7 @@ import com.wangbxd.snapocr.service.AIServiceClient
 import com.wangbxd.snapocr.service.AuthManager
 import com.wangbxd.snapocr.service.EvalSceneTag
 import com.wangbxd.snapocr.service.EvalSampleService
+import com.wangbxd.snapocr.service.EvalSessionStep
 import com.wangbxd.snapocr.service.EvalSampleOutcome
 import com.wangbxd.snapocr.service.AIImageTextEditor
 import com.wangbxd.snapocr.service.EditFeedback
