@@ -8,6 +8,7 @@ enum EvalSceneTag: String, CaseIterable, Identifiable, Codable {
     case receipt = "receipt"
     case signage = "signage"
     case translation = "translation"
+    case ocrPost = "ocr_post"
     case photoRemove = "photo_remove"
     case photoReplace = "photo_replace"
     case photoBackground = "photo_background"
@@ -17,15 +18,14 @@ enum EvalSceneTag: String, CaseIterable, Identifiable, Codable {
     static let textScenes: [EvalSceneTag] = [.document, .embossed, .curvedPack, .receipt, .signage]
 
     // Only use existing OCR. Conflicting signals stay on the document baseline.
-    static func inferTextScene(_ text: String) -> EvalSceneTag {
-        let clues: [(EvalSceneTag, [String])] = [
-            (.receipt, ["收银员", "实付金额", "找零", "交易流水", "小票编号"]),
-            (.curvedPack, ["净含量", "配料表", "营养成分表", "瓶身"]),
-            (.embossed, ["钢印", "压印编号", "浮雕"]),
-            (.signage, ["营业时间", "欢迎光临", "门店招牌"])
-        ]
-        let matches = clues.filter { item in item.1.contains { text.contains($0) } }
-        return matches.count == 1 ? matches[0].0 : .document
+    static func inferTextScene(_ text: String, keywords: [String: [String]]? = nil) -> EvalSceneTag {
+        let map = keywords ?? AgentPolicyStore.currentOCRParamsSnapshot().sceneKeywords
+        let ordered: [EvalSceneTag] = [.receipt, .curvedPack, .embossed, .signage]
+        let matches = ordered.filter { tag in
+            let words = map[tag.rawValue] ?? OCRPolicyParams.defaultKeywords[tag.rawValue] ?? []
+            return words.contains { text.contains($0) }
+        }
+        return matches.count == 1 ? matches[0] : .document
     }
 
     var isPhoto: Bool { rawValue.hasPrefix("photo_") }
@@ -51,6 +51,7 @@ enum EvalSceneTag: String, CaseIterable, Identifiable, Codable {
         case .receipt: return "小票/票据"
         case .signage: return "招牌/艺术字"
         case .translation: return "全图无痕译图"
+        case .ocrPost: return "OCR 后处理"
         case .photoRemove: return "图片消除"
         case .photoReplace: return "局部替换"
         case .photoBackground: return "更换背景"
@@ -70,6 +71,9 @@ struct LocalRenderParams: Codable, Equatable {
     var patchSizePx: Int
     var patchSearchRadiusPx: Int
     var patchIterations: Int
+    var texturePatchmatchStddev: Double
+    var inkWeightSemibold: Double
+    var inkWeightHeavy: Double
 
     enum CodingKeys: String, CodingKey {
         case bgSampleMarginPx = "bg_sample_margin_px"
@@ -81,6 +85,9 @@ struct LocalRenderParams: Codable, Equatable {
         case patchSizePx = "patch_size_px"
         case patchSearchRadiusPx = "patch_search_radius_px"
         case patchIterations = "patch_iterations"
+        case texturePatchmatchStddev = "texture_patchmatch_stddev"
+        case inkWeightSemibold = "ink_weight_semibold"
+        case inkWeightHeavy = "ink_weight_heavy"
     }
 
     init(
@@ -92,7 +99,10 @@ struct LocalRenderParams: Codable, Equatable {
         fontScaleBias: Double,
         patchSizePx: Int,
         patchSearchRadiusPx: Int,
-        patchIterations: Int
+        patchIterations: Int,
+        texturePatchmatchStddev: Double = 18.0,
+        inkWeightSemibold: Double = 0.27,
+        inkWeightHeavy: Double = 0.43
     ) {
         self.bgSampleMarginPx = bgSampleMarginPx
         self.featherRatio = featherRatio
@@ -103,6 +113,9 @@ struct LocalRenderParams: Codable, Equatable {
         self.patchSizePx = patchSizePx
         self.patchSearchRadiusPx = patchSearchRadiusPx
         self.patchIterations = patchIterations
+        self.texturePatchmatchStddev = texturePatchmatchStddev
+        self.inkWeightSemibold = inkWeightSemibold
+        self.inkWeightHeavy = inkWeightHeavy
     }
 
     init(from decoder: Decoder) throws {
@@ -117,11 +130,14 @@ struct LocalRenderParams: Codable, Equatable {
         self.patchSizePx = try container.decodeIfPresent(Int.self, forKey: .patchSizePx) ?? fallback.patchSizePx
         self.patchSearchRadiusPx = try container.decodeIfPresent(Int.self, forKey: .patchSearchRadiusPx) ?? fallback.patchSearchRadiusPx
         self.patchIterations = try container.decodeIfPresent(Int.self, forKey: .patchIterations) ?? fallback.patchIterations
+        self.texturePatchmatchStddev = try container.decodeIfPresent(Double.self, forKey: .texturePatchmatchStddev) ?? fallback.texturePatchmatchStddev
+        self.inkWeightSemibold = try container.decodeIfPresent(Double.self, forKey: .inkWeightSemibold) ?? fallback.inkWeightSemibold
+        self.inkWeightHeavy = try container.decodeIfPresent(Double.self, forKey: .inkWeightHeavy) ?? fallback.inkWeightHeavy
     }
 
     static func defaultParams(for scene: EvalSceneTag) -> LocalRenderParams {
         switch scene {
-        case .document, .receipt, .translation:
+        case .document, .receipt, .translation, .ocrPost:
             return LocalRenderParams(
                 bgSampleMarginPx: 5,
                 featherRatio: 0.10,
@@ -177,6 +193,8 @@ struct LocalRenderParams: Codable, Equatable {
         if patchSize % 2 == 0 {
             patchSize = min(15, patchSize + 1)
         }
+        let semibold = max(0.18, min(0.38, inkWeightSemibold))
+        let heavy = max(max(0.34, semibold + 0.06), min(0.54, inkWeightHeavy))
         return LocalRenderParams(
             bgSampleMarginPx: max(2, min(20, bgSampleMarginPx)),
             featherRatio: max(0.0, min(0.35, featherRatio)),
@@ -186,7 +204,114 @@ struct LocalRenderParams: Codable, Equatable {
             fontScaleBias: max(0.85, min(1.15, fontScaleBias)),
             patchSizePx: patchSize,
             patchSearchRadiusPx: max(16, min(96, patchSearchRadiusPx)),
-            patchIterations: max(1, min(5, patchIterations))
+            patchIterations: max(1, min(5, patchIterations)),
+            texturePatchmatchStddev: max(10.0, min(35.0, texturePatchmatchStddev)),
+            inkWeightSemibold: semibold,
+            inkWeightHeavy: heavy
+        )
+    }
+}
+
+struct OCRPolicyParams: Codable, Equatable {
+    var trailingGapRatio: Double
+    var trailingAspectRatio: Double
+    var trailingNarrowRatio: Double
+    var trailingMaxConfidence: Double
+    var fragmentTiltRad: Double
+    var fragmentShortLatinHeight: Double
+    var fragmentMinConfidence: Double
+    var sceneKeywords: [String: [String]]
+
+    enum CodingKeys: String, CodingKey {
+        case trailingGapRatio = "trailing_gap_ratio"
+        case trailingAspectRatio = "trailing_aspect_ratio"
+        case trailingNarrowRatio = "trailing_narrow_ratio"
+        case trailingMaxConfidence = "trailing_max_confidence"
+        case fragmentTiltRad = "fragment_tilt_rad"
+        case fragmentShortLatinHeight = "fragment_short_latin_height"
+        case fragmentMinConfidence = "fragment_min_confidence"
+        case sceneKeywords = "scene_keywords"
+    }
+
+    static let defaultKeywords: [String: [String]] = [
+        "receipt": ["收银员", "实付金额", "找零", "交易流水", "小票编号"],
+        "curved_pack": ["净含量", "配料表", "营养成分表", "瓶身"],
+        "embossed": ["钢印", "压印编号", "浮雕"],
+        "signage": ["营业时间", "欢迎光临", "门店招牌"]
+    ]
+
+    static let defaultParams = OCRPolicyParams(
+        trailingGapRatio: 1.15,
+        trailingAspectRatio: 3.20,
+        trailingNarrowRatio: 0.28,
+        trailingMaxConfidence: 0.72,
+        fragmentTiltRad: 0.34,
+        fragmentShortLatinHeight: 0.045,
+        fragmentMinConfidence: 0.42,
+        sceneKeywords: defaultKeywords
+    )
+
+    init(
+        trailingGapRatio: Double = 1.15,
+        trailingAspectRatio: Double = 3.20,
+        trailingNarrowRatio: Double = 0.28,
+        trailingMaxConfidence: Double = 0.72,
+        fragmentTiltRad: Double = 0.34,
+        fragmentShortLatinHeight: Double = 0.045,
+        fragmentMinConfidence: Double = 0.42,
+        sceneKeywords: [String: [String]] = defaultKeywords
+    ) {
+        self.trailingGapRatio = trailingGapRatio
+        self.trailingAspectRatio = trailingAspectRatio
+        self.trailingNarrowRatio = trailingNarrowRatio
+        self.trailingMaxConfidence = trailingMaxConfidence
+        self.fragmentTiltRad = fragmentTiltRad
+        self.fragmentShortLatinHeight = fragmentShortLatinHeight
+        self.fragmentMinConfidence = fragmentMinConfidence
+        self.sceneKeywords = sceneKeywords
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = OCRPolicyParams.defaultParams
+        self.trailingGapRatio = try c.decodeIfPresent(Double.self, forKey: .trailingGapRatio) ?? d.trailingGapRatio
+        self.trailingAspectRatio = try c.decodeIfPresent(Double.self, forKey: .trailingAspectRatio) ?? d.trailingAspectRatio
+        self.trailingNarrowRatio = try c.decodeIfPresent(Double.self, forKey: .trailingNarrowRatio) ?? d.trailingNarrowRatio
+        self.trailingMaxConfidence = try c.decodeIfPresent(Double.self, forKey: .trailingMaxConfidence) ?? d.trailingMaxConfidence
+        self.fragmentTiltRad = try c.decodeIfPresent(Double.self, forKey: .fragmentTiltRad) ?? d.fragmentTiltRad
+        self.fragmentShortLatinHeight = try c.decodeIfPresent(Double.self, forKey: .fragmentShortLatinHeight) ?? d.fragmentShortLatinHeight
+        self.fragmentMinConfidence = try c.decodeIfPresent(Double.self, forKey: .fragmentMinConfidence) ?? d.fragmentMinConfidence
+        self.sceneKeywords = try c.decodeIfPresent([String: [String]].self, forKey: .sceneKeywords) ?? d.sceneKeywords
+    }
+
+    func clamped() -> OCRPolicyParams {
+        var merged: [String: [String]] = [:]
+        for (sceneKey, coreWords) in OCRPolicyParams.defaultKeywords {
+            var list = coreWords
+            var seen = Set(coreWords)
+            if let remoteWords = sceneKeywords[sceneKey] {
+                for raw in remoteWords {
+                    let w = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lower = w.lowercased()
+                    guard w.count >= 2, w.count <= 12,
+                          !lower.contains("http://"), !lower.contains("https://"),
+                          !lower.contains("sk-"), !seen.contains(w) else { continue }
+                    seen.insert(w)
+                    list.append(w)
+                    if list.count >= 20 { break }
+                }
+            }
+            merged[sceneKey] = list
+        }
+        return OCRPolicyParams(
+            trailingGapRatio: max(0.80, min(2.00, trailingGapRatio)),
+            trailingAspectRatio: max(2.20, min(5.00, trailingAspectRatio)),
+            trailingNarrowRatio: max(0.15, min(0.50, trailingNarrowRatio)),
+            trailingMaxConfidence: max(0.45, min(0.90, trailingMaxConfidence)),
+            fragmentTiltRad: max(0.20, min(0.65, fragmentTiltRad)),
+            fragmentShortLatinHeight: max(0.02, min(0.09, fragmentShortLatinHeight)),
+            fragmentMinConfidence: max(0.25, min(0.65, fragmentMinConfidence)),
+            sceneKeywords: merged
         )
     }
 }
@@ -291,6 +416,14 @@ struct SceneAgentPolicy: Codable, Equatable {
                 recommendedModels: ["qwen-image-edit-plus", "doubao-seedream-4-5-251128", "gpt-image-1"],
                 timeoutSeconds: 50
             )
+        case .ocrPost:
+            return SceneAgentPolicy(
+                promptTemplate: "优化本机 OCR 行尾伪字清洗、散碎字过滤与场景关键词路由参数。",
+                cropMarginRatio: 0.40,
+                featherRatio: 0.10,
+                recommendedModels: [],
+                timeoutSeconds: 35
+            )
         }
     }
 
@@ -322,17 +455,52 @@ struct CachedAgentPolicy: Codable, Equatable {
     let minClientVersion: String
     let publishedAt: String?
     let scenes: [String: SceneAgentPolicy]
+    let ocrParams: OCRPolicyParams?
+
+    init(
+        version: String,
+        rolloutStage: String,
+        minClientVersion: String,
+        publishedAt: String?,
+        scenes: [String: SceneAgentPolicy],
+        ocrParams: OCRPolicyParams? = nil
+    ) {
+        self.version = version
+        self.rolloutStage = rolloutStage
+        self.minClientVersion = minClientVersion
+        self.publishedAt = publishedAt
+        self.scenes = scenes
+        self.ocrParams = ocrParams?.clamped()
+    }
 }
 
 @MainActor
 final class AgentPolicyStore: ObservableObject {
     static let shared = AgentPolicyStore()
 
+    private static let snapshotLock = NSLock()
+    private nonisolated(unsafe) static var cachedOCRParams: OCRPolicyParams = .defaultParams
+
+    nonisolated static func currentOCRParamsSnapshot() -> OCRPolicyParams {
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
+        return cachedOCRParams
+    }
+
+    private static func updateOCRSnapshot(_ params: OCRPolicyParams?) {
+        let resolved = (params ?? .defaultParams).clamped()
+        snapshotLock.lock()
+        cachedOCRParams = resolved
+        snapshotLock.unlock()
+    }
+
     private let cacheDefaultsKey = "snapocr.agentPolicy.cache.v1"
     private let lastFetchDefaultsKey = "snapocr.agentPolicy.lastFetch.v1"
     private let throttleInterval: TimeInterval = 6 * 3600
 
-    @Published private(set) var activePolicy: CachedAgentPolicy?
+    @Published private(set) var activePolicy: CachedAgentPolicy? {
+        didSet { Self.updateOCRSnapshot(activePolicy?.ocrParams) }
+    }
     @Published private(set) var isRefreshing = false
 
     private let ownerKey = "snapocr.policy.owner"
@@ -344,6 +512,7 @@ final class AgentPolicyStore: ObservableObject {
            let decoded = try? JSONDecoder().decode(CachedAgentPolicy.self, from: data),
            Self.validateCachedPolicy(decoded) {
             self.activePolicy = decoded
+            Self.updateOCRSnapshot(decoded.ocrParams)
         }
     }
 
@@ -362,6 +531,10 @@ final class AgentPolicyStore: ObservableObject {
 
     func localParams(for scene: EvalSceneTag) -> LocalRenderParams {
         policy(for: scene).resolvedLocalParams(for: scene)
+    }
+
+    func ocrParams() -> OCRPolicyParams {
+        (activePolicy?.ocrParams ?? .defaultParams).clamped()
     }
 
     func refreshIfNeeded(force: Bool = false) async {
@@ -468,13 +641,21 @@ final class AgentPolicyStore: ObservableObject {
             validatedScenes[tag] = decoded
         }
 
+        var decodedOCR: OCRPolicyParams? = nil
+        if let rawOCR = policyObj["ocr_params"],
+           let ocrData = try? JSONSerialization.data(withJSONObject: rawOCR),
+           let parsedOCR = try? JSONDecoder().decode(OCRPolicyParams.self, from: ocrData) {
+            decodedOCR = parsedOCR.clamped()
+        }
+
         guard !validatedScenes.isEmpty else { return nil }
         let cached = CachedAgentPolicy(
             version: version,
             rolloutStage: rolloutStage,
             minClientVersion: (root["min_client_version"] as? String) ?? "1.5.0",
             publishedAt: root["published_at"] as? String,
-            scenes: validatedScenes
+            scenes: validatedScenes,
+            ocrParams: decodedOCR
         )
         return validateCachedPolicy(cached) ? cached : nil
     }

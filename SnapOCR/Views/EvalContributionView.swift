@@ -149,7 +149,10 @@ struct EvalContributionSheet: View {
 
                 Section("2. 标注场景与效果") {
                     Picker("场景分类", selection: $sceneTag) {
-                        ForEach(EvalSceneTag.allCases.filter { defaultScene.isPhoto || defaultScene == .translation ? $0 == defaultScene : EvalSceneTag.textScenes.contains($0) }) { tag in
+                        ForEach(EvalSceneTag.allCases.filter {
+                            if defaultScene.isPhoto || defaultScene == .translation { return $0 == defaultScene }
+                            return EvalSceneTag.textScenes.contains($0) || $0 == .ocrPost
+                        }) { tag in
                             Text(tag.displayName).tag(tag)
                         }
                     }
@@ -166,7 +169,9 @@ struct EvalContributionSheet: View {
                             .foregroundStyle(.secondary)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
-                                ForEach(["多余线条/残影", "误改主体", "背景畸变", "构图变形", "色彩异常", "边缘不自然"], id: \.self) { tag in
+                                ForEach(sceneTag == .ocrPost
+                                        ? ["误删正常字", "行尾多出伪字", "散碎字漏过滤", "场景识别错了"]
+                                        : ["多余线条/残影", "误改主体", "背景畸变", "构图变形", "色彩异常", "边缘不自然"], id: \.self) { tag in
                                     let active = selectedIssueTags.contains(tag)
                                     Button {
                                         if active { selectedIssueTags.remove(tag) } else { selectedIssueTags.insert(tag) }
@@ -451,12 +456,17 @@ struct EvalContributionSheet: View {
         let bakedResult = (includeResultCrop ? resultCrop : nil).map { bakeRedactions(onto: $0) }
         let customTags = Array(selectedIssueTags).sorted()
         let trimmedCustom = customIssueType.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sceneOverrideTag = (sceneTag != defaultScene && !defaultScene.isPhoto)
+            ? "[scene_override: \(defaultScene.rawValue)->\(sceneTag.rawValue)]"
+            : ""
         let issuePrefixParts = customTags + (trimmedCustom.isEmpty ? [] : [trimmedCustom])
         let mergedNote: String = {
             let trimmedNote = styleNote.trimmingCharacters(in: .whitespacesAndNewlines)
-            if issuePrefixParts.isEmpty { return trimmedNote }
-            let prefix = "[异常分类：\(issuePrefixParts.joined(separator: "、"))]"
-            return trimmedNote.isEmpty ? prefix : "\(prefix) \(trimmedNote)"
+            var parts: [String] = []
+            if !sceneOverrideTag.isEmpty { parts.append(sceneOverrideTag) }
+            if !issuePrefixParts.isEmpty { parts.append("[异常分类：\(issuePrefixParts.joined(separator: "、"))]") }
+            if !trimmedNote.isEmpty { parts.append(trimmedNote) }
+            return parts.joined(separator: " ")
         }()
         Task {
             do {

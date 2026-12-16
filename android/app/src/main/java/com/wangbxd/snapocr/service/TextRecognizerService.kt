@@ -61,6 +61,9 @@ object TextRecognizerService {
         }
 
     suspend fun recognize(bitmap: Bitmap): OCRResult = withContext(Dispatchers.Default) {
+        val ocrParams = AgentPolicyStore.latestOcrParams()
+        val tiltDegThreshold = Math.toDegrees(ocrParams.fragmentTiltRad).toFloat()
+        val shortLatinHeightThreshold = ocrParams.fragmentShortLatinHeight.toFloat()
         val inputImage = InputImage.fromBitmap(bitmap, 0)
         val visionText = recognizer.process(inputImage).await()
         val blocks = mutableListOf<RecognizedTextBlock>()
@@ -94,18 +97,57 @@ object TextRecognizerService {
                     }
                 }
                 val trimStart = line.text.indexOf(trimmed)
-                val asciiLettersOnly = trimmed.all { it in 'A'..'Z' || it in 'a'..'z' }
-                val symbolsOnly = trimmed.all { !it.isLetterOrDigit() }
-                val isTiltedDecorative = abs(angle) > 19.5f
-                val relHeight = box.height().toFloat() / bitmap.height.coerceAtLeast(1)
-                val isShortLatinFragment = asciiLettersOnly && trimmed.length <= 3 && relHeight < 0.045f
-                val isSymbolFragment = symbolsOnly && trimmed.length <= 2
+                var cleanText = trimmed
+                var finalCharBoxes = boxes.subList(trimStart, trimStart + trimmed.length).toList()
+                var adjustedBox = RectF(box)
+
+                // Trim isolated trailing crease/shadow artifact glyph driven by OCRPolicyParams
+                if (cleanText.length >= 4 && finalCharBoxes.size == cleanText.length) {
+                    val last = finalCharBoxes.last()
+                    val prev = finalCharBoxes[finalCharBoxes.size - 2]
+                    if (last != null && prev != null) {
+                        val prevWidths = finalCharBoxes.dropLast(1).mapNotNull { it?.width() }.filter { it > 0f }
+                        val avgWidth = if (prevWidths.isNotEmpty()) prevWidths.sum() / prevWidths.size else 0f
+                        val gap = last.left - prev.right
+                        val weirdGap = avgWidth > 0f && gap > avgWidth * ocrParams.trailingGapRatio.toFloat()
+                        val weirdShape = last.width() > 0f && last.height() > 0f &&
+                            (last.height() / last.width() > ocrParams.trailingAspectRatio.toFloat() ||
+                                last.width() < avgWidth * ocrParams.trailingNarrowRatio.toFloat())
+                        val lineConf = line.confidence ?: 1.0f
+                        if ((weirdGap || weirdShape) && lineConf < ocrParams.trailingMaxConfidence.toFloat()) {
+                            cleanText = cleanText.dropLast(1)
+                            finalCharBoxes = finalCharBoxes.dropLast(1)
+                            val union = RectF()
+                            var initialized = false
+                            for (b in finalCharBoxes) {
+                                if (b != null) {
+                                    if (!initialized) {
+                                        union.set(b)
+                                        initialized = true
+                                    } else {
+                                        union.union(b)
+                                    }
+                                }
+                            }
+                            if (initialized && !union.isEmpty) adjustedBox = union
+                        }
+                    }
+                }
+
+                val asciiLettersOnly = cleanText.all { it in 'A'..'Z' || it in 'a'..'z' }
+                val symbolsOnly = cleanText.all { !it.isLetterOrDigit() }
+                val isTiltedDecorative = abs(angle) > tiltDegThreshold
+                val relHeight = adjustedBox.height() / bitmap.height.coerceAtLeast(1)
+                val lineConf = line.confidence ?: 1.0f
+                val isShortLatinFragment = asciiLettersOnly && cleanText.length <= 3 &&
+                    (relHeight < shortLatinHeightThreshold || lineConf < ocrParams.trailingMaxConfidence.toFloat())
+                val isSymbolFragment = lineConf < ocrParams.fragmentMinConfidence.toFloat() || (symbolsOnly && cleanText.length <= 2)
                 blocks.add(
                     RecognizedTextBlock(
-                        originalText = trimmed,
-                        boundingBox = RectF(box),
+                        originalText = cleanText,
+                        boundingBox = adjustedBox,
                         rotationDegrees = angle,
-                        charBoxes = boxes.subList(trimStart, trimStart + trimmed.length).toList(),
+                        charBoxes = finalCharBoxes,
                         isFragmentNoise = isTiltedDecorative || isShortLatinFragment || isSymbolFragment
                     )
                 )

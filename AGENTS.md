@@ -271,7 +271,7 @@ d:\app\
 
 **正式发布基线 `v0.8.0`（`1.7.0` / `32`）**。生产迁移 `202612150001_v080_fix_quota_update_where.sql` 已应用，已完成云端/本地作品分组与多轮修改轨迹持久化、OCR 碎字过滤开关、整图精修提示词追加与贡献自定义异常分类、全图翻译暗房画布与文档扫描本机画质校验。文档扫描交接见 [V0.7.0 方案](docs/V0.7.0-plan.md) 与 [V0.7.0 交接指南](docs/V0.7.0-handoff.md)。
 
-**正式发布基线 `v0.8.2`（`1.7.2` / `34`）**　已完成 [V0.8.2 方案](docs/V0.8.2-plan.md) 全部实施、生产迁移 `202612160001_v082_photo_local_queue.sql` 与 11 场景健康核验，iOS / Android / 后台 PG16 集成三项 CI 全绿，`v0.8.2` 标签已推送触发双端发版。后续版本路线图见 [全量本地算法自动进化路线图](docs/LOCAL-AUTO-EVOLUTION-ROADMAP.md)（[V0.8.3](docs/V0.8.3-plan.md) · [V0.8.4](docs/V0.8.4-plan.md) · [V0.8.5](docs/V0.8.5-plan.md)）。历史混合学习方案见 [V0.7.6 方案](docs/V0.7.6-plan.md)。
+**正式发布基线 `v0.8.2`（`1.7.2` / `34`）与当前开发分支 `V0.8.3`（`1.7.3` / `35`）**　`v0.8.2` 已完成生产迁移 `202612160001_v082_photo_local_queue.sql`、11 场景健康核验与双端发版。当前 `V0.8.3` 分支已按 [V0.8.3 方案](docs/V0.8.3-plan.md) 完成 `ocr_post` 迁移、双端 `OCRPolicyParams` 与扩展 `LocalRenderParams` 接入、离线全图翻译与自动样式匹配参数化、后台 `ocr_post`/`translation` 调优及 41 项单测与 PG16 集成测试（待 CI 验证与用户授权后再执行生产迁移及合并 `main`）。后续版本路线图见 [全量本地算法自动进化路线图](docs/LOCAL-AUTO-EVOLUTION-ROADMAP.md)（[V0.8.3](docs/V0.8.3-plan.md) · [V0.8.4](docs/V0.8.4-plan.md) · [V0.8.5](docs/V0.8.5-plan.md)）。历史混合学习方案见 [V0.7.6 方案](docs/V0.7.6-plan.md)。
 
 历史基线参考：`v0.6.1`（`1.5.1` / `21`）详见 [V0.6.0 方案](docs/V0.6.0-plan.md) 与 [V0.6.0/V0.6.1 交接](docs/V0.6.0-handoff.md)。
 

@@ -18,6 +18,7 @@ enum class EvalSceneTag(val rawValue: String, val displayName: String) {
     RECEIPT("receipt", "小票/票据"),
     SIGNAGE("signage", "招牌/艺术字"),
     TRANSLATION("translation", "全图无痕译图"),
+    OCR_POST("ocr_post", "OCR 后处理"),
     PHOTO_REMOVE("photo_remove", "图片消除"),
     PHOTO_REPLACE("photo_replace", "局部替换"),
     PHOTO_BACKGROUND("photo_background", "更换背景"),
@@ -37,15 +38,13 @@ enum class EvalSceneTag(val rawValue: String, val displayName: String) {
     companion object {
         val textScenes = listOf(DOCUMENT, EMBOSSED, CURVED_PACK, RECEIPT, SIGNAGE)
 
-        fun inferTextScene(text: String): EvalSceneTag {
-            val clues = mapOf(
-                RECEIPT to listOf("收银员", "实付金额", "找零", "交易流水", "小票编号"),
-                CURVED_PACK to listOf("净含量", "配料表", "营养成分表", "瓶身"),
-                EMBOSSED to listOf("钢印", "压印编号", "浮雕"),
-                SIGNAGE to listOf("营业时间", "欢迎光临", "门店招牌")
-            )
-            return clues.filterValues { words -> words.any { text.contains(it) } }
-                .keys.singleOrNull() ?: DOCUMENT
+        fun inferTextScene(text: String, keywords: Map<String, List<String>>? = null): EvalSceneTag {
+            val map = keywords ?: AgentPolicyStore.latestOcrParams().sceneKeywords
+            val ordered = listOf(RECEIPT, CURVED_PACK, EMBOSSED, SIGNAGE)
+            return ordered.filter { tag ->
+                val words = map[tag.rawValue] ?: OCRPolicyParams.DEFAULT_KEYWORDS[tag.rawValue].orEmpty()
+                words.any { text.contains(it) }
+            }.singleOrNull() ?: DOCUMENT
         }
 
         fun fromRaw(raw: String): EvalSceneTag? = entries.firstOrNull { it.rawValue == raw }
@@ -61,13 +60,18 @@ data class LocalRenderParams(
     val fontScaleBias: Double,
     val patchSizePx: Int,
     val patchSearchRadiusPx: Int,
-    val patchIterations: Int
+    val patchIterations: Int,
+    val texturePatchmatchStddev: Double = 18.0,
+    val inkWeightSemibold: Double = 0.27,
+    val inkWeightHeavy: Double = 0.43
 ) {
     fun clamped(): LocalRenderParams {
         var patchSize = patchSizePx.coerceIn(5, 15)
         if (patchSize % 2 == 0) {
             patchSize = (patchSize + 1).coerceAtMost(15)
         }
+        val semibold = inkWeightSemibold.coerceIn(0.18, 0.38)
+        val heavy = inkWeightHeavy.coerceIn(maxOf(0.34, semibold + 0.06), 0.54)
         return LocalRenderParams(
             bgSampleMarginPx = bgSampleMarginPx.coerceIn(2, 20),
             featherRatio = featherRatio.coerceIn(0.0, 0.35),
@@ -77,7 +81,10 @@ data class LocalRenderParams(
             fontScaleBias = fontScaleBias.coerceIn(0.85, 1.15),
             patchSizePx = patchSize,
             patchSearchRadiusPx = patchSearchRadiusPx.coerceIn(16, 96),
-            patchIterations = patchIterations.coerceIn(1, 5)
+            patchIterations = patchIterations.coerceIn(1, 5),
+            texturePatchmatchStddev = texturePatchmatchStddev.coerceIn(10.0, 35.0),
+            inkWeightSemibold = semibold,
+            inkWeightHeavy = heavy
         )
     }
 
@@ -91,11 +98,14 @@ data class LocalRenderParams(
         put("patch_size_px", patchSizePx)
         put("patch_search_radius_px", patchSearchRadiusPx)
         put("patch_iterations", patchIterations)
+        put("texture_patchmatch_stddev", texturePatchmatchStddev)
+        put("ink_weight_semibold", inkWeightSemibold)
+        put("ink_weight_heavy", inkWeightHeavy)
     }
 
     companion object {
         fun defaultFor(scene: EvalSceneTag): LocalRenderParams = when (scene) {
-            EvalSceneTag.DOCUMENT, EvalSceneTag.RECEIPT, EvalSceneTag.TRANSLATION -> LocalRenderParams(
+            EvalSceneTag.DOCUMENT, EvalSceneTag.RECEIPT, EvalSceneTag.TRANSLATION, EvalSceneTag.OCR_POST -> LocalRenderParams(
                 bgSampleMarginPx = 5,
                 featherRatio = 0.10,
                 noiseMatchStrength = 0.20,
@@ -160,7 +170,109 @@ data class LocalRenderParams(
                 fontScaleBias = optFiniteDouble("font_scale_bias", d.fontScaleBias),
                 patchSizePx = obj.optInt("patch_size_px", d.patchSizePx),
                 patchSearchRadiusPx = obj.optInt("patch_search_radius_px", d.patchSearchRadiusPx),
-                patchIterations = obj.optInt("patch_iterations", d.patchIterations)
+                patchIterations = obj.optInt("patch_iterations", d.patchIterations),
+                texturePatchmatchStddev = optFiniteDouble("texture_patchmatch_stddev", d.texturePatchmatchStddev),
+                inkWeightSemibold = optFiniteDouble("ink_weight_semibold", d.inkWeightSemibold),
+                inkWeightHeavy = optFiniteDouble("ink_weight_heavy", d.inkWeightHeavy)
+            ).clamped()
+        }
+    }
+}
+
+data class OCRPolicyParams(
+    val trailingGapRatio: Double = 1.15,
+    val trailingAspectRatio: Double = 3.20,
+    val trailingNarrowRatio: Double = 0.28,
+    val trailingMaxConfidence: Double = 0.72,
+    val fragmentTiltRad: Double = 0.34,
+    val fragmentShortLatinHeight: Double = 0.045,
+    val fragmentMinConfidence: Double = 0.42,
+    val sceneKeywords: Map<String, List<String>> = DEFAULT_KEYWORDS
+) {
+    fun clamped(): OCRPolicyParams {
+        val merged = linkedMapOf<String, List<String>>()
+        for ((sceneKey, coreWords) in DEFAULT_KEYWORDS) {
+            val list = coreWords.toMutableList()
+            val seen = coreWords.toMutableSet()
+            sceneKeywords[sceneKey].orEmpty().forEach { raw ->
+                val w = raw.trim()
+                val lower = w.lowercase()
+                if (w.length in 2..12 &&
+                    !lower.contains("http://") &&
+                    !lower.contains("https://") &&
+                    !lower.contains("sk-") &&
+                    seen.add(w) &&
+                    list.size < 20
+                ) {
+                    list.add(w)
+                }
+            }
+            merged[sceneKey] = list
+        }
+        return OCRPolicyParams(
+            trailingGapRatio = trailingGapRatio.coerceIn(0.80, 2.00),
+            trailingAspectRatio = trailingAspectRatio.coerceIn(2.20, 5.00),
+            trailingNarrowRatio = trailingNarrowRatio.coerceIn(0.15, 0.50),
+            trailingMaxConfidence = trailingMaxConfidence.coerceIn(0.45, 0.90),
+            fragmentTiltRad = fragmentTiltRad.coerceIn(0.20, 0.65),
+            fragmentShortLatinHeight = fragmentShortLatinHeight.coerceIn(0.02, 0.09),
+            fragmentMinConfidence = fragmentMinConfidence.coerceIn(0.25, 0.65),
+            sceneKeywords = merged
+        )
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("trailing_gap_ratio", trailingGapRatio)
+        put("trailing_aspect_ratio", trailingAspectRatio)
+        put("trailing_narrow_ratio", trailingNarrowRatio)
+        put("trailing_max_confidence", trailingMaxConfidence)
+        put("fragment_tilt_rad", fragmentTiltRad)
+        put("fragment_short_latin_height", fragmentShortLatinHeight)
+        put("fragment_min_confidence", fragmentMinConfidence)
+        val kwObj = JSONObject()
+        sceneKeywords.forEach { (k, v) -> kwObj.put(k, JSONArray(v)) }
+        put("scene_keywords", kwObj)
+    }
+
+    companion object {
+        val DEFAULT_KEYWORDS: Map<String, List<String>> = mapOf(
+            "receipt" to listOf("收银员", "实付金额", "找零", "交易流水", "小票编号"),
+            "curved_pack" to listOf("净含量", "配料表", "营养成分表", "瓶身"),
+            "embossed" to listOf("钢印", "压印编号", "浮雕"),
+            "signage" to listOf("营业时间", "欢迎光临", "门店招牌")
+        )
+
+        val DEFAULT = OCRPolicyParams()
+
+        fun fromJson(obj: JSONObject): OCRPolicyParams {
+            fun optFinite(key: String, fallback: Double): Double {
+                val v = obj.optDouble(key, Double.NaN)
+                return if (v.isNaN() || v.isInfinite()) fallback else v
+            }
+            val kwMap = mutableMapOf<String, List<String>>()
+            val kwObj = obj.optJSONObject("scene_keywords")
+            if (kwObj != null) {
+                val it = kwObj.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    val arr = kwObj.optJSONArray(k) ?: continue
+                    val list = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i, "").trim()
+                        if (s.isNotEmpty()) list.add(s)
+                    }
+                    kwMap[k] = list
+                }
+            }
+            return OCRPolicyParams(
+                trailingGapRatio = optFinite("trailing_gap_ratio", DEFAULT.trailingGapRatio),
+                trailingAspectRatio = optFinite("trailing_aspect_ratio", DEFAULT.trailingAspectRatio),
+                trailingNarrowRatio = optFinite("trailing_narrow_ratio", DEFAULT.trailingNarrowRatio),
+                trailingMaxConfidence = optFinite("trailing_max_confidence", DEFAULT.trailingMaxConfidence),
+                fragmentTiltRad = optFinite("fragment_tilt_rad", DEFAULT.fragmentTiltRad),
+                fragmentShortLatinHeight = optFinite("fragment_short_latin_height", DEFAULT.fragmentShortLatinHeight),
+                fragmentMinConfidence = optFinite("fragment_min_confidence", DEFAULT.fragmentMinConfidence),
+                sceneKeywords = kwMap.ifEmpty { DEFAULT_KEYWORDS }
             ).clamped()
         }
     }
@@ -275,6 +387,13 @@ data class SceneAgentPolicy(
                 recommendedModels = listOf("qwen-image-edit-plus", "doubao-seedream-4-5-251128", "gpt-image-1"),
                 timeoutSeconds = 50
             )
+            EvalSceneTag.OCR_POST -> SceneAgentPolicy(
+                promptTemplate = "优化本机 OCR 行尾伪字清洗、散碎字过滤与场景关键词路由参数。",
+                cropMarginRatio = 0.40,
+                featherRatio = 0.10,
+                recommendedModels = emptyList(),
+                timeoutSeconds = 35
+            )
         }
     }
 }
@@ -283,7 +402,8 @@ data class CachedAgentPolicy(
     val version: String,
     val rolloutStage: String,
     val minClientVersion: String,
-    val scenes: Map<String, SceneAgentPolicy>
+    val scenes: Map<String, SceneAgentPolicy>,
+    val ocrParams: OCRPolicyParams? = null
 )
 
 class AgentPolicyStore private constructor(context: Context) {
@@ -313,6 +433,11 @@ class AgentPolicyStore private constructor(context: Context) {
 
     fun localParams(scene: EvalSceneTag): LocalRenderParams =
         policy(scene).resolvedLocalParams(scene)
+
+    fun ocrParams(): OCRPolicyParams {
+        if (prefs.getString("policy_owner", null) != owner()) return OCRPolicyParams.DEFAULT
+        return (_activePolicy.value?.ocrParams ?: OCRPolicyParams.DEFAULT).clamped()
+    }
 
     suspend fun refreshIfNeeded(authManager: AuthManager, force: Boolean = false) = withContext(Dispatchers.IO) {
         val user = owner()
@@ -396,22 +521,27 @@ class AgentPolicyStore private constructor(context: Context) {
             validScenes[tag] = parsed
         }
         if (validScenes.isEmpty()) return null
+        val ocrObj = policyObj.optJSONObject("ocr_params")
+        val parsedOcr = ocrObj?.let { OCRPolicyParams.fromJson(it) }
         CachedAgentPolicy(
             version = version,
             rolloutStage = stage,
             minClientVersion = root.optString("min_client_version", "1.5.0"),
-            scenes = validScenes
+            scenes = validScenes,
+            ocrParams = parsedOcr
         )
     }.getOrNull()
 
     private fun saveCached(policy: CachedAgentPolicy, user: String) {
         val scenesObj = JSONObject()
         policy.scenes.forEach { (k, v) -> scenesObj.put(k, v.toJson()) }
+        val policyJsonObj = JSONObject().put("scenes", scenesObj)
+        policy.ocrParams?.let { policyJsonObj.put("ocr_params", it.clamped().toJson()) }
         val root = JSONObject().apply {
             put("version", policy.version)
             put("rollout_stage", policy.rolloutStage)
             put("min_client_version", policy.minClientVersion)
-            put("policy_json", JSONObject().put("scenes", scenesObj))
+            put("policy_json", policyJsonObj)
         }
         prefs.edit().putString("policy_owner", user).putLong("last_fetch_ms", System.currentTimeMillis())
             .putString("cached_policy_json", root.toString()).apply()
@@ -550,6 +680,9 @@ class AgentPolicyStore private constructor(context: Context) {
 
         fun latestLocalParams(scene: EvalSceneTag): LocalRenderParams =
             instance?.localParams(scene) ?: LocalRenderParams.defaultFor(scene)
+
+        fun latestOcrParams(): OCRPolicyParams =
+            instance?.ocrParams() ?: OCRPolicyParams.DEFAULT
 
         fun invalidateAllMemoryCaches() {
             instance?.invalidateMemoryCache()

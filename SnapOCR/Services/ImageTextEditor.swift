@@ -180,7 +180,8 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
                 .filter { !$0.isEmpty && $0.intersects(rawRect) }
             let estimate = estimateStyle(pixels: pixelData, width: pixelWidth, height: pixelHeight,
                                          glyphs: glyphs.isEmpty ? [rawRect] : glyphs,
-                                         background: avgBg, foreground: foreground, rotation: target.rotationAngle)
+                                         background: avgBg, foreground: foreground, rotation: target.rotationAngle,
+                                         localParams: localParams)
             style.fontWeight = estimate.weight ?? style.fontWeight
             style.italicSkew = estimate.skew
             if let ring = estimate.stroke {
@@ -194,7 +195,7 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
 
         // 3. Background erase: use ROI PatchMatch on complex textured backgrounds, otherwise per-pixel bilinear synthesis
         let borderStdDev = estimateBorderColorStdDev(of: topStrip + bottomStrip + leftStrip + rightStrip, mean: avgBg)
-        let usePatchMatchErase = (scene == .curvedPack || scene == .signage || scene == .embossed) && borderStdDev > 18.0
+        let usePatchMatchErase = (scene == .curvedPack || scene == .signage || scene == .embossed) && borderStdDev > CGFloat(localParams.texturePatchmatchStddev)
         if usePatchMatchErase {
             try PhotoEditAgent.repairRectInBuffer(
                 pixels: &pixelData,
@@ -751,7 +752,8 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
 
     private func estimateStyle(
         pixels: [UInt8], width: Int, height: Int, glyphs: [CGRect], background: RGBColor,
-        foreground: RGBColor, rotation: CGFloat
+        foreground: RGBColor, rotation: CGFloat,
+        localParams: LocalRenderParams = .defaultParams(for: .document)
     ) -> (weight: ReplacementFontWeight?, skew: CGFloat, stroke: (fill: RGBColor, color: RGBColor, width: CGFloat)?) {
         let directions = [(1, 0), (0, 1), (-1, 0), (0, -1)]
         var rings = [Int: (color: RGBColor, fill: RGBColor, count: Int, width: Int, directions: Set<Int>)]()
@@ -821,8 +823,11 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
             }
         }
         let density = CGFloat(inkCount) / CGFloat(max(1, sampleCount))
+        let semiThresh = CGFloat(localParams.inkWeightSemibold)
+        let heavyThresh = CGFloat(localParams.inkWeightHeavy)
+        let blackThresh = min(0.72, heavyThresh + 0.15)
         let weight: ReplacementFontWeight? = inkCount < 12 ? nil :
-            (density > 0.58 ? .black : density > 0.43 ? .heavy : density > 0.27 ? .semibold : .regular)
+            (density > blackThresh ? .black : density > heavyThresh ? .heavy : density > semiThresh ? .semibold : .regular)
         slants.sort()
         let median = slants.isEmpty ? 0 : slants[slants.count / 2]
         let consistent = slants.count >= 2 && slants.filter { abs($0 - median) < 0.09 }.count * 3 >= slants.count * 2

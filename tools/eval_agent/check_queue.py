@@ -14,7 +14,7 @@ import pg8000.native
 
 from auto_tune import database_ssl_context, parse_db_url
 
-EXPECTED_LEARNING_SCENES = 11
+EXPECTED_LEARNING_SCENES = 12
 STALE_DRAFT_DAYS = 7
 
 
@@ -114,7 +114,7 @@ def format_health_report_markdown(
     """Render a concise Markdown summary suitable for $GITHUB_STEP_SUMMARY."""
     lines: list[str] = ["## SnapOCR Agent 队列健康报告", ""]
     if evaluation["healthy"]:
-        lines.append("> 🟢 所有 11 个学习场景队列健康，无卡死、连续降级或积压草稿。")
+        lines.append(f"> 🟢 所有 {len(slots)} 个学习场景队列健康，无卡死、连续降级或积压草稿。")
     else:
         badge = "🔴 发现严重卡死告警" if evaluation["critical"] else "🟡 发现健康告警"
         lines.append(f"> {badge}（共 {len(evaluation['alerts'])} 项）")
@@ -233,6 +233,11 @@ def run_check(db: Any, health_report: bool = False, summary_path: str = "") -> d
         )[0][0]
         if not photo_local_exists:
             raise RuntimeError("Missing photo_local learning slot in snapocr_learning")
+        ocr_post_exists = db.run(
+            "select exists(select 1 from public.snapocr_learning where scene = 'ocr_post' and agent = 'text')"
+        )[0][0]
+        if not ocr_post_exists:
+            raise RuntimeError("Missing ocr_post learning slot in snapocr_learning")
 
         result: dict[str, Any] = {"verified": True, "learning_count": learning_count}
         if health_report:

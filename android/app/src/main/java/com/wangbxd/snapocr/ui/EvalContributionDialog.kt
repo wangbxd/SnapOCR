@@ -357,7 +357,10 @@ fun EvalContributionDialog(
 
                 Text("2. 选择场景与结果评价：", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    EvalSceneTag.entries.filter { if (defaultScene.isPhoto || defaultScene == EvalSceneTag.TRANSLATION) it == defaultScene else it in EvalSceneTag.textScenes }.chunked(3).forEach { row ->
+                    EvalSceneTag.entries.filter {
+                        if (defaultScene.isPhoto || defaultScene == EvalSceneTag.TRANSLATION) it == defaultScene
+                        else it in EvalSceneTag.textScenes || it == EvalSceneTag.OCR_POST
+                    }.chunked(3).forEach { row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             row.forEach { tag ->
                                 FilterChip(
@@ -392,7 +395,12 @@ fun EvalContributionDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("多余线条/残影", "误改主体", "背景畸变", "构图变形", "色彩异常").forEach { tag ->
+                    val quickTags = if (sceneTag == EvalSceneTag.OCR_POST) {
+                        listOf("误删正常字", "行尾多出伪字", "散碎字漏过滤", "场景识别错了")
+                    } else {
+                        listOf("多余线条/残影", "误改主体", "背景畸变", "构图变形", "色彩异常")
+                    }
+                    quickTags.forEach { tag ->
                         val active = tag in selectedIssueTags
                         FilterChip(
                             selected = active,
@@ -476,9 +484,15 @@ fun EvalContributionDialog(
                     scope.launch {
                         val bakedSource = bakeRedactions(activeSource)
                         val bakedResult = if (includeResult && resultCrop != null) bakeRedactions(resultCrop) else null
+                        val sceneOverrideTag = if (sceneTag != defaultScene && !defaultScene.isPhoto) {
+                            "[scene_override: ${defaultScene.rawValue}->${sceneTag.rawValue}]"
+                        } else ""
                         val issueParts = selectedIssueTags.sorted() + listOfNotNull(customIssueType.trim().takeIf { it.isNotEmpty() })
-                        val mergedNote = if (issueParts.isEmpty()) styleNote.trim()
-                        else "[异常分类：${issueParts.joinToString("、")}] ${styleNote.trim()}".trim()
+                        val mergedNote = listOfNotNull(
+                            sceneOverrideTag.takeIf { it.isNotEmpty() },
+                            issueParts.takeIf { it.isNotEmpty() }?.let { "[异常分类：${it.joinToString("、")}]" },
+                            styleNote.trim().takeIf { it.isNotEmpty() }
+                        ).joinToString(" ")
                         runCatching {
                             EvalSampleService.contributeSample(
                                 authManager = authManager,
@@ -1839,7 +1853,7 @@ private fun AdminSampleQueryPanel(authManager: AuthManager) {
             }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("all" to "全场景", "document" to "白底文档", "curved_pack" to "曲面包装", "receipt" to "小票", "photo_remove" to "AI消除", "photo_global" to "整图精修", "photo_local" to "本地修图/消除笔").forEach { (k, label) ->
+            listOf("all" to "全场景", "document" to "白底文档", "curved_pack" to "曲面包装", "receipt" to "小票", "ocr_post" to "OCR 后处理", "photo_remove" to "AI消除", "photo_global" to "整图精修", "photo_local" to "本地修图/消除笔").forEach { (k, label) ->
                 FilterChip(selected = scene == k, onClick = { scene = k }, label = { Text(label, fontSize = 11.sp) })
             }
         }

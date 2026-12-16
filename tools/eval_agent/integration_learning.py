@@ -525,9 +525,6 @@ def test_v078():
 
 
 def test_v082():
-    import pg8000.native
-    import check_queue
-
     run(migration("*v082_photo_local_queue.sql"))
     admin_uid = "00000000-0000-0000-0000-000000000001"
     run("select set_config('app.uid',%s,false)", (admin_uid,))
@@ -539,17 +536,7 @@ def test_v082():
     assert len(overview["learning"]) == 11
     assert any(item["scene"] == "photo_local" and item["agent"] == "photo" for item in overview["learning"])
 
-    # 2. Verify check_queue.run_check (11 scenes + health report) succeeds on PG16.
-    pg_conn = pg8000.native.Connection(**auto_tune.parse_db_url(url))
-    try:
-        chk = check_queue.run_check(pg_conn, health_report=True)
-        assert chk["verified"] is True and chk["learning_count"] == 11
-        assert "photo_local" in chk["markdown"]
-    finally:
-        pg_conn.close()
-
-    # 3. Enqueue a photo_local sample, run auto_tune, verify local_offline_gate persisted & sample approved.
-    # Clear any leftover photo draft/trial and pending samples so photo_local is claimed cleanly.
+    # 2. Enqueue a photo_local sample, run auto_tune, verify local_offline_gate persisted & sample approved.
     run("update snapocr_agent_heads set draft=null, trial=null where agent='photo'")
     run("update snapocr_eval_samples set status='approved' where status='pending_review'")
     run("update snapocr_learning set state='waiting', queued_at=null, token=null where state in ('queued','running','review')")
@@ -579,6 +566,60 @@ def test_v082():
     print("PostgreSQL V0.8.2 photo_local queue & local offline gate tests passed")
 
 
+def test_v083():
+    import pg8000.native
+    import check_queue
+
+    run(migration("*v083_ocr_post_scene.sql"))
+    admin_uid = "00000000-0000-0000-0000-000000000001"
+    run("select set_config('app.uid',%s,false)", (admin_uid,))
+
+    # 1. Verify 12 learning slots including ocr_post under text agent.
+    assert one("select count(*) from snapocr_learning") == 12
+    assert one("select agent from snapocr_learning where scene='ocr_post'") == "text"
+    overview = one("select snapocr_admin_overview()")
+    assert len(overview["learning"]) == 12
+    assert any(item["scene"] == "ocr_post" and item["agent"] == "text" for item in overview["learning"])
+
+    # 2. Verify check_queue.run_check (12 scenes + health report) succeeds on PG16.
+    pg_conn = pg8000.native.Connection(**auto_tune.parse_db_url(url))
+    try:
+        chk = check_queue.run_check(pg_conn, health_report=True)
+        assert chk["verified"] is True and chk["learning_count"] == 12
+        assert "ocr_post" in chk["markdown"] and "photo_local" in chk["markdown"]
+    finally:
+        pg_conn.close()
+
+    # 3. Enqueue an ocr_post sample, run auto_tune, verify ocr_params & ocr_offline_gate persisted.
+    run("update snapocr_agent_heads set draft=null, trial=null where agent='text'")
+    run("update snapocr_eval_samples set status='approved' where status='pending_review'")
+    run("update snapocr_learning set state='waiting', queued_at=null, token=null where state in ('queued','running','review')")
+    rev = one("select revision from snapocr_learning where scene='ocr_post'")
+    run("select snapocr_admin_learning('ocr_post', %s, 'threshold', '1')", (rev,))
+    sid = one("""
+        insert into snapocr_eval_samples(id, user_id, scene_tag, engine_used, source_crop_path, outcome, style_note)
+        values(gen_random_uuid(), %s, 'ocr_post', 'local', 'synthetic', 'wrong_text', '误删正常字')
+        returning id
+    """, (admin_uid,))
+    assert one("select state from snapocr_learning where scene='ocr_post'") == "queued"
+
+    with patch.object(auto_tune, "database_ssl_context", return_value=False):
+        outcome = auto_tune.run_auto_tune(url)
+    assert outcome["triggered"] is True
+    assert outcome["tuned_scenes"] == ["ocr_post"]
+    assert "ocr_offline_gate" in outcome and outcome["ocr_offline_gate"]["gate_passed"] is True
+    assert one("select status from snapocr_eval_samples where id=%s", (sid,)) == "approved"
+
+    # 4. Promote text draft directly to live (bypassing comparison in test) & verify snapocr_get_active_policy forwards ocr_params.
+    cand = outcome["candidate_version"]
+    run("update snapocr_agent_policies set rollout_stage='production' where version=%s", (cand,))
+    run("update snapocr_agent_heads set live=%s, draft=null where agent='text'", (cand,))
+    active = one("select snapocr_get_active_policy('1.7.3', 'ios')")
+    ocr_p = active["policy_json"].get("ocr_params")
+    assert isinstance(ocr_p, dict) and ocr_p["trailing_gap_ratio"] > 1.15
+    print("PostgreSQL V0.8.3 ocr_post queue & active ocr_params forwarding tests passed")
+
+
 try:
     setup()
     test()
@@ -588,6 +629,7 @@ try:
     test_v077()
     test_v078()
     test_v082()
+    test_v083()
 except Exception as exc:
     import traceback
     tb = traceback.format_exc()

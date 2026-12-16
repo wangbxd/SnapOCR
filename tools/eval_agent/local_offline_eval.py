@@ -340,6 +340,59 @@ def evaluate_local_params_gate(
     }
 
 
+def evaluate_ocr_params_gate(
+    baseline_ocr: dict[str, Any] | None,
+    candidate_ocr: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """V0.8.3: Zero-cost offline OCR regression gate ensuring normal-char false-deletion does not rise."""
+    from auto_tune import sanitize_ocr_params
+
+    base = sanitize_ocr_params(baseline_ocr)
+    cand = sanitize_ocr_params(candidate_ocr, base)
+
+    # Fixed synthetic OCR benchmark cases: normal lines that MUST NOT have last char trimmed,
+    # plus genuine crease/artifact cases that SHOULD be trimmed.
+    normal_lines = [
+        {"id": "doc_normal_1", "gap_ratio": 0.92, "aspect": 2.1, "narrow_ratio": 0.42, "conf": 0.68},
+        {"id": "pack_normal_2", "gap_ratio": 1.02, "aspect": 2.4, "narrow_ratio": 0.36, "conf": 0.65},
+        {"id": "receipt_normal_3", "gap_ratio": 0.98, "aspect": 2.6, "narrow_ratio": 0.32, "conf": 0.62},
+        {"id": "signage_normal_4", "gap_ratio": 1.05, "aspect": 2.5, "narrow_ratio": 0.35, "conf": 0.70},
+    ]
+    artifact_lines = [
+        {"id": "pack_crease_1", "gap_ratio": 1.55, "aspect": 4.2, "narrow_ratio": 0.18, "conf": 0.52},
+        {"id": "doc_shadow_2", "gap_ratio": 1.40, "aspect": 3.8, "narrow_ratio": 0.21, "conf": 0.58},
+    ]
+
+    def trimmed(case: dict[str, float], p: dict[str, Any]) -> bool:
+        weird_gap = case["gap_ratio"] > float(p["trailing_gap_ratio"])
+        weird_shape = (
+            case["aspect"] > float(p["trailing_aspect_ratio"])
+            or case["narrow_ratio"] < float(p["trailing_narrow_ratio"])
+        )
+        return (weird_gap or weird_shape) and case["conf"] < float(p["trailing_max_confidence"])
+
+    base_false_del = sum(1 for c in normal_lines if trimmed(c, base))
+    cand_false_del = sum(1 for c in normal_lines if trimmed(c, cand))
+    base_recall = sum(1 for c in artifact_lines if trimmed(c, base))
+    cand_recall = sum(1 for c in artifact_lines if trimmed(c, cand))
+
+    reasons: list[str] = []
+    if cand_false_del > base_false_del:
+        reasons.append(f"normal_char_false_deletion_increased ({base_false_del}->{cand_false_del})")
+    if cand_recall < base_recall:
+        reasons.append(f"artifact_trim_recall_dropped ({base_recall}->{cand_recall})")
+
+    return {
+        "scene": "ocr_post",
+        "gate_passed": len(reasons) == 0,
+        "reasons": reasons,
+        "normal_false_deletions": {"baseline": base_false_del, "candidate": cand_false_del},
+        "artifact_recalls": {"baseline": base_recall, "candidate": cand_recall},
+        "baseline_ocr_params": base,
+        "candidate_ocr_params": cand,
+    }
+
+
 def self_check() -> dict[str, Any]:
     """Verify baseline scoring stability: valid candidate passes, regressed candidate is blocked."""
     base = default_local_params("curved_pack")
@@ -356,13 +409,30 @@ def self_check() -> dict[str, Any]:
 
     good_res = evaluate_local_params_gate("curved_pack", base, good_cand)
     bad_res = evaluate_local_params_gate("curved_pack", base, bad_cand)
-    ok = bool(good_res["gate_passed"]) and (not bool(bad_res["gate_passed"]))
+
+    from auto_tune import default_ocr_params
+    ocr_base = default_ocr_params()
+    ocr_bad = dict(ocr_base)
+    ocr_bad["trailing_gap_ratio"] = 0.85
+    ocr_bad["trailing_max_confidence"] = 0.85
+    ocr_bad_res = evaluate_ocr_params_gate(ocr_base, ocr_bad)
+    ocr_good_res = evaluate_ocr_params_gate(ocr_base, ocr_base)
+
+    ok = (
+        bool(good_res["gate_passed"])
+        and (not bool(bad_res["gate_passed"]))
+        and bool(ocr_good_res["gate_passed"])
+        and (not bool(ocr_bad_res["gate_passed"]))
+    )
     return {
         "ok": ok,
         "engine": good_res["engine"],
         "good_passed": good_res["gate_passed"],
         "bad_blocked": not bad_res["gate_passed"],
         "bad_reasons": bad_res["reasons"],
+        "ocr_good_passed": ocr_good_res["gate_passed"],
+        "ocr_bad_blocked": not ocr_bad_res["gate_passed"],
+        "ocr_bad_reasons": ocr_bad_res["reasons"],
     }
 
 

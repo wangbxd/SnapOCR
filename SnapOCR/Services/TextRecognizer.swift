@@ -31,6 +31,8 @@ struct TextRecognizer {
             throw TextRecognitionError.invalidImage
         }
 
+        let ocrParams = AgentPolicyStore.currentOCRParamsSnapshot()
+
         let result: OCRResult = try await withCheckedThrowingContinuation { continuation in
             let request = VNRecognizeTextRequest { request, error in
                 if let error = error {
@@ -84,9 +86,9 @@ struct TextRecognizer {
                         let prev = boxes[boxes.count - 2]
                         let avgWidth = boxes.dropLast().map(\.width).reduce(0, +) / CGFloat(max(1, boxes.count - 1))
                         let gap = last.minX - prev.maxX
-                        let weirdGap = avgWidth > 0 && gap > avgWidth * 1.15
-                        let weirdShape = last.width > 0 && last.height > 0 && (last.height / last.width > 3.2 || last.width < avgWidth * 0.28)
-                        if (weirdGap || weirdShape) && candidate.confidence < 0.72 {
+                        let weirdGap = avgWidth > 0 && gap > avgWidth * CGFloat(ocrParams.trailingGapRatio)
+                        let weirdShape = last.width > 0 && last.height > 0 && (last.height / last.width > CGFloat(ocrParams.trailingAspectRatio) || last.width < avgWidth * CGFloat(ocrParams.trailingNarrowRatio))
+                        if (weirdGap || weirdShape) && candidate.confidence < Float(ocrParams.trailingMaxConfidence) {
                             cleanText = String(cleanText.dropLast())
                             finalCharBoxes = Array(boxes.dropLast())
                             let union = finalCharBoxes.filter { !$0.isEmpty }.reduce(CGRect.null) { $0.union($1) }
@@ -96,9 +98,9 @@ struct TextRecognizer {
 
                     let asciiLettersOnly = cleanText.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) && $0.isASCII }
                     let symbolsOnly = cleanText.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.union(.symbols).contains($0) }
-                    let isTiltedDecorative = abs(angle) > 0.34 // > ~19.5 degrees
-                    let isShortLatinFragment = asciiLettersOnly && cleanText.count <= 3 && (adjustedBox.height < 0.045 || candidate.confidence < 0.72)
-                    let isLowConfFragment = candidate.confidence < 0.42 || (symbolsOnly && cleanText.count <= 2)
+                    let isTiltedDecorative = abs(angle) > CGFloat(ocrParams.fragmentTiltRad)
+                    let isShortLatinFragment = asciiLettersOnly && cleanText.count <= 3 && (adjustedBox.height < CGFloat(ocrParams.fragmentShortLatinHeight) || candidate.confidence < Float(ocrParams.trailingMaxConfidence))
+                    let isLowConfFragment = candidate.confidence < Float(ocrParams.fragmentMinConfidence) || (symbolsOnly && cleanText.count <= 2)
                     let isFragment = isTiltedDecorative || isShortLatinFragment || isLowConfFragment
 
                     return RecognizedTextBlock(

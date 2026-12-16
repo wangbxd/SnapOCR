@@ -20,10 +20,10 @@
 
 | 当前进度 | 交接结论 |
 | --- | --- |
-| 最近核对 | 2026-12-16，正式合并发布 `v0.8.2`（`1.7.2` / `34`），生产迁移 `202612160001_v082_photo_local_queue.sql` 已应用并核验 11 场景全绿 |
-| 已确认 | 本地 37 项单测、`local_offline_eval.py --self-check`、`memory_eval.py`、PG16 集成 CI、Android CI 与 iOS IPA CI 全绿；生产库 `photo_local` 队列已回算 1 条待处理样本 |
-| 尚未确认 | `v0.8.2` 双端真机装机验收（学习中心展示「本地修图/消除笔」门槛与进度） |
-| 下一步 | 从 `main` 切 `V0.8.3`（`1.7.3` / `35`）实施本地 OCR 后处理、场景路由与离线全图翻译自动进化 |
+| 最近核对 | 2026-12-16，完成 `V0.8.3` 分支实施（`1.7.3` / `35`）：本地 OCR 后处理、场景路由、自动样式匹配与离线全图翻译自动进化 |
+| 已确认 | 本地 41 项单测（含 4 项 V0.8.3 新增单测）、`local_offline_eval.py --self-check`（含 OCR 离线防误删检查）与 `memory_eval.py` 全部通过；PG16 集成测试已新增 `test_v083()` 覆盖 12 场景与 `ocr_params` 透传 |
+| 尚未确认 | `V0.8.3` 生产迁移 `202612170001_v083_ocr_post_scene.sql` 尚未应用（待 CI 全绿并获授权后部署与合并 `main`）、双端真机验收 |
+| 下一步 | 核对 `V0.8.3` 分支三项 CI 全绿，获授权后应用生产迁移、合并 `main` 打 `v0.8.3` 标签发版；随后按路线图推进 `V0.8.4` |
 
 接手时先核对工作区与版本差异。若已有对应开发分支，查清未完成事项后继续。新版本从最新 origin/main 切独立 V* 分支。不要把应用版本、后台脚本提交、策略版本当成同一个版本。只查流程时无需运行调优或发送样本。
 
@@ -158,6 +158,7 @@
 | 2026-12-15 v0.8.0 发布 | 云端分组整组删除、本地作品分组与删除、首页画廊分组筛选与多轮修改历史持久化回看、OCR 伪字清洗与散碎装饰字开关、整图精修提示词追加与贡献自定义异常分类、样本详情滑动对比与全屏缩放、全图翻译暗房画布与文档扫描本机画质校验 | [版本方案](V0.8.0-plan.md) · [发布说明](releases/v0.8.0.md)。生产热修迁移 `202612150001_v080_fix_quota_update_where.sql` 已应用并正式发布 v0.8.0 |
 | 2026-12-16 v0.8.1 发布 | Phase 1：双端 `AgentPolicyStore` 接入 `LocalRenderParams` 与向后兼容白名单夹紧；双端 `PhotoEditAgent.repair` 升级为 ROI Masked PatchMatch 纹理合成 + 羽化 + 取消检查；双端本地原位改字接入 `LocalRenderParams`、低频光照梯度融合与高方差底纹 PatchMatch 擦除；后台 `auto_tune.py` 接入 `local`/`photo_local` 分轨调优 `local_params`（VLM → DeepSeek → 规则引擎）与 `sanitize_local_params`；同步入库 V0.8.2–V0.8.5 路线图 | [版本方案](V0.8.1-plan.md) · [发布说明](releases/v0.8.1.md) · [后续路线图](LOCAL-AUTO-EVOLUTION-ROADMAP.md)。无新增 DB 迁移；本地 32 项单测、Android CI 与后台巡检 CI 全通过；`v0.8.1` 已合并 `main` 并打标签发版（iOS 若因 `macos-latest` 排队超时可在 Actions 重跑补挂 IPA），双端真机验收留待装机核验 |
 | 2026-12-16 v0.8.2 发布 | 新增 `202612160001_v082_photo_local_queue.sql` 注册 `photo_local` 队列槽位；`check_queue.py` 升级 11 场景校验 + `--health-report` 告警摘要 + `--check-comparison-ready`；`auto_tune.py` 调优前注入核心摘要/成功经验/失败防护并写入 `local_offline_gate` 与记忆置信度标签；新增零成本 `local_offline_eval.py` 离线防退化闸门；工作流接入依赖基线自检与受控 `comparison.py` 衔接；双端学习中心完善「本地修图/消除笔」展示；修复 iOS `LocalImageTextEditor` 并发自动闭包编译问题 | [版本方案](V0.8.2-plan.md) · [发布说明](releases/v0.8.2.md)。37 项单测、PG16 集成 CI、Android CI 与 iOS IPA CI 全绿；生产迁移已应用并核验 11 场景健康，已合并 `main` 并打 `v0.8.2` 标签发版 |
+| 2026-12-16 V0.8.3 分支 | 新增 `202612170001_v083_ocr_post_scene.sql` 注册 `ocr_post`（12 场景）并透传 `ocr_params`；双端新增 `OCRPolicyParams` 驱动 OCR 伪字清洗/碎字过滤/场景词典，扩展 `LocalRenderParams` 驱动底纹 PatchMatch 门槛与字重匹配，离线全图翻译接入 `translation.local_params`；双端贡献支持 `ocr_post` 快捷标签与 `[scene_override]`；后台 `auto_tune.py` 与 `local_offline_eval.py` 接入 `ocr_post` 调优及离线防误删闸门 | [版本方案](V0.8.3-plan.md) · [发布说明](releases/v0.8.3.md)。本地 41 项单测与基线自检通过，PG16 集成测试已新增 `test_v083()`；未合并 `main`、未执行生产迁移，待 CI 全绿并获授权后部署发布 |
 
 **以后每次按这个模板追加**，包括只改后台或回滚的情况。线上每次自动任务的明细留在管理员日志，手册记录重要变化与核验结论。
 

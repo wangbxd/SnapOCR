@@ -813,12 +813,13 @@ struct PhotoTranslationView: View {
         let language = targetLanguage.displayName
         let changes = selected.map { "把「\($0.block.originalText)」替换为「\($0.text)」" }.joined(separator: "\n")
         let translationPolicy = AgentPolicyStore.shared.policy(for: .translation)
+        let translationLocal = AgentPolicyStore.shared.localParams(for: .translation)
         let prompt = """
         \(translationPolicy.promptTemplate)
         保持照片构图、画布宽高比（\(Int(image.size.width)):\(Int(image.size.height))）、材质、光影和标识。只替换以下文字，其余文字保持原样。译文太长时缩小字号或换行，尽量留在原字所在位置。
         \(changes)
         """
-        let rects = Self.editRegions(selectedBlocks, within: image.size)
+        let rects = Self.editRegions(selectedBlocks, within: image.size, localParams: translationLocal)
         guard !rects.isEmpty else {
             message = "所选段落的位置不在图片内，请重新识别。"
             return
@@ -863,11 +864,18 @@ struct PhotoTranslationView: View {
         }
     }
 
-    private static func editRegions(_ blocks: [RecognizedTextBlock], within size: CGSize) -> [CGRect] {
+    private static func editRegions(
+        _ blocks: [RecognizedTextBlock],
+        within size: CGSize,
+        localParams: LocalRenderParams = .defaultParams(for: .translation)
+    ) -> [CGRect] {
         let bounds = CGRect(origin: .zero, size: size)
+        let minPad = CGFloat(max(2, localParams.bgSampleMarginPx))
+        let padRatioX = max(0.25, min(0.70, 0.35 + CGFloat(localParams.featherRatio)))
+        let padRatioY = max(0.16, min(0.45, 0.14 + CGFloat(localParams.featherRatio)))
         return blocks.map {
             let rect = $0.rect(in: size)
-            return rect.insetBy(dx: -max(2, rect.height * 0.45), dy: -max(2, rect.height * 0.24)).intersection(bounds)
+            return rect.insetBy(dx: -max(minPad, rect.height * padRatioX), dy: -max(minPad * 0.6, rect.height * padRatioY)).intersection(bounds)
         }.filter { !$0.isEmpty }
     }
 

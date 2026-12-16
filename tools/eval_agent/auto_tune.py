@@ -23,8 +23,8 @@ PHOTO_PROMPTS = {
     "photo_global": "基于当前版本继续编辑，保留此前已完成的修改及未指定内容。",
 }
 ALLOWED_SCENES = ("document", "embossed", "curved_pack", "receipt", "signage", "translation", *PHOTO_PROMPTS)
-LOCAL_TUNE_SCENES = ("document", "embossed", "curved_pack", "receipt", "signage", "photo_local")
-ELIGIBLE_SCENES = (*ALLOWED_SCENES, "photo_local")
+LOCAL_TUNE_SCENES = ("document", "embossed", "curved_pack", "receipt", "signage", "translation", "photo_local")
+ELIGIBLE_SCENES = (*ALLOWED_SCENES, "photo_local", "ocr_post")
 
 LOCAL_PARAMS_BOUNDS: dict[str, tuple[type, float, float]] = {
     "bg_sample_margin_px": (int, 2, 20),
@@ -36,7 +36,91 @@ LOCAL_PARAMS_BOUNDS: dict[str, tuple[type, float, float]] = {
     "patch_size_px": (int, 5, 15),
     "patch_search_radius_px": (int, 16, 96),
     "patch_iterations": (int, 1, 5),
+    "texture_patchmatch_stddev": (float, 10.0, 35.0),
+    "ink_weight_semibold": (float, 0.18, 0.38),
+    "ink_weight_heavy": (float, 0.34, 0.54),
 }
+
+OCR_PARAMS_BOUNDS: dict[str, tuple[type, float, float]] = {
+    "trailing_gap_ratio": (float, 0.80, 2.00),
+    "trailing_aspect_ratio": (float, 2.20, 5.00),
+    "trailing_narrow_ratio": (float, 0.15, 0.50),
+    "trailing_max_confidence": (float, 0.45, 0.90),
+    "fragment_tilt_rad": (float, 0.20, 0.65),
+    "fragment_short_latin_height": (float, 0.02, 0.09),
+    "fragment_min_confidence": (float, 0.25, 0.65),
+}
+
+DEFAULT_OCR_SCENE_KEYWORDS: dict[str, list[str]] = {
+    "receipt": ["收银员", "实付金额", "找零", "交易流水", "小票编号"],
+    "curved_pack": ["净含量", "配料表", "营养成分表", "瓶身"],
+    "embossed": ["钢印", "压印编号", "浮雕"],
+    "signage": ["营业时间", "欢迎光临", "门店招牌"],
+}
+
+PII_KEYWORD_PATTERN = re.compile(r"(@|1[3-9]\d{9}|\d{6,}|https?://|sk-)", re.IGNORECASE)
+
+
+def default_ocr_params() -> dict[str, Any]:
+    return {
+        "trailing_gap_ratio": 1.15,
+        "trailing_aspect_ratio": 3.20,
+        "trailing_narrow_ratio": 0.28,
+        "trailing_max_confidence": 0.72,
+        "fragment_tilt_rad": 0.34,
+        "fragment_short_latin_height": 0.045,
+        "fragment_min_confidence": 0.42,
+        "scene_keywords": copy.deepcopy(DEFAULT_OCR_SCENE_KEYWORDS),
+    }
+
+
+def sanitize_ocr_params(
+    raw_ocr: Any,
+    baseline_ocr: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Enforce strict bounds and additive-only safe keyword merge on ocr_params."""
+    defaults = default_ocr_params()
+    base = baseline_ocr if isinstance(baseline_ocr, dict) else {}
+    src = raw_ocr if isinstance(raw_ocr, dict) else {}
+
+    out: dict[str, Any] = {}
+    for key, (_, lo, hi) in OCR_PARAMS_BOUNDS.items():
+        fallback = base.get(key, defaults[key])
+        raw_val = src.get(key, fallback)
+        if isinstance(raw_val, bool):
+            raw_val = fallback
+        try:
+            fval = float(raw_val)
+            if fval != fval or fval in (float("inf"), float("-inf")):
+                fval = float(defaults[key])
+            out[key] = round(max(float(lo), min(float(hi), fval)), 4)
+        except (TypeError, ValueError):
+            out[key] = defaults[key]
+
+    raw_kw = src.get("scene_keywords") if isinstance(src.get("scene_keywords"), dict) else {}
+    base_kw = base.get("scene_keywords") if isinstance(base.get("scene_keywords"), dict) else {}
+    merged_kw: dict[str, list[str]] = {}
+    for scene_key, core_words in DEFAULT_OCR_SCENE_KEYWORDS.items():
+        words = list(core_words)
+        seen = set(core_words)
+        for source_map in (base_kw, raw_kw):
+            cand_list = source_map.get(scene_key)
+            if not isinstance(cand_list, list):
+                continue
+            for item in cand_list:
+                if not isinstance(item, str):
+                    continue
+                w = item.strip()
+                if not (2 <= len(w) <= 12):
+                    continue
+                if FORBIDDEN_PATTERN.search(w) or PII_KEYWORD_PATTERN.search(w):
+                    continue
+                if w not in seen and len(words) < 20:
+                    seen.add(w)
+                    words.append(w)
+        merged_kw[scene_key] = words
+    out["scene_keywords"] = merged_kw
+    return out
 
 
 def default_local_params(scene_tag: str) -> dict[str, Any]:
@@ -51,6 +135,9 @@ def default_local_params(scene_tag: str) -> dict[str, Any]:
             "patch_size_px": 9,
             "patch_search_radius_px": 56,
             "patch_iterations": 3,
+            "texture_patchmatch_stddev": 18.0,
+            "ink_weight_semibold": 0.27,
+            "ink_weight_heavy": 0.43,
         }
     if scene_tag == "signage":
         return {
@@ -63,6 +150,9 @@ def default_local_params(scene_tag: str) -> dict[str, Any]:
             "patch_size_px": 11,
             "patch_search_radius_px": 64,
             "patch_iterations": 3,
+            "texture_patchmatch_stddev": 18.0,
+            "ink_weight_semibold": 0.27,
+            "ink_weight_heavy": 0.43,
         }
     if scene_tag == "photo_local" or scene_tag.startswith("photo_"):
         return {
@@ -75,6 +165,9 @@ def default_local_params(scene_tag: str) -> dict[str, Any]:
             "patch_size_px": 9,
             "patch_search_radius_px": 56,
             "patch_iterations": 3,
+            "texture_patchmatch_stddev": 18.0,
+            "ink_weight_semibold": 0.27,
+            "ink_weight_heavy": 0.43,
         }
     return {
         "bg_sample_margin_px": 5,
@@ -86,6 +179,9 @@ def default_local_params(scene_tag: str) -> dict[str, Any]:
         "patch_size_px": 7,
         "patch_search_radius_px": 32,
         "patch_iterations": 2,
+        "texture_patchmatch_stddev": 18.0,
+        "ink_weight_semibold": 0.27,
+        "ink_weight_heavy": 0.43,
     }
 
 
@@ -155,6 +251,8 @@ def sanitize_local_params(
                 out[key] = round(max(float(lo), min(float(hi), fval)), 3)
         except (TypeError, ValueError):
             out[key] = defaults[key]
+    if out["ink_weight_heavy"] < round(out["ink_weight_semibold"] + 0.06, 3):
+        out["ink_weight_heavy"] = round(min(0.54, out["ink_weight_semibold"] + 0.06), 3)
     return out
 
 
@@ -310,6 +408,190 @@ def heuristic_tune_local_params(
     sanitized = sanitize_local_params(tuned, baseline_local, scene_tag=scene_tag)
     summary = f"[heuristic_local] scene={scene_tag} count={len(samples)} notes={len(notes)}"
     return sanitized, summary
+
+
+def heuristic_tune_ocr_params(
+    samples: list[PendingSample],
+    baseline_ocr: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Deterministic fallback tuner for ocr_params based on OCR post-processing feedback."""
+    tuned = sanitize_ocr_params(baseline_ocr, baseline_ocr)
+    notes = [s.style_note.strip() for s in samples if s.style_note.strip()]
+    joined = " ".join(notes)
+
+    if any(k in joined for k in ("误删正常字", "吞字", "漏掉最后一个字")):
+        tuned["trailing_gap_ratio"] = float(tuned["trailing_gap_ratio"]) + 0.08
+        tuned["trailing_aspect_ratio"] = float(tuned["trailing_aspect_ratio"]) + 0.20
+        tuned["trailing_max_confidence"] = float(tuned["trailing_max_confidence"]) - 0.04
+    if any(k in joined for k in ("行尾多出伪字", "多出伪字", "折痕误识")):
+        tuned["trailing_gap_ratio"] = float(tuned["trailing_gap_ratio"]) - 0.06
+        tuned["trailing_max_confidence"] = float(tuned["trailing_max_confidence"]) + 0.04
+    if any(k in joined for k in ("散碎字漏过滤", "装饰字", "干扰字")):
+        tuned["fragment_tilt_rad"] = float(tuned["fragment_tilt_rad"]) - 0.03
+        tuned["fragment_min_confidence"] = float(tuned["fragment_min_confidence"]) + 0.04
+        tuned["fragment_short_latin_height"] = float(tuned["fragment_short_latin_height"]) + 0.005
+
+    sanitized = sanitize_ocr_params(tuned, baseline_ocr)
+    summary = f"[heuristic_ocr] scene=ocr_post count={len(samples)} notes={len(notes)}"
+    return sanitized, summary
+
+
+def call_openai_compat_tune_ocr_params(
+    samples: list[PendingSample],
+    baseline_ocr: dict[str, Any],
+    api_key: str,
+    base_url: str,
+    model: str,
+    provider_label: str,
+    supabase_url: str = "",
+    service_role_key: str = "",
+    enable_vision: bool = True,
+    evidence: dict[str, Any] | None = None,
+    historical_context: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Call VLM or DeepSeek to propose bounded ocr_params adjustments."""
+    system_prompt = (
+        "你是 SnapOCR 本机 OCR 后处理（行尾伪字清洗、散碎字过滤、场景关键词路由）的策略调优专家。"
+        "你只能输出优化后的 ocr_params 数值与非隐私通用场景关键词增量建议。"
+        "严格约束：\n"
+        "1. 仅输出合法 JSON 对象：{\"summary\": \"...\", \"ocr_params\": {...}}。\n"
+        "2. 数值范围：trailing_gap_ratio 0.80~2.00；trailing_aspect_ratio 2.20~5.00；"
+        "trailing_narrow_ratio 0.15~0.50；trailing_max_confidence 0.45~0.90；"
+        "fragment_tilt_rad 0.20~0.65；fragment_short_latin_height 0.02~0.09；fragment_min_confidence 0.25~0.65。\n"
+        "3. scene_keywords 仅允许 receipt/curved_pack/embossed/signage 四个键，单词 2~12 字，严禁 URL/密钥/姓名/手机号/具体品牌隐私。\n"
+        "4. 若输入包含 historical_context，不得违背 core_summary 与 failure_guards 中已验证的保护规则。"
+    )
+    baseline_wrapper = {"ocr_params": baseline_ocr}
+    if enable_vision:
+        user_content, img_count = build_multimodal_user_content(
+            scene_tag="ocr_post",
+            samples=samples,
+            baseline=baseline_wrapper,
+            supabase_url=supabase_url,
+            service_role_key=service_role_key,
+            historical_context=historical_context,
+        )
+        final_user_content: Any = user_content if img_count > 0 else user_content[0]["text"]
+    else:
+        user_content, _ = build_multimodal_user_content(
+            "ocr_post",
+            samples,
+            baseline_wrapper,
+            historical_context=historical_context,
+        )
+        final_user_content = user_content[0]["text"]
+        img_count = 0
+
+    req_payload: dict[str, Any] = {
+        "model": model,
+        "temperature": 0.2,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": final_user_content},
+        ],
+    }
+    if img_count == 0:
+        req_payload["response_format"] = {"type": "json_object"}
+
+    body = json.dumps(req_payload, ensure_ascii=False).encode("utf-8")
+    endpoint = base_url.rstrip("/") + "/chat/completions"
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        raw = json.loads(resp.read().decode("utf-8"))
+
+    content = raw["choices"][0]["message"]["content"]
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    content = str(content).strip()
+    if content.startswith("```"):
+        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.DOTALL).strip()
+    match = re.search(r"\{.*\}", content, flags=re.DOTALL)
+    if match:
+        content = match.group(0)
+    proposal = json.loads(content)
+    if not isinstance(proposal, dict):
+        raise ValueError("Model response is not a JSON object")
+
+    raw_ocr = proposal.get("ocr_params", proposal)
+    sanitized = sanitize_ocr_params(raw_ocr, baseline_ocr)
+    if evidence is not None:
+        visual = sum(item["type"] == "text" for item in user_content[1:]) if img_count else 0
+        evidence.update(
+            path=provider_label + ("_ocr_vision" if img_count else "_ocr_text"),
+            images=img_count,
+            visual_samples=visual,
+            pairs=img_count - visual,
+        )
+    mode_tag = f"{provider_label}:{model}:ocr_vision({img_count}imgs)" if img_count > 0 else f"{provider_label}:{model}:ocr_text"
+    summary = str(proposal.get("summary", "Auto-tuned ocr_params")).strip()
+    return sanitized, f"[{mode_tag}] {summary[:200]}"
+
+
+def tune_ocr_post_batch(
+    samples: list[PendingSample],
+    baseline_ocr: dict[str, Any] | None = None,
+    active_vlm_key: str = "",
+    active_vlm_url: str = "",
+    active_vlm_model: str = "qwen-vl-max",
+    active_text_key: str = "",
+    active_text_url: str = "",
+    active_text_model: str = "deepseek-chat",
+    supabase_url: str = "",
+    supabase_service_role_key: str = "",
+    evidence: dict[str, Any] | None = None,
+    historical_context: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str]:
+    base_ocr = sanitize_ocr_params(baseline_ocr)
+    tuned_ocr: dict[str, Any] | None = None
+    summary = ""
+    if active_vlm_key.strip():
+        try:
+            tuned_ocr, summary = call_openai_compat_tune_ocr_params(
+                samples=samples,
+                baseline_ocr=base_ocr,
+                api_key=active_vlm_key.strip(),
+                base_url=active_vlm_url,
+                model=active_vlm_model,
+                provider_label="dashscope",
+                supabase_url=supabase_url,
+                service_role_key=supabase_service_role_key,
+                enable_vision=True,
+                evidence=evidence,
+                historical_context=historical_context,
+            )
+        except Exception as exc:
+            summary = f"(DashScope ocr fallback: {type(exc).__name__})"
+
+    if tuned_ocr is None and active_text_key.strip():
+        try:
+            tuned_ocr, ds_summary = call_openai_compat_tune_ocr_params(
+                samples=samples,
+                baseline_ocr=base_ocr,
+                api_key=active_text_key.strip(),
+                base_url=active_text_url,
+                model=active_text_model,
+                provider_label="deepseek",
+                enable_vision=False,
+                evidence=evidence,
+                historical_context=historical_context,
+            )
+            summary = f"{ds_summary} {summary}".strip()
+        except Exception as exc:
+            summary = f"{summary} (DeepSeek ocr fallback: {type(exc).__name__})".strip()
+
+    if tuned_ocr is None:
+        tuned_ocr, h_summary = heuristic_tune_ocr_params(samples, base_ocr)
+        summary = f"{h_summary} {summary}".strip()
+
+    return sanitize_ocr_params(tuned_ocr, base_ocr), summary
 
 
 def call_openai_compat_tune_local_params(
@@ -1188,6 +1470,7 @@ def run_auto_tune(
 
         analysis: dict[str, dict[str, Any]] = {}
         local_offline_gates: dict[str, dict[str, Any]] = {}
+        ocr_offline_gate: dict[str, Any] | None = None
         consumed_by_scene: dict[str, list[PendingSample]] = {}
         for scene_tag, pending in sorted(eligible.items()):
             # Leave overflow pending for later runs. Avoid stranding a short final batch.
@@ -1195,6 +1478,47 @@ def run_auto_tune(
             if BATCH_SIZE < len(pending) < BATCH_SIZE + min_samples and len(pending) >= 2 * min_samples:
                 limit = len(pending) - min_samples
             samples = pending[:limit]
+
+            if scene_tag == "ocr_post":
+                hist_ctx = load_historical_context(conn, "text", "ocr_post")
+                evidence = dict(
+                    path="rules", images=0, visual_samples=0, pairs=0,
+                    selected=len(samples), remaining=rows[0][12] - len(samples),
+                    historical_refs={
+                        "has_core_summary": bool(hist_ctx.get("core_summary")),
+                        "success_count": len(hist_ctx.get("success_memories") or []),
+                        "failure_count": len(hist_ctx.get("failure_guards") or []),
+                    },
+                )
+                analysis["ocr_post"] = evidence
+                base_ocr = sanitize_ocr_params(base_policy_json.get("ocr_params"))
+                tuned_ocr, summary = tune_ocr_post_batch(
+                    samples=samples,
+                    baseline_ocr=base_ocr,
+                    active_vlm_key=active_vlm_key,
+                    active_vlm_url=active_vlm_url,
+                    active_vlm_model=active_vlm_model,
+                    active_text_key=active_text_key,
+                    active_text_url=active_text_url,
+                    active_text_model=active_text_model,
+                    supabase_url=supabase_url,
+                    supabase_service_role_key=supabase_service_role_key,
+                    evidence=evidence,
+                    historical_context=hist_ctx,
+                )
+                try:
+                    from local_offline_eval import evaluate_ocr_params_gate
+                    ocr_offline_gate = evaluate_ocr_params_gate(base_ocr, tuned_ocr)
+                    if not ocr_offline_gate["gate_passed"]:
+                        summary = f"{summary} [OCR离线闸门拦截: {'; '.join(ocr_offline_gate['reasons'][:2])}，请勿转正]"
+                except Exception:
+                    pass
+                new_policy_json["ocr_params"] = tuned_ocr
+                summaries.append(summary)
+                consumed_ids.extend(s.sample_id for s in samples)
+                consumed_by_scene["ocr_post"] = samples
+                continue
+
             if scene_tag in PHOTO_PROMPTS or scene_tag == "photo_local":
                 scenes_map.setdefault(scene_tag, photo_baseline(scene_tag))
             baseline_scene = scenes_map.get(scene_tag)
@@ -1306,10 +1630,17 @@ def run_auto_tune(
                 "candidate_version": candidate_version,
                 "analysis": analysis,
                 "tuned_scenes": {
-                    tag: {
-                        "before": base_policy_json.get("scenes", {}).get(tag, {}),
-                        "after": scenes_map.get(tag, {}),
-                    }
+                    tag: (
+                        {
+                            "before": sanitize_ocr_params(base_policy_json.get("ocr_params")),
+                            "after": new_policy_json.get("ocr_params", {}),
+                        }
+                        if tag == "ocr_post"
+                        else {
+                            "before": base_policy_json.get("scenes", {}).get(tag, {}),
+                            "after": scenes_map.get(tag, {}),
+                        }
+                    )
                     for tag in sorted(analysis)
                 },
             }
@@ -1318,6 +1649,8 @@ def run_auto_tune(
                     "gate_passed": all(g.get("gate_passed", False) for g in local_offline_gates.values()),
                     "scenes": local_offline_gates,
                 }
+            if ocr_offline_gate is not None:
+                diff_payload["ocr_offline_gate"] = ocr_offline_gate
             conn.run(
                 """
                 insert into public.snapocr_agent_upgrade_logs (
@@ -1384,6 +1717,8 @@ def run_auto_tune(
                 "gate_passed": all(g.get("gate_passed", False) for g in local_offline_gates.values()),
                 "scenes": local_offline_gates,
             }
+        if ocr_offline_gate is not None:
+            ret["ocr_offline_gate"] = ocr_offline_gate
         return ret
     except Exception:
         if token:

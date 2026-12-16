@@ -583,6 +583,11 @@ private suspend fun translateLocally(texts: List<String>, toChinese: Boolean): L
 
 private suspend fun render(image: Bitmap, blocks: List<RecognizedTextBlock>, translations: List<String>): Bitmap =
     withContext(Dispatchers.Default) {
+        val localParams = AgentPolicyStore.latestLocalParams(EvalSceneTag.TRANSLATION)
+        val padPx = (localParams.bgSampleMarginPx * 0.4f).coerceIn(1f, 8f)
+        val cornerRadius = (3f + (localParams.featherRatio * 24f).toFloat()).coerceIn(2f, 10f)
+        val fontBias = localParams.fontScaleBias.toFloat()
+
         val output = image.copy(Bitmap.Config.ARGB_8888, true) ?: error("无法创建译图副本。")
         val canvas = android.graphics.Canvas(output)
         val background = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.BLACK }
@@ -594,13 +599,14 @@ private suspend fun render(image: Bitmap, blocks: List<RecognizedTextBlock>, tra
             val (block, translation) = pair
             if (translation.trim() == block.originalText.trim()) continue
             val rect = RectF(block.boundingBox)
+            rect.inset(-padPx * 0.5f, -padPx * 0.3f)
             if (!rect.intersect(0f, 0f, image.width.toFloat(), image.height.toFloat())) continue
-            text.textSize = (rect.height() * 0.58f).coerceAtLeast(minFont).coerceAtMost(minFont * 7)
+            text.textSize = (rect.height() * 0.58f * fontBias).coerceAtLeast(minFont).coerceAtMost(minFont * 7)
             val layout = StaticLayout.Builder.obtain(translation, 0, translation.length, text, (rect.width() - 4).toInt().coerceAtLeast(1))
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(false).build()
             if (rect.width() > 4 && layout.height <= rect.height() - 2 &&
                 abs(block.rotationDegrees) < 10f && occupied.none { RectF.intersects(it, rect) }) {
-                canvas.drawRoundRect(rect, 3f, 3f, background)
+                canvas.drawRoundRect(rect, cornerRadius, cornerRadius, background)
                 canvas.save()
                 canvas.translate(rect.left + 2, rect.top + 1)
                 layout.draw(canvas)
@@ -613,7 +619,7 @@ private suspend fun render(image: Bitmap, blocks: List<RecognizedTextBlock>, tra
                 val left = rect.left.coerceAtMost((image.width - width).coerceAtLeast(0f))
                 val top = rect.top.coerceAtMost((image.height - height).coerceAtLeast(0f))
                 val badge = RectF(left, top, left + width, top + height)
-                canvas.drawRoundRect(badge, 3f, 3f, background)
+                canvas.drawRoundRect(badge, cornerRadius, cornerRadius, background)
                 canvas.drawText(marker, left + 3, top + 2 - text.ascent(), text)
                 occupied.add(badge)
             }

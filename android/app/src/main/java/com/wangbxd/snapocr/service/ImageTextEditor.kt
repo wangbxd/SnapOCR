@@ -110,7 +110,7 @@ object ImageTextEditor {
         val estimate = if (style.autoMatchStyle) {
             val glyphs = target.charBoxes.filterNotNull().distinct().filter { RectF.intersects(it, rawRect) }
             estimateStyle(pixels, width, height, glyphs.ifEmpty { listOf(rawRect) }, avgBg, detectedFg,
-                target.rotationDegrees)
+                target.rotationDegrees, localParams)
         } else null
         val finalTextColor = style.customColor ?: (estimate?.stroke?.fill ?: detectedFg).toIntColor()
 
@@ -119,7 +119,7 @@ object ImageTextEditor {
             topStrip.toList() + bottomStrip.toList() + leftStrip.toList() + rightStrip.toList(),
             avgBg
         )
-        val usePatchMatchErase = (scene == EvalSceneTag.CURVED_PACK || scene == EvalSceneTag.SIGNAGE || scene == EvalSceneTag.EMBOSSED) && borderStdDev > 18f
+        val usePatchMatchErase = (scene == EvalSceneTag.CURVED_PACK || scene == EvalSceneTag.SIGNAGE || scene == EvalSceneTag.EMBOSSED) && borderStdDev > localParams.texturePatchmatchStddev.toFloat()
         if (usePatchMatchErase) {
             PhotoEditAgent.repairRectInPixels(pixels, width, height, minX, minY, maxX, maxY, localParams)
         } else {
@@ -532,7 +532,8 @@ object ImageTextEditor {
 
     private fun estimateStyle(
         pixels: IntArray, width: Int, height: Int, glyphs: List<RectF>, background: RGB,
-        foreground: RGB, rotationDegrees: Float
+        foreground: RGB, rotationDegrees: Float,
+        localParams: LocalRenderParams = LocalRenderParams.defaultFor(EvalSceneTag.DOCUMENT)
     ): DetectedStyle {
         val directions = listOf(1 to 0, 0 to 1, -1 to 0, 0 to -1)
         val rings = mutableMapOf<Int, StrokeSample>()
@@ -597,11 +598,14 @@ object ImageTextEditor {
             }
         }
         val density = inkCount.toFloat() / max(1, sampleCount)
+        val semiThresh = localParams.inkWeightSemibold.toFloat()
+        val heavyThresh = localParams.inkWeightHeavy.toFloat()
+        val blackThresh = (heavyThresh + 0.15f).coerceAtMost(0.72f)
         val weight = when {
             inkCount < 12 -> null
-            density > 0.58f -> 900
-            density > 0.43f -> 800
-            density > 0.27f -> 600
+            density > blackThresh -> 900
+            density > heavyThresh -> 800
+            density > semiThresh -> 600
             else -> 400
         }
         slants.sort()
