@@ -20,10 +20,10 @@
 
 | 当前进度 | 交接结论 |
 | --- | --- |
-| 最近核对 | 2026-12-16，分支 `V0.8.1`（`1.7.1` / `33`）已完成 Phase 1 本地引擎升级、双端 `local_params` 协议与后台分轨调优及 32 项单测 |
-| 已确认 | 本地 32 项单测（含 4 项 V0.8.1 新增 `local_params` 单测）全通过；已推送 `V0.8.1` 分支待双端 CI 验证 |
-| 尚未确认 | `V0.8.1` 双端 CI 绿勾状态、合并 `main` / 打 `v0.8.1` 标签（需用户授权）及双端真机装机验收（斜纹消除笔、斜光本地改字、热更新兼容） |
-| 下一步 | 确认 `V0.8.1` 双端 CI 全绿后，按用户授权决定合并 `main` 与发布 `v0.8.1` 正式包，再执行真机验收 |
+| 最近核对 | 2026-12-16，正式合并发布 `v0.8.1`（`1.7.1` / `33`），并入库 V0.8.2–V0.8.5 全量本地算法自动进化路线图 |
+| 已确认 | 本地 32 项单测（含 4 项 V0.8.1 新增 `local_params` 单测）、Android CI 与后台巡检 CI 全通过；`v0.8.1` 标签已推送触发双端发版 |
+| 尚未确认 | `v0.8.1` iOS IPA 挂载状态（GitHub `macos-latest` 机池容量紧张排队超时，如未自动分配可在 Actions 重跑补传）及双端真机装机验收（斜纹消除笔、斜光本地改字、热更新兼容） |
+| 下一步 | 确认 `v0.8.1` 双端包挂载并真机验收；随后从 `main` 切 `V0.8.2` 实施 Agent 自动化升级底座加固与 `photo_local` 学习队列打通 |
 
 接手时先核对工作区与版本差异。若已有对应开发分支，查清未完成事项后继续。新版本从最新 origin/main 切独立 V* 分支。不要把应用版本、后台脚本提交、策略版本当成同一个版本。只查流程时无需运行调优或发送样本。
 
@@ -156,7 +156,7 @@
 | 2026-12-14 v0.7.8 发布 | 双端管理员「对照实测」页新增百炼生图实测总开关、人民币单批/总预算上限、有效天数与固定集 SHA-256 管理 | [发布说明](releases/v0.7.8.md)。PostgreSQL 16 `test_v078` 与 Android CI 全通；生产迁移已应用并正式发布 v0.7.8 |
 | 2026-12-14 v0.7.9 发布 | 双端统一 AI 中心弹层、蒙版橡皮保护、豆包局部编辑与分组模型选单、统一 AI 进度条、多轮 AI 对话历史、图片贡献保留初始原图；拍照全图翻译重设计、云端作品分组文件夹去重与缩略图、管理员样本多条件查询与动态/分级月配额管理 | [版本方案](V0.7.9-plan.md) · [发布说明](releases/v0.7.9.md)。生产迁移 `202612140008_v079_cloud_folders_admin_samples_quota.sql` 已应用并正式发布 v0.7.9 |
 | 2026-12-15 v0.8.0 发布 | 云端分组整组删除、本地作品分组与删除、首页画廊分组筛选与多轮修改历史持久化回看、OCR 伪字清洗与散碎装饰字开关、整图精修提示词追加与贡献自定义异常分类、样本详情滑动对比与全屏缩放、全图翻译暗房画布与文档扫描本机画质校验 | [版本方案](V0.8.0-plan.md) · [发布说明](releases/v0.8.0.md)。生产热修迁移 `202612150001_v080_fix_quota_update_where.sql` 已应用并正式发布 v0.8.0 |
-| 2026-12-16 V0.8.1 分支（已实现待验收） | Phase 1：双端 `AgentPolicyStore` 接入 `LocalRenderParams` 与向后兼容白名单夹紧；双端 `PhotoEditAgent.repair` 升级为 ROI Masked PatchMatch 纹理合成 + 羽化 + 取消检查；双端本地原位改字接入 `LocalRenderParams`、低频光照梯度融合与高方差底纹 PatchMatch 擦除；后台 `auto_tune.py` 接入 `local`/`photo_local` 分轨调优 `local_params`（VLM → DeepSeek → 规则引擎）与 `sanitize_local_params` | [版本方案](V0.8.1-plan.md) · [发布说明](releases/v0.8.1.md)。无新增 DB 迁移；本地 32 项单测全通过；待双端 CI 校验、用户授权发版及真机验收 |
+| 2026-12-16 v0.8.1 发布 | Phase 1：双端 `AgentPolicyStore` 接入 `LocalRenderParams` 与向后兼容白名单夹紧；双端 `PhotoEditAgent.repair` 升级为 ROI Masked PatchMatch 纹理合成 + 羽化 + 取消检查；双端本地原位改字接入 `LocalRenderParams`、低频光照梯度融合与高方差底纹 PatchMatch 擦除；后台 `auto_tune.py` 接入 `local`/`photo_local` 分轨调优 `local_params`（VLM → DeepSeek → 规则引擎）与 `sanitize_local_params`；同步入库 V0.8.2–V0.8.5 路线图 | [版本方案](V0.8.1-plan.md) · [发布说明](releases/v0.8.1.md) · [后续路线图](LOCAL-AUTO-EVOLUTION-ROADMAP.md)。无新增 DB 迁移；本地 32 项单测、Android CI 与后台巡检 CI 全通过；`v0.8.1` 已合并 `main` 并打标签发版（iOS 若因 `macos-latest` 排队超时可在 Actions 重跑补挂 IPA），双端真机验收留待装机核验 |
 
 **以后每次按这个模板追加**，包括只改后台或回滚的情况。线上每次自动任务的明细留在管理员日志，手册记录重要变化与核验结论。
 
