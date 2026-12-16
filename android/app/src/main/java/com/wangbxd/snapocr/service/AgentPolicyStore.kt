@@ -23,7 +23,8 @@ enum class EvalSceneTag(val rawValue: String, val displayName: String) {
     PHOTO_REPLACE("photo_replace", "局部替换"),
     PHOTO_BACKGROUND("photo_background", "更换背景"),
     PHOTO_GLOBAL("photo_global", "整图精修"),
-    PHOTO_LOCAL("photo_local", "本地修图/消除笔");
+    PHOTO_LOCAL("photo_local", "本地修图/消除笔"),
+    DOC_SCAN("doc_scan", "文档/证件扫描");
 
     val isPhoto get() = rawValue.startsWith("photo_")
     val photoPrompt get() = when (this) {
@@ -142,7 +143,8 @@ data class LocalRenderParams(
             EvalSceneTag.PHOTO_REMOVE,
             EvalSceneTag.PHOTO_REPLACE,
             EvalSceneTag.PHOTO_BACKGROUND,
-            EvalSceneTag.PHOTO_GLOBAL -> LocalRenderParams(
+            EvalSceneTag.PHOTO_GLOBAL,
+            EvalSceneTag.DOC_SCAN -> LocalRenderParams(
                 bgSampleMarginPx = 8,
                 featherRatio = 0.20,
                 noiseMatchStrength = 0.50,
@@ -278,6 +280,76 @@ data class OCRPolicyParams(
     }
 }
 
+data class DocScanPolicyParams(
+    val edgeMinConfidence: Double = 0.50,
+    val rectMinConfidence: Double = 0.55,
+    val enhanceEv: Double = 0.22,
+    val enhanceShadow: Double = 0.70,
+    val enhanceContrast: Double = 1.16,
+    val enhanceSharpness: Double = 0.45,
+    val bwBrightness: Double = 0.10,
+    val bwContrast: Double = 2.10,
+    val bwSharpness: Double = 0.60,
+    val blurLaplacianThreshold: Double = 65.0,
+    val darkLumaThreshold: Double = 55.0,
+    val overexposedRatioThreshold: Double = 0.28
+) {
+    fun clamped(): DocScanPolicyParams = DocScanPolicyParams(
+        edgeMinConfidence = edgeMinConfidence.coerceIn(0.30, 0.80),
+        rectMinConfidence = rectMinConfidence.coerceIn(0.35, 0.85),
+        enhanceEv = enhanceEv.coerceIn(-0.10, 0.55),
+        enhanceShadow = enhanceShadow.coerceIn(0.20, 1.00),
+        enhanceContrast = enhanceContrast.coerceIn(1.00, 1.50),
+        enhanceSharpness = enhanceSharpness.coerceIn(0.10, 0.90),
+        bwBrightness = bwBrightness.coerceIn(-0.10, 0.30),
+        bwContrast = bwContrast.coerceIn(1.40, 2.80),
+        bwSharpness = bwSharpness.coerceIn(0.10, 1.00),
+        blurLaplacianThreshold = blurLaplacianThreshold.coerceIn(25.0, 160.0),
+        darkLumaThreshold = darkLumaThreshold.coerceIn(30.0, 95.0),
+        overexposedRatioThreshold = overexposedRatioThreshold.coerceIn(0.12, 0.55)
+    )
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("edge_min_confidence", edgeMinConfidence)
+        put("rect_min_confidence", rectMinConfidence)
+        put("enhance_ev", enhanceEv)
+        put("enhance_shadow", enhanceShadow)
+        put("enhance_contrast", enhanceContrast)
+        put("enhance_sharpness", enhanceSharpness)
+        put("bw_brightness", bwBrightness)
+        put("bw_contrast", bwContrast)
+        put("bw_sharpness", bwSharpness)
+        put("blur_laplacian_threshold", blurLaplacianThreshold)
+        put("dark_luma_threshold", darkLumaThreshold)
+        put("overexposed_ratio_threshold", overexposedRatioThreshold)
+    }
+
+    companion object {
+        val DEFAULT = DocScanPolicyParams()
+
+        fun fromJson(obj: JSONObject): DocScanPolicyParams {
+            fun optFinite(key: String, fallback: Double): Double {
+                val v = obj.optDouble(key, Double.NaN)
+                return if (v.isNaN() || v.isInfinite()) fallback else v
+            }
+            return DocScanPolicyParams(
+                edgeMinConfidence = optFinite("edge_min_confidence", DEFAULT.edgeMinConfidence),
+                rectMinConfidence = optFinite("rect_min_confidence", DEFAULT.rectMinConfidence),
+                enhanceEv = optFinite("enhance_ev", DEFAULT.enhanceEv),
+                enhanceShadow = optFinite("enhance_shadow", DEFAULT.enhanceShadow),
+                enhanceContrast = optFinite("enhance_contrast", DEFAULT.enhanceContrast),
+                enhanceSharpness = optFinite("enhance_sharpness", DEFAULT.enhanceSharpness),
+                bwBrightness = optFinite("bw_brightness", DEFAULT.bwBrightness),
+                bwContrast = optFinite("bw_contrast", DEFAULT.bwContrast),
+                bwSharpness = optFinite("bw_sharpness", DEFAULT.bwSharpness),
+                blurLaplacianThreshold = optFinite("blur_laplacian_threshold", DEFAULT.blurLaplacianThreshold),
+                darkLumaThreshold = optFinite("dark_luma_threshold", DEFAULT.darkLumaThreshold),
+                overexposedRatioThreshold = optFinite("overexposed_ratio_threshold", DEFAULT.overexposedRatioThreshold)
+            ).clamped()
+        }
+    }
+}
+
 data class SceneAgentPolicy(
     val promptTemplate: String,
     val cropMarginRatio: Double,
@@ -394,6 +466,13 @@ data class SceneAgentPolicy(
                 recommendedModels = emptyList(),
                 timeoutSeconds = 35
             )
+            EvalSceneTag.DOC_SCAN -> SceneAgentPolicy(
+                promptTemplate = "优化文档与证件扫描切边置信度、增强/黑白滤镜参数与清晰度校验阈值。",
+                cropMarginRatio = 0.33,
+                featherRatio = 0.10,
+                recommendedModels = emptyList(),
+                timeoutSeconds = 40
+            )
         }
     }
 }
@@ -403,7 +482,8 @@ data class CachedAgentPolicy(
     val rolloutStage: String,
     val minClientVersion: String,
     val scenes: Map<String, SceneAgentPolicy>,
-    val ocrParams: OCRPolicyParams? = null
+    val ocrParams: OCRPolicyParams? = null,
+    val docParams: DocScanPolicyParams? = null
 )
 
 class AgentPolicyStore private constructor(context: Context) {
@@ -437,6 +517,11 @@ class AgentPolicyStore private constructor(context: Context) {
     fun ocrParams(): OCRPolicyParams {
         if (prefs.getString("policy_owner", null) != owner()) return OCRPolicyParams.DEFAULT
         return (_activePolicy.value?.ocrParams ?: OCRPolicyParams.DEFAULT).clamped()
+    }
+
+    fun docParams(): DocScanPolicyParams {
+        if (prefs.getString("policy_owner", null) != owner()) return DocScanPolicyParams.DEFAULT
+        return (_activePolicy.value?.docParams ?: DocScanPolicyParams.DEFAULT).clamped()
     }
 
     suspend fun refreshIfNeeded(authManager: AuthManager, force: Boolean = false) = withContext(Dispatchers.IO) {
@@ -523,12 +608,15 @@ class AgentPolicyStore private constructor(context: Context) {
         if (validScenes.isEmpty()) return null
         val ocrObj = policyObj.optJSONObject("ocr_params")
         val parsedOcr = ocrObj?.let { OCRPolicyParams.fromJson(it) }
+        val docObj = policyObj.optJSONObject("doc_params")
+        val parsedDoc = docObj?.let { DocScanPolicyParams.fromJson(it) }
         CachedAgentPolicy(
             version = version,
             rolloutStage = stage,
             minClientVersion = root.optString("min_client_version", "1.5.0"),
             scenes = validScenes,
-            ocrParams = parsedOcr
+            ocrParams = parsedOcr,
+            docParams = parsedDoc
         )
     }.getOrNull()
 
@@ -537,6 +625,7 @@ class AgentPolicyStore private constructor(context: Context) {
         policy.scenes.forEach { (k, v) -> scenesObj.put(k, v.toJson()) }
         val policyJsonObj = JSONObject().put("scenes", scenesObj)
         policy.ocrParams?.let { policyJsonObj.put("ocr_params", it.clamped().toJson()) }
+        policy.docParams?.let { policyJsonObj.put("doc_params", it.clamped().toJson()) }
         val root = JSONObject().apply {
             put("version", policy.version)
             put("rollout_stage", policy.rolloutStage)
@@ -683,6 +772,9 @@ class AgentPolicyStore private constructor(context: Context) {
 
         fun latestOcrParams(): OCRPolicyParams =
             instance?.ocrParams() ?: OCRPolicyParams.DEFAULT
+
+        fun latestDocParams(): DocScanPolicyParams =
+            instance?.docParams() ?: DocScanPolicyParams.DEFAULT
 
         fun invalidateAllMemoryCaches() {
             instance?.invalidateMemoryCache()

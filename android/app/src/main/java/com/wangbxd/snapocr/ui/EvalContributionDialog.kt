@@ -395,10 +395,10 @@ fun EvalContributionDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val quickTags = if (sceneTag == EvalSceneTag.OCR_POST) {
-                        listOf("误删正常字", "行尾多出伪字", "散碎字漏过滤", "场景识别错了")
-                    } else {
-                        listOf("多余线条/残影", "误改主体", "背景畸变", "构图变形", "色彩异常")
+                    val quickTags = when (sceneTag) {
+                        EvalSceneTag.OCR_POST -> listOf("误删正常字", "行尾多出伪字", "散碎字漏过滤", "场景识别错了")
+                        EvalSceneTag.DOC_SCAN -> listOf("切边不准", "增强发灰", "黑白字迹太淡", "清晰度误报", "反光漏报")
+                        else -> listOf("多余线条/残影", "误改主体", "背景畸变", "构图变形", "色彩异常")
                     }
                     quickTags.forEach { tag ->
                         val active = tag in selectedIssueTags
@@ -1853,7 +1853,7 @@ private fun AdminSampleQueryPanel(authManager: AuthManager) {
             }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("all" to "全场景", "document" to "白底文档", "curved_pack" to "曲面包装", "receipt" to "小票", "ocr_post" to "OCR 后处理", "photo_remove" to "AI消除", "photo_global" to "整图精修", "photo_local" to "本地修图/消除笔").forEach { (k, label) ->
+            listOf("all" to "全场景", "document" to "白底文档", "curved_pack" to "曲面包装", "receipt" to "小票", "ocr_post" to "OCR 后处理", "photo_remove" to "AI消除", "photo_global" to "整图精修", "photo_local" to "本地修图/消除笔", "doc_scan" to "文档/证件扫描").forEach { (k, label) ->
                 FilterChip(selected = scene == k, onClick = { scene = k }, label = { Text(label, fontSize = 11.sp) })
             }
         }

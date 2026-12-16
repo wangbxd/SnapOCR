@@ -24,7 +24,7 @@ PHOTO_PROMPTS = {
 }
 ALLOWED_SCENES = ("document", "embossed", "curved_pack", "receipt", "signage", "translation", *PHOTO_PROMPTS)
 LOCAL_TUNE_SCENES = ("document", "embossed", "curved_pack", "receipt", "signage", "translation", "photo_local")
-ELIGIBLE_SCENES = (*ALLOWED_SCENES, "photo_local", "ocr_post")
+ELIGIBLE_SCENES = (*ALLOWED_SCENES, "photo_local", "ocr_post", "doc_scan")
 
 LOCAL_PARAMS_BOUNDS: dict[str, tuple[type, float, float]] = {
     "bg_sample_margin_px": (int, 2, 20),
@@ -120,6 +120,64 @@ def sanitize_ocr_params(
                     words.append(w)
         merged_kw[scene_key] = words
     out["scene_keywords"] = merged_kw
+    return out
+
+
+DOC_PARAMS_BOUNDS: dict[str, tuple[type, float, float]] = {
+    "edge_min_confidence": (float, 0.30, 0.80),
+    "rect_min_confidence": (float, 0.35, 0.85),
+    "enhance_ev": (float, -0.10, 0.55),
+    "enhance_shadow": (float, 0.20, 1.00),
+    "enhance_contrast": (float, 1.00, 1.50),
+    "enhance_sharpness": (float, 0.10, 0.90),
+    "bw_brightness": (float, -0.10, 0.30),
+    "bw_contrast": (float, 1.40, 2.80),
+    "bw_sharpness": (float, 0.10, 1.00),
+    "blur_laplacian_threshold": (float, 25.0, 160.0),
+    "dark_luma_threshold": (float, 30.0, 95.0),
+    "overexposed_ratio_threshold": (float, 0.12, 0.55),
+}
+
+
+def default_doc_params() -> dict[str, Any]:
+    return {
+        "edge_min_confidence": 0.50,
+        "rect_min_confidence": 0.55,
+        "enhance_ev": 0.22,
+        "enhance_shadow": 0.70,
+        "enhance_contrast": 1.16,
+        "enhance_sharpness": 0.45,
+        "bw_brightness": 0.10,
+        "bw_contrast": 2.10,
+        "bw_sharpness": 0.60,
+        "blur_laplacian_threshold": 65.0,
+        "dark_luma_threshold": 55.0,
+        "overexposed_ratio_threshold": 0.28,
+    }
+
+
+def sanitize_doc_params(
+    raw_doc: Any,
+    baseline_doc: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Enforce strict whitelist and numeric bounds on doc_params."""
+    defaults = default_doc_params()
+    base = baseline_doc if isinstance(baseline_doc, dict) else {}
+    src = raw_doc if isinstance(raw_doc, dict) else {}
+
+    out: dict[str, Any] = {}
+    for key, (_, lo, hi) in DOC_PARAMS_BOUNDS.items():
+        fallback = base.get(key, defaults[key])
+        raw_val = src.get(key, fallback)
+        if isinstance(raw_val, bool):
+            raw_val = fallback
+        try:
+            fval = float(raw_val)
+            if fval != fval or fval in (float("inf"), float("-inf")):
+                fval = float(defaults[key])
+            out[key] = round(max(float(lo), min(float(hi), fval)), 4)
+        except (TypeError, ValueError):
+            out[key] = defaults[key]
     return out
 
 
@@ -592,6 +650,192 @@ def tune_ocr_post_batch(
         summary = f"{h_summary} {summary}".strip()
 
     return sanitize_ocr_params(tuned_ocr, base_ocr), summary
+
+
+def heuristic_tune_doc_params(
+    samples: list[PendingSample],
+    baseline_doc: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Deterministic fallback tuner for doc_params based on document scan feedback."""
+    tuned = sanitize_doc_params(baseline_doc, baseline_doc)
+    notes = [s.style_note.strip() for s in samples if s.style_note.strip()]
+    joined = " ".join(notes)
+
+    if any(k in joined for k in ("增强发灰", "底色发灰", "偏灰")):
+        tuned["enhance_ev"] = float(tuned["enhance_ev"]) + 0.05
+        tuned["enhance_contrast"] = float(tuned["enhance_contrast"]) + 0.06
+    if any(k in joined for k in ("黑白字迹太淡", "字迹太淡", "字淡")):
+        tuned["bw_brightness"] = float(tuned["bw_brightness"]) - 0.04
+        tuned["bw_contrast"] = float(tuned["bw_contrast"]) + 0.12
+    if any(k in joined for k in ("切边不准", "漏检")):
+        tuned["edge_min_confidence"] = float(tuned["edge_min_confidence"]) - 0.05
+        tuned["rect_min_confidence"] = float(tuned["rect_min_confidence"]) - 0.05
+    if any(k in joined for k in ("清晰度误报", "误报")):
+        tuned["blur_laplacian_threshold"] = float(tuned["blur_laplacian_threshold"]) - 10.0
+    if any(k in joined for k in ("反光漏报", "过曝漏报")):
+        tuned["overexposed_ratio_threshold"] = float(tuned["overexposed_ratio_threshold"]) - 0.04
+
+    sanitized = sanitize_doc_params(tuned, baseline_doc)
+    summary = f"[heuristic_doc] scene=doc_scan count={len(samples)} notes={len(notes)}"
+    return sanitized, summary
+
+
+def call_openai_compat_tune_doc_params(
+    samples: list[PendingSample],
+    baseline_doc: dict[str, Any],
+    api_key: str,
+    base_url: str,
+    model: str,
+    provider_label: str,
+    supabase_url: str = "",
+    service_role_key: str = "",
+    enable_vision: bool = True,
+    evidence: dict[str, Any] | None = None,
+    historical_context: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Call VLM or DeepSeek to propose bounded doc_params adjustments."""
+    system_prompt = (
+        "你是 SnapOCR 本机文档与证件扫描的离线图像处理参数调优专家。"
+        "严格约束：\n"
+        "1. 仅输出合法 JSON 对象：{\"summary\": \"...\", \"doc_params\": {...}}。\n"
+        "2. doc_params 仅允许以下 12 个数值键并遵守合法范围：\n"
+        "   - edge_min_confidence: 0.30~0.80, rect_min_confidence: 0.35~0.85\n"
+        "   - enhance_ev: -0.10~0.55, enhance_shadow: 0.20~1.00, enhance_contrast: 1.00~1.50, enhance_sharpness: 0.10~0.90\n"
+        "   - bw_brightness: -0.10~0.30, bw_contrast: 1.40~2.80, bw_sharpness: 0.10~1.00\n"
+        "   - blur_laplacian_threshold: 25~160, dark_luma_threshold: 30~95, overexposed_ratio_threshold: 0.12~0.55\n"
+        "3. 若输入包含 historical_context，不得违背 core_summary 与 failure_guards 中已验证的保护规则。"
+    )
+    baseline_wrapper = {"doc_params": baseline_doc}
+    if enable_vision:
+        user_content, img_count = build_multimodal_user_content(
+            scene_tag="doc_scan",
+            samples=samples,
+            baseline=baseline_wrapper,
+            supabase_url=supabase_url,
+            service_role_key=service_role_key,
+            historical_context=historical_context,
+        )
+        final_user_content: Any = user_content if img_count > 0 else user_content[0]["text"]
+    else:
+        user_content, _ = build_multimodal_user_content(
+            "doc_scan",
+            samples,
+            baseline_wrapper,
+            historical_context=historical_context,
+        )
+        final_user_content = user_content[0]["text"]
+        img_count = 0
+
+    req_payload: dict[str, Any] = {
+        "model": model,
+        "temperature": 0.2,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": final_user_content},
+        ],
+    }
+    if img_count == 0:
+        req_payload["response_format"] = {"type": "json_object"}
+
+    body = json.dumps(req_payload, ensure_ascii=False).encode("utf-8")
+    endpoint = base_url.rstrip("/") + "/chat/completions"
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        raw = json.loads(resp.read().decode("utf-8"))
+
+    content = raw["choices"][0]["message"]["content"]
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    content = str(content).strip()
+    if content.startswith("```"):
+        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.DOTALL).strip()
+    match = re.search(r"\{.*\}", content, flags=re.DOTALL)
+    if match:
+        content = match.group(0)
+    proposal = json.loads(content)
+    if not isinstance(proposal, dict):
+        raise ValueError("Model response is not a JSON object")
+
+    raw_doc = proposal.get("doc_params", proposal)
+    sanitized = sanitize_doc_params(raw_doc, baseline_doc)
+    if evidence is not None:
+        visual = sum(item["type"] == "text" for item in user_content[1:]) if img_count else 0
+        evidence.update(
+            path=provider_label + ("_doc_vision" if img_count else "_doc_text"),
+            images=img_count,
+            visual_samples=visual,
+            pairs=img_count - visual,
+        )
+    mode_tag = f"{provider_label}:{model}:doc_vision({img_count}imgs)" if img_count > 0 else f"{provider_label}:{model}:doc_text"
+    summary = str(proposal.get("summary", "Auto-tuned doc_params")).strip()
+    return sanitized, f"[{mode_tag}] {summary[:200]}"
+
+
+def tune_doc_scan_batch(
+    samples: list[PendingSample],
+    baseline_doc: dict[str, Any] | None = None,
+    active_vlm_key: str = "",
+    active_vlm_url: str = "",
+    active_vlm_model: str = "qwen-vl-max",
+    active_text_key: str = "",
+    active_text_url: str = "",
+    active_text_model: str = "deepseek-chat",
+    supabase_url: str = "",
+    supabase_service_role_key: str = "",
+    evidence: dict[str, Any] | None = None,
+    historical_context: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str]:
+    base_doc = sanitize_doc_params(baseline_doc)
+    tuned_doc: dict[str, Any] | None = None
+    summary = ""
+    if active_vlm_key.strip():
+        try:
+            tuned_doc, summary = call_openai_compat_tune_doc_params(
+                samples=samples,
+                baseline_doc=base_doc,
+                api_key=active_vlm_key.strip(),
+                base_url=active_vlm_url,
+                model=active_vlm_model,
+                provider_label="dashscope",
+                supabase_url=supabase_url,
+                service_role_key=supabase_service_role_key,
+                enable_vision=True,
+                evidence=evidence,
+                historical_context=historical_context,
+            )
+        except Exception as exc:
+            summary = f"(DashScope doc fallback: {type(exc).__name__})"
+
+    if tuned_doc is None and active_text_key.strip():
+        try:
+            tuned_doc, ds_summary = call_openai_compat_tune_doc_params(
+                samples=samples,
+                baseline_doc=base_doc,
+                api_key=active_text_key.strip(),
+                base_url=active_text_url,
+                model=active_text_model,
+                provider_label="deepseek",
+                enable_vision=False,
+                evidence=evidence,
+                historical_context=historical_context,
+            )
+            summary = f"{ds_summary} {summary}".strip()
+        except Exception as exc:
+            summary = f"{summary} (DeepSeek doc fallback: {type(exc).__name__})".strip()
+
+    if tuned_doc is None:
+        tuned_doc, h_summary = heuristic_tune_doc_params(samples, base_doc)
+        summary = f"{h_summary} {summary}".strip()
+
+    return sanitize_doc_params(tuned_doc, base_doc), summary
 
 
 def call_openai_compat_tune_local_params(
@@ -1519,6 +1763,39 @@ def run_auto_tune(
                 consumed_by_scene["ocr_post"] = samples
                 continue
 
+            if scene_tag == "doc_scan":
+                hist_ctx = load_historical_context(conn, "photo", "doc_scan")
+                evidence = dict(
+                    path="rules", images=0, visual_samples=0, pairs=0,
+                    selected=len(samples), remaining=rows[0][12] - len(samples),
+                    historical_refs={
+                        "has_core_summary": bool(hist_ctx.get("core_summary")),
+                        "success_count": len(hist_ctx.get("success_memories") or []),
+                        "failure_count": len(hist_ctx.get("failure_guards") or []),
+                    },
+                )
+                analysis["doc_scan"] = evidence
+                base_doc = sanitize_doc_params(base_policy_json.get("doc_params"))
+                tuned_doc, summary = tune_doc_scan_batch(
+                    samples=samples,
+                    baseline_doc=base_doc,
+                    active_vlm_key=active_vlm_key,
+                    active_vlm_url=active_vlm_url,
+                    active_vlm_model=active_vlm_model,
+                    active_text_key=active_text_key,
+                    active_text_url=active_text_url,
+                    active_text_model=active_text_model,
+                    supabase_url=supabase_url,
+                    supabase_service_role_key=supabase_service_role_key,
+                    evidence=evidence,
+                    historical_context=hist_ctx,
+                )
+                new_policy_json["doc_params"] = tuned_doc
+                summaries.append(summary)
+                consumed_ids.extend(s.sample_id for s in samples)
+                consumed_by_scene["doc_scan"] = samples
+                continue
+
             if scene_tag in PHOTO_PROMPTS or scene_tag == "photo_local":
                 scenes_map.setdefault(scene_tag, photo_baseline(scene_tag))
             baseline_scene = scenes_map.get(scene_tag)
@@ -1636,10 +1913,17 @@ def run_auto_tune(
                             "after": new_policy_json.get("ocr_params", {}),
                         }
                         if tag == "ocr_post"
-                        else {
-                            "before": base_policy_json.get("scenes", {}).get(tag, {}),
-                            "after": scenes_map.get(tag, {}),
-                        }
+                        else (
+                            {
+                                "before": sanitize_doc_params(base_policy_json.get("doc_params")),
+                                "after": new_policy_json.get("doc_params", {}),
+                            }
+                            if tag == "doc_scan"
+                            else {
+                                "before": base_policy_json.get("scenes", {}).get(tag, {}),
+                                "after": scenes_map.get(tag, {}),
+                            }
+                        )
                     )
                     for tag in sorted(analysis)
                 },

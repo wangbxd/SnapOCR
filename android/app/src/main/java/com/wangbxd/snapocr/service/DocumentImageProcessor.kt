@@ -102,14 +102,15 @@ object DocumentImageProcessor {
 
     fun applyFilter(mode: DocumentFilterMode, source: Bitmap): Bitmap {
         if (mode == DocumentFilterMode.ORIGINAL) return source
+        val docParams = AgentPolicyStore.latestDocParams()
         val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
         val cm = ColorMatrix()
         when (mode) {
             DocumentFilterMode.ORIGINAL -> return source
             DocumentFilterMode.ENHANCE -> {
-                val contrast = 1.22f
-                val brightness = 16f
+                val contrast = (docParams.enhanceContrast.toFloat() * 1.05f).coerceIn(1.0f, 1.6f)
+                val brightness = (docParams.enhanceEv.toFloat() * 72f).coerceIn(-12f, 45f)
                 val translate = (-0.5f * contrast + 0.5f) * 255f + brightness
                 cm.set(
                     floatArrayOf(
@@ -122,8 +123,8 @@ object DocumentImageProcessor {
             }
             DocumentFilterMode.BLACK_AND_WHITE -> {
                 val gray = ColorMatrix().apply { setSaturation(0f) }
-                val contrast = 2.35f
-                val brightness = 24f
+                val contrast = docParams.bwContrast.toFloat().coerceIn(1.4f, 2.8f)
+                val brightness = (docParams.bwBrightness.toFloat() * 240f).coerceIn(-25f, 75f)
                 val translate = (-0.5f * contrast + 0.5f) * 255f + brightness
                 val highContrast = ColorMatrix(
                     floatArrayOf(
@@ -155,6 +156,54 @@ object DocumentImageProcessor {
         }
         canvas.drawBitmap(source, 0f, 0f, paint)
         return output
+    }
+
+    /** V0.8.4: 本机离线文档画质校验（拉普拉斯模糊方差 + 暗度 + 过曝比例），阈值由 DocScanPolicyParams 驱动。 */
+    fun assessQuality(bitmap: Bitmap, params: DocScanPolicyParams = AgentPolicyStore.latestDocParams()): String? {
+        val sample = downscale(bitmap, 240)
+        val w = sample.width
+        val h = sample.height
+        if (w < 4 || h < 4) return null
+        val px = IntArray(w * h)
+        sample.getPixels(px, 0, w, 0, 0, w, h)
+        if (sample !== bitmap) sample.recycle()
+
+        val gray = DoubleArray(w * h)
+        var sum = 0.0
+        var brightCount = 0
+        var darkCount = 0
+        for (i in px.indices) {
+            val c = px[i]
+            val v = 0.299 * ((c ushr 16) and 255) + 0.587 * ((c ushr 8) and 255) + 0.114 * (c and 255)
+            gray[i] = v
+            sum += v
+            if (v > 246.0) brightCount++
+            if (v < 25.0) darkCount++
+        }
+        var lapSum = 0.0
+        var lapSqSum = 0.0
+        for (y in 1 until h - 1) {
+            val row = y * w
+            for (x in 1 until w - 1) {
+                val lap = 4.0 * gray[row + x] - gray[row + x - 1] - gray[row + x + 1] -
+                    gray[(y - 1) * w + x] - gray[(y + 1) * w + x]
+                lapSum += lap
+                lapSqSum += lap * lap
+            }
+        }
+        val inner = ((w - 2) * (h - 2)).coerceAtLeast(1).toDouble()
+        val meanLap = lapSum / inner
+        val lapVar = (lapSqSum / inner - meanLap * meanLap).coerceAtLeast(0.0)
+        val total = (w * h).coerceAtLeast(1).toDouble()
+        val meanBright = sum / total
+        val overRatio = brightCount / total
+        val underRatio = darkCount / total
+
+        val issues = mutableListOf<String>()
+        if (lapVar < params.blurLaplacianThreshold) issues.add("画面偏模糊/可能失焦")
+        if (overRatio > params.overexposedRatioThreshold && meanBright > 215.0) issues.add("存在明显反光/过曝")
+        if (underRatio > 0.55 || meanBright < params.darkLumaThreshold) issues.add("光线偏暗")
+        return if (issues.isEmpty()) null else issues.joinToString("、")
     }
 
     fun renderPage(base: Bitmap, page: ScannedPage): Bitmap {

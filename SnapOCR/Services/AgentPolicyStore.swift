@@ -14,6 +14,7 @@ enum EvalSceneTag: String, CaseIterable, Identifiable, Codable {
     case photoBackground = "photo_background"
     case photoGlobal = "photo_global"
     case photoLocal = "photo_local"
+    case docScan = "doc_scan"
 
     static let textScenes: [EvalSceneTag] = [.document, .embossed, .curvedPack, .receipt, .signage]
 
@@ -57,6 +58,7 @@ enum EvalSceneTag: String, CaseIterable, Identifiable, Codable {
         case .photoBackground: return "更换背景"
         case .photoGlobal: return "整图精修"
         case .photoLocal: return "本地修图/消除笔"
+        case .docScan: return "文档/证件扫描"
         }
     }
 }
@@ -173,7 +175,7 @@ struct LocalRenderParams: Codable, Equatable {
                 patchSearchRadiusPx: 64,
                 patchIterations: 3
             )
-        case .photoLocal, .photoRemove, .photoReplace, .photoBackground, .photoGlobal:
+        case .photoLocal, .photoRemove, .photoReplace, .photoBackground, .photoGlobal, .docScan:
             return LocalRenderParams(
                 bgSampleMarginPx: 8,
                 featherRatio: 0.20,
@@ -316,6 +318,113 @@ struct OCRPolicyParams: Codable, Equatable {
     }
 }
 
+struct DocScanPolicyParams: Codable, Equatable {
+    var edgeMinConfidence: Double
+    var rectMinConfidence: Double
+    var enhanceEv: Double
+    var enhanceShadow: Double
+    var enhanceContrast: Double
+    var enhanceSharpness: Double
+    var bwBrightness: Double
+    var bwContrast: Double
+    var bwSharpness: Double
+    var blurLaplacianThreshold: Double
+    var darkLumaThreshold: Double
+    var overexposedRatioThreshold: Double
+
+    enum CodingKeys: String, CodingKey {
+        case edgeMinConfidence = "edge_min_confidence"
+        case rectMinConfidence = "rect_min_confidence"
+        case enhanceEv = "enhance_ev"
+        case enhanceShadow = "enhance_shadow"
+        case enhanceContrast = "enhance_contrast"
+        case enhanceSharpness = "enhance_sharpness"
+        case bwBrightness = "bw_brightness"
+        case bwContrast = "bw_contrast"
+        case bwSharpness = "bw_sharpness"
+        case blurLaplacianThreshold = "blur_laplacian_threshold"
+        case darkLumaThreshold = "dark_luma_threshold"
+        case overexposedRatioThreshold = "overexposed_ratio_threshold"
+    }
+
+    static let defaultParams = DocScanPolicyParams(
+        edgeMinConfidence: 0.50,
+        rectMinConfidence: 0.55,
+        enhanceEv: 0.22,
+        enhanceShadow: 0.70,
+        enhanceContrast: 1.16,
+        enhanceSharpness: 0.45,
+        bwBrightness: 0.10,
+        bwContrast: 2.10,
+        bwSharpness: 0.60,
+        blurLaplacianThreshold: 65.0,
+        darkLumaThreshold: 55.0,
+        overexposedRatioThreshold: 0.28
+    )
+
+    init(
+        edgeMinConfidence: Double = 0.50,
+        rectMinConfidence: Double = 0.55,
+        enhanceEv: Double = 0.22,
+        enhanceShadow: Double = 0.70,
+        enhanceContrast: Double = 1.16,
+        enhanceSharpness: Double = 0.45,
+        bwBrightness: Double = 0.10,
+        bwContrast: Double = 2.10,
+        bwSharpness: Double = 0.60,
+        blurLaplacianThreshold: Double = 65.0,
+        darkLumaThreshold: Double = 55.0,
+        overexposedRatioThreshold: Double = 0.28
+    ) {
+        self.edgeMinConfidence = edgeMinConfidence
+        self.rectMinConfidence = rectMinConfidence
+        self.enhanceEv = enhanceEv
+        self.enhanceShadow = enhanceShadow
+        self.enhanceContrast = enhanceContrast
+        self.enhanceSharpness = enhanceSharpness
+        self.bwBrightness = bwBrightness
+        self.bwContrast = bwContrast
+        self.bwSharpness = bwSharpness
+        self.blurLaplacianThreshold = blurLaplacianThreshold
+        self.darkLumaThreshold = darkLumaThreshold
+        self.overexposedRatioThreshold = overexposedRatioThreshold
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = DocScanPolicyParams.defaultParams
+        self.edgeMinConfidence = try c.decodeIfPresent(Double.self, forKey: .edgeMinConfidence) ?? d.edgeMinConfidence
+        self.rectMinConfidence = try c.decodeIfPresent(Double.self, forKey: .rectMinConfidence) ?? d.rectMinConfidence
+        self.enhanceEv = try c.decodeIfPresent(Double.self, forKey: .enhanceEv) ?? d.enhanceEv
+        self.enhanceShadow = try c.decodeIfPresent(Double.self, forKey: .enhanceShadow) ?? d.enhanceShadow
+        self.enhanceContrast = try c.decodeIfPresent(Double.self, forKey: .enhanceContrast) ?? d.enhanceContrast
+        self.enhanceSharpness = try c.decodeIfPresent(Double.self, forKey: .enhanceSharpness) ?? d.enhanceSharpness
+        self.bwBrightness = try c.decodeIfPresent(Double.self, forKey: .bwBrightness) ?? d.bwBrightness
+        self.bwContrast = try c.decodeIfPresent(Double.self, forKey: .bwContrast) ?? d.bwContrast
+        self.bwSharpness = try c.decodeIfPresent(Double.self, forKey: .bwSharpness) ?? d.bwSharpness
+        self.blurLaplacianThreshold = try c.decodeIfPresent(Double.self, forKey: .blurLaplacianThreshold) ?? d.blurLaplacianThreshold
+        self.darkLumaThreshold = try c.decodeIfPresent(Double.self, forKey: .darkLumaThreshold) ?? d.darkLumaThreshold
+        self.overexposedRatioThreshold = try c.decodeIfPresent(Double.self, forKey: .overexposedRatioThreshold) ?? d.overexposedRatioThreshold
+    }
+
+    func clamped() -> DocScanPolicyParams {
+        DocScanPolicyParams(
+            edgeMinConfidence: max(0.30, min(0.80, edgeMinConfidence)),
+            rectMinConfidence: max(0.35, min(0.85, rectMinConfidence)),
+            enhanceEv: max(-0.10, min(0.55, enhanceEv)),
+            enhanceShadow: max(0.20, min(1.00, enhanceShadow)),
+            enhanceContrast: max(1.00, min(1.50, enhanceContrast)),
+            enhanceSharpness: max(0.10, min(0.90, enhanceSharpness)),
+            bwBrightness: max(-0.10, min(0.30, bwBrightness)),
+            bwContrast: max(1.40, min(2.80, bwContrast)),
+            bwSharpness: max(0.10, min(1.00, bwSharpness)),
+            blurLaplacianThreshold: max(25.0, min(160.0, blurLaplacianThreshold)),
+            darkLumaThreshold: max(30.0, min(95.0, darkLumaThreshold)),
+            overexposedRatioThreshold: max(0.12, min(0.55, overexposedRatioThreshold))
+        )
+    }
+}
+
 struct SceneAgentPolicy: Codable, Equatable {
     let promptTemplate: String
     let cropMarginRatio: Double
@@ -424,6 +533,14 @@ struct SceneAgentPolicy: Codable, Equatable {
                 recommendedModels: [],
                 timeoutSeconds: 35
             )
+        case .docScan:
+            return SceneAgentPolicy(
+                promptTemplate: "优化文档与证件扫描切边置信度、增强/黑白滤镜参数与清晰度校验阈值。",
+                cropMarginRatio: 0.33,
+                featherRatio: 0.10,
+                recommendedModels: [],
+                timeoutSeconds: 40
+            )
         }
     }
 
@@ -456,6 +573,7 @@ struct CachedAgentPolicy: Codable, Equatable {
     let publishedAt: String?
     let scenes: [String: SceneAgentPolicy]
     let ocrParams: OCRPolicyParams?
+    let docParams: DocScanPolicyParams?
 
     init(
         version: String,
@@ -463,7 +581,8 @@ struct CachedAgentPolicy: Codable, Equatable {
         minClientVersion: String,
         publishedAt: String?,
         scenes: [String: SceneAgentPolicy],
-        ocrParams: OCRPolicyParams? = nil
+        ocrParams: OCRPolicyParams? = nil,
+        docParams: DocScanPolicyParams? = nil
     ) {
         self.version = version
         self.rolloutStage = rolloutStage
@@ -471,6 +590,7 @@ struct CachedAgentPolicy: Codable, Equatable {
         self.publishedAt = publishedAt
         self.scenes = scenes
         self.ocrParams = ocrParams?.clamped()
+        self.docParams = docParams?.clamped()
     }
 }
 
@@ -480,6 +600,7 @@ final class AgentPolicyStore: ObservableObject {
 
     private static let snapshotLock = NSLock()
     private nonisolated(unsafe) static var cachedOCRParams: OCRPolicyParams = .defaultParams
+    private nonisolated(unsafe) static var cachedDocParams: DocScanPolicyParams = .defaultParams
 
     nonisolated static func currentOCRParamsSnapshot() -> OCRPolicyParams {
         snapshotLock.lock()
@@ -487,10 +608,18 @@ final class AgentPolicyStore: ObservableObject {
         return cachedOCRParams
     }
 
-    private static func updateOCRSnapshot(_ params: OCRPolicyParams?) {
-        let resolved = (params ?? .defaultParams).clamped()
+    nonisolated static func currentDocParamsSnapshot() -> DocScanPolicyParams {
         snapshotLock.lock()
-        cachedOCRParams = resolved
+        defer { snapshotLock.unlock() }
+        return cachedDocParams
+    }
+
+    private static func updateSnapshots(ocr: OCRPolicyParams?, doc: DocScanPolicyParams?) {
+        let resolvedOCR = (ocr ?? .defaultParams).clamped()
+        let resolvedDoc = (doc ?? .defaultParams).clamped()
+        snapshotLock.lock()
+        cachedOCRParams = resolvedOCR
+        cachedDocParams = resolvedDoc
         snapshotLock.unlock()
     }
 
@@ -499,7 +628,7 @@ final class AgentPolicyStore: ObservableObject {
     private let throttleInterval: TimeInterval = 6 * 3600
 
     @Published private(set) var activePolicy: CachedAgentPolicy? {
-        didSet { Self.updateOCRSnapshot(activePolicy?.ocrParams) }
+        didSet { Self.updateSnapshots(ocr: activePolicy?.ocrParams, doc: activePolicy?.docParams) }
     }
     @Published private(set) var isRefreshing = false
 
@@ -512,7 +641,7 @@ final class AgentPolicyStore: ObservableObject {
            let decoded = try? JSONDecoder().decode(CachedAgentPolicy.self, from: data),
            Self.validateCachedPolicy(decoded) {
             self.activePolicy = decoded
-            Self.updateOCRSnapshot(decoded.ocrParams)
+            Self.updateSnapshots(ocr: decoded.ocrParams, doc: decoded.docParams)
         }
     }
 
@@ -535,6 +664,10 @@ final class AgentPolicyStore: ObservableObject {
 
     func ocrParams() -> OCRPolicyParams {
         (activePolicy?.ocrParams ?? .defaultParams).clamped()
+    }
+
+    func docParams() -> DocScanPolicyParams {
+        (activePolicy?.docParams ?? .defaultParams).clamped()
     }
 
     func refreshIfNeeded(force: Bool = false) async {
@@ -647,6 +780,12 @@ final class AgentPolicyStore: ObservableObject {
            let parsedOCR = try? JSONDecoder().decode(OCRPolicyParams.self, from: ocrData) {
             decodedOCR = parsedOCR.clamped()
         }
+        var decodedDoc: DocScanPolicyParams? = nil
+        if let rawDoc = policyObj["doc_params"],
+           let docData = try? JSONSerialization.data(withJSONObject: rawDoc),
+           let parsedDoc = try? JSONDecoder().decode(DocScanPolicyParams.self, from: docData) {
+            decodedDoc = parsedDoc.clamped()
+        }
 
         guard !validatedScenes.isEmpty else { return nil }
         let cached = CachedAgentPolicy(
@@ -655,7 +794,8 @@ final class AgentPolicyStore: ObservableObject {
             minClientVersion: (root["min_client_version"] as? String) ?? "1.5.0",
             publishedAt: root["published_at"] as? String,
             scenes: validatedScenes,
-            ocrParams: decodedOCR
+            ocrParams: decodedOCR,
+            docParams: decodedDoc
         )
         return validateCachedPolicy(cached) ? cached : nil
     }

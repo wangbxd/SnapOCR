@@ -180,6 +180,12 @@ enum PhotoEditAgent {
             let localParams = await MainActor.run { AgentPolicyStore.shared.localParams(for: .photoLocal) }
             return try repair(cg, mask: mask, params: localParams)
         }
+        if tool == .clone, let anchor {
+            let localParams = await MainActor.run { AgentPolicyStore.shared.localParams(for: .photoLocal) }
+            let dx = Int(round(origin.x - anchor.x * size.width))
+            let dy = Int(round(origin.y - anchor.y * size.height))
+            return try softClone(cg, mask: mask, offsetX: dx, offsetY: dy, params: localParams)
+        }
         let layer = PhotoSelection.render(size) { ctx in
             if tool == .clone, let anchor {
                 image.draw(at: CGPoint(x: origin.x-anchor.x*size.width, y: origin.y-anchor.y*size.height))
@@ -252,6 +258,138 @@ enum PhotoEditAgent {
             }
         }
         guard let output = surface.makeImage() else { throw Failure("修复失败") }
+        return UIImage(cgImage: output)
+    }
+
+    /// V0.8.4: Exposure-Matched Soft Clone with distance-field cosine feathering & perimeter brightness matching.
+    static func softClone(
+        _ image: CGImage,
+        mask: UIImage,
+        offsetX: Int,
+        offsetY: Int,
+        params: LocalRenderParams = .defaultParams(for: .photoLocal)
+    ) throws -> UIImage {
+        let clampedParams = params.clamped()
+        let w = image.width, h = image.height
+        let rect = CGRect(x: 0, y: 0, width: w, height: h)
+        func bitmap(_ input: CGImage) throws -> CGContext {
+            guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { throw Failure("图片过大") }
+            ctx.draw(input, in: rect)
+            return ctx
+        }
+        guard let tint = mask.cgImage else { throw Failure("选区不可用") }
+        let surface = try bitmap(image), stencil = try bitmap(tint)
+        guard let pixels = surface.data?.assumingMemoryBound(to: UInt8.self),
+              let alpha = stencil.data?.assumingMemoryBound(to: UInt8.self) else { throw Failure("读取失败") }
+        defer { withExtendedLifetime(stencil) {} }
+
+        var fullMask = [Bool](repeating: false, count: w * h)
+        var minX = w, maxX = -1, minY = h, maxY = -1
+        for y in 0..<h {
+            let rowOff = y * w
+            for x in 0..<w {
+                if alpha[(rowOff + x) * 4 + 3] > 0 {
+                    fullMask[rowOff + x] = true
+                    if x < minX { minX = x }
+                    if x > maxX { maxX = x }
+                    if y < minY { minY = y }
+                    if y > maxY { maxY = y }
+                }
+            }
+        }
+        guard maxX >= minX, maxY >= minY else {
+            return UIImage(cgImage: image)
+        }
+
+        let bufCount = w * h * 4
+        let orig = Array(UnsafeMutableBufferPointer(start: pixels, count: bufCount))
+        var out = orig
+
+        let bw = maxX - minX + 1
+        let bh = maxY - minY + 1
+        var distField = [Int](repeating: 0, count: bw * bh)
+        let inf = bw + bh + 10
+        for ly in 0..<bh {
+            let gy = minY + ly
+            for lx in 0..<bw {
+                let gx = minX + lx
+                let idx = ly * bw + lx
+                if !fullMask[gy * w + gx] {
+                    distField[idx] = 0
+                } else {
+                    let up = ly > 0 ? distField[(ly - 1) * bw + lx] + 1 : 1
+                    let left = lx > 0 ? distField[ly * bw + (lx - 1)] + 1 : 1
+                    distField[idx] = min(inf, min(up, left))
+                }
+            }
+        }
+        for ly in (0..<bh).reversed() {
+            let gy = minY + ly
+            for lx in (0..<bw).reversed() {
+                let gx = minX + lx
+                let idx = ly * bw + lx
+                guard fullMask[gy * w + gx] else { continue }
+                let down = ly + 1 < bh ? distField[(ly + 1) * bw + lx] + 1 : 1
+                let right = lx + 1 < bw ? distField[ly * bw + (lx + 1)] + 1 : 1
+                distField[idx] = min(distField[idx], min(down, right))
+            }
+        }
+
+        // Sample destination perimeter ring vs source anchor perimeter ring for exposure matching
+        let ringPad = max(4, min(14, clampedParams.bgSampleMarginPx))
+        let rMinX = max(0, minX - ringPad), rMaxX = min(w - 1, maxX + ringPad)
+        let rMinY = max(0, minY - ringPad), rMaxY = min(h - 1, maxY + ringPad)
+        var dstLumSum = 0.0, srcLumSum = 0.0
+        var ringCount = 0.0
+        for gy in rMinY...rMaxY {
+            for gx in rMinX...rMaxX {
+                if fullMask[gy * w + gx] { continue }
+                let sx = max(0, min(w - 1, gx - offsetX))
+                let sy = max(0, min(h - 1, gy - offsetY))
+                let dOff = (gy * w + gx) * 4
+                let sOff = (sy * w + sx) * 4
+                dstLumSum += 0.299 * Double(orig[dOff]) + 0.587 * Double(orig[dOff + 1]) + 0.114 * Double(orig[dOff + 2])
+                srcLumSum += 0.299 * Double(orig[sOff]) + 0.587 * Double(orig[sOff + 1]) + 0.114 * Double(orig[sOff + 2])
+                ringCount += 1.0
+            }
+        }
+        let rawGain: Double = ringCount > 4.0
+            ? max(0.78, min(1.25, (dstLumSum / ringCount) / max(1.0, srcLumSum / ringCount)))
+            : 1.0
+        let lightStrength = clampedParams.lightingBlendStrength > 0.01 ? clampedParams.lightingBlendStrength : 0.45
+        let gain = 1.0 + (rawGain - 1.0) * lightStrength
+
+        let maskSpan = max(1, min(bw, bh))
+        let featherPx = max(2.0, Double(maskSpan) * max(0.06, clampedParams.featherRatio) * 0.55)
+        for ly in 0..<bh {
+            if ly % 32 == 0 { try Task.checkCancellation() }
+            let gy = minY + ly
+            for lx in 0..<bw {
+                let gx = minX + lx
+                guard fullMask[gy * w + gx] else { continue }
+                let t = max(0.0, min(1.0, Double(distField[ly * bw + lx]) / featherPx))
+                let blendAlpha = 0.5 - 0.5 * cos(t * .pi)
+                let sx = max(0, min(w - 1, gx - offsetX))
+                let sy = max(0, min(h - 1, gy - offsetY))
+                let dOff = (gy * w + gx) * 4
+                let sOff = (sy * w + sx) * 4
+                for c in 0..<3 {
+                    let dstV = Double(orig[dOff + c])
+                    let srcV = Double(orig[sOff + c]) * gain
+                    let mixed = dstV * (1.0 - blendAlpha) + srcV * blendAlpha
+                    out[dOff + c] = UInt8(max(0, min(255, Int(round(mixed)))))
+                }
+            }
+        }
+
+        out.withUnsafeBytes { raw in
+            if let base = raw.baseAddress {
+                memcpy(pixels, base, bufCount)
+            }
+        }
+        guard let output = surface.makeImage() else { throw Failure("克隆失败") }
         return UIImage(cgImage: output)
     }
 

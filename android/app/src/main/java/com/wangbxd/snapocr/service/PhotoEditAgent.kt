@@ -110,6 +110,13 @@ internal object PhotoEditAgent {
             val localParams = AgentPolicyStore.latestLocalParams(EvalSceneTag.PHOTO_LOCAL)
             return@withContext repair(source, mask, localParams)
         }
+        if (tool == PhotoTool.CLONE) {
+            requireNotNull(anchor)
+            val localParams = AgentPolicyStore.latestLocalParams(EvalSceneTag.PHOTO_LOCAL)
+            val dx = (x - anchor.x * w).roundToInt()
+            val dy = (y - anchor.y * h).roundToInt()
+            return@withContext softClone(source, mask, dx, dy, localParams)
+        }
         val output = source.copy(Bitmap.Config.ARGB_8888, true)
         val layer = Canvas(mask)
         val brush = Paint().apply {
@@ -173,6 +180,123 @@ internal object PhotoEditAgent {
 
         repairMaskedPixels(pixels, w, h, fullMask, minX, minY, maxX, maxY, clampedParams)
         return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    /** V0.8.4: Exposure-Matched Soft Clone with distance-field cosine feathering & perimeter brightness matching. */
+    suspend fun softClone(
+        source: Bitmap,
+        mask: Bitmap,
+        offsetX: Int,
+        offsetY: Int,
+        params: LocalRenderParams = LocalRenderParams.defaultFor(EvalSceneTag.PHOTO_LOCAL)
+    ): Bitmap {
+        val clampedParams = params.clamped()
+        val w = source.width
+        val h = source.height
+        val orig = IntArray(w * h)
+        val alpha = IntArray(w * h)
+        source.getPixels(orig, 0, w, 0, 0, w, h)
+        mask.getPixels(alpha, 0, w, 0, 0, w, h)
+
+        val fullMask = BooleanArray(w * h)
+        var minX = w
+        var maxX = -1
+        var minY = h
+        var maxY = -1
+        for (y in 0 until h) {
+            val rowOff = y * w
+            for (x in 0 until w) {
+                if ((alpha[rowOff + x] ushr 24) > 0) {
+                    fullMask[rowOff + x] = true
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        val output = source.copy(Bitmap.Config.ARGB_8888, true)
+        if (maxX < minX || maxY < minY) return output
+
+        val bw = maxX - minX + 1
+        val bh = maxY - minY + 1
+        val distField = IntArray(bw * bh)
+        val inf = bw + bh + 10
+        for (ly in 0 until bh) {
+            val gy = minY + ly
+            for (lx in 0 until bw) {
+                val gx = minX + lx
+                val idx = ly * bw + lx
+                if (!fullMask[gy * w + gx]) {
+                    distField[idx] = 0
+                } else {
+                    val up = if (ly > 0) distField[(ly - 1) * bw + lx] + 1 else 1
+                    val left = if (lx > 0) distField[ly * bw + (lx - 1)] + 1 else 1
+                    distField[idx] = min(inf, min(up, left))
+                }
+            }
+        }
+        for (ly in bh - 1 downTo 0) {
+            val gy = minY + ly
+            for (lx in bw - 1 downTo 0) {
+                val gx = minX + lx
+                val idx = ly * bw + lx
+                if (!fullMask[gy * w + gx]) continue
+                val down = if (ly + 1 < bh) distField[(ly + 1) * bw + lx] + 1 else 1
+                val right = if (lx + 1 < bw) distField[ly * bw + (lx + 1)] + 1 else 1
+                distField[idx] = min(distField[idx], min(down, right))
+            }
+        }
+
+        val ringPad = clampedParams.bgSampleMarginPx.coerceIn(4, 14)
+        val rMinX = (minX - ringPad).coerceAtLeast(0)
+        val rMaxX = (maxX + ringPad).coerceAtMost(w - 1)
+        val rMinY = (minY - ringPad).coerceAtLeast(0)
+        val rMaxY = (maxY + ringPad).coerceAtMost(h - 1)
+        var dstLumSum = 0.0
+        var srcLumSum = 0.0
+        var ringCount = 0.0
+        for (gy in rMinY..rMaxY) {
+            for (gx in rMinX..rMaxX) {
+                if (fullMask[gy * w + gx]) continue
+                val sx = (gx - offsetX).coerceIn(0, w - 1)
+                val sy = (gy - offsetY).coerceIn(0, h - 1)
+                val dp = orig[gy * w + gx]
+                val sp = orig[sy * w + sx]
+                dstLumSum += 0.299 * ((dp ushr 16) and 255) + 0.587 * ((dp ushr 8) and 255) + 0.114 * (dp and 255)
+                srcLumSum += 0.299 * ((sp ushr 16) and 255) + 0.587 * ((sp ushr 8) and 255) + 0.114 * (sp and 255)
+                ringCount += 1.0
+            }
+        }
+        val rawGain = if (ringCount > 4.0) {
+            ((dstLumSum / ringCount) / (srcLumSum / ringCount).coerceAtLeast(1.0)).coerceIn(0.78, 1.25)
+        } else 1.0
+        val lightStrength = if (clampedParams.lightingBlendStrength > 0.01) clampedParams.lightingBlendStrength else 0.45
+        val gain = 1.0 + (rawGain - 1.0) * lightStrength
+
+        val out = orig.copyOf()
+        val maskSpan = min(bw, bh).coerceAtLeast(1)
+        val featherPx = (maskSpan.toDouble() * clampedParams.featherRatio.coerceAtLeast(0.06) * 0.55).coerceAtLeast(2.0)
+        for (ly in 0 until bh) {
+            if (ly % 32 == 0) currentCoroutineContext().ensureActive()
+            val gy = minY + ly
+            for (lx in 0 until bw) {
+                val gx = minX + lx
+                if (!fullMask[gy * w + gx]) continue
+                val t = (distField[ly * bw + lx].toDouble() / featherPx).coerceIn(0.0, 1.0)
+                val blendAlpha = 0.5 - 0.5 * cos(t * PI)
+                val sx = (gx - offsetX).coerceIn(0, w - 1)
+                val sy = (gy - offsetY).coerceIn(0, h - 1)
+                val dp = orig[gy * w + gx]
+                val sp = orig[sy * w + sx]
+                val r = (((dp ushr 16) and 255) * (1.0 - blendAlpha) + ((sp ushr 16) and 255) * gain * blendAlpha).roundToInt().coerceIn(0, 255)
+                val g = (((dp ushr 8) and 255) * (1.0 - blendAlpha) + ((sp ushr 8) and 255) * gain * blendAlpha).roundToInt().coerceIn(0, 255)
+                val b = ((dp and 255) * (1.0 - blendAlpha) + (sp and 255) * gain * blendAlpha).roundToInt().coerceIn(0, 255)
+                out[gy * w + gx] = (dp and (0xFF shl 24)) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        output.setPixels(out, 0, w, 0, 0, w, h)
+        return output
     }
 
     suspend fun repairRectInPixels(

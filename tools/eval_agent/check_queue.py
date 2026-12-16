@@ -14,7 +14,7 @@ import pg8000.native
 
 from auto_tune import database_ssl_context, parse_db_url
 
-EXPECTED_LEARNING_SCENES = 12
+EXPECTED_LEARNING_SCENES = 13
 STALE_DRAFT_DAYS = 7
 
 
@@ -238,6 +238,11 @@ def run_check(db: Any, health_report: bool = False, summary_path: str = "") -> d
         )[0][0]
         if not ocr_post_exists:
             raise RuntimeError("Missing ocr_post learning slot in snapocr_learning")
+        doc_scan_exists = db.run(
+            "select exists(select 1 from public.snapocr_learning where scene = 'doc_scan' and agent = 'photo')"
+        )[0][0]
+        if not doc_scan_exists:
+            raise RuntimeError("Missing doc_scan learning slot in snapocr_learning")
 
         result: dict[str, Any] = {"verified": True, "learning_count": learning_count}
         if health_report:

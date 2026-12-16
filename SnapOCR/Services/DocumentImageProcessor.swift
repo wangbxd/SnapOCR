@@ -22,18 +22,19 @@ enum DocumentImageProcessor {
     static func detectQuad(in image: UIImage) async -> NormalizedQuad? {
         let upright = image.normalizedUpImage()
         guard let cgImage = upright.cgImage else { return nil }
+        let docParams = AgentPolicyStore.currentDocParamsSnapshot()
         return await Task.detached(priority: .userInitiated) { () -> NormalizedQuad? in
             let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
             let segmentation = VNDetectDocumentSegmentationRequest()
             if (try? handler.perform([segmentation])) != nil,
                let observation = segmentation.results?.first,
-               observation.confidence >= 0.5,
+               observation.confidence >= Float(docParams.edgeMinConfidence),
                let detected = DocumentImageProcessor.quad(from: observation) {
                 return detected
             }
             let rectangles = VNDetectRectanglesRequest()
             rectangles.maximumObservations = 1
-            rectangles.minimumConfidence = 0.55
+            rectangles.minimumConfidence = Float(docParams.rectMinConfidence)
             rectangles.minimumSize = 0.2
             rectangles.minimumAspectRatio = 0.3
             rectangles.quadratureTolerance = 30
@@ -88,6 +89,7 @@ enum DocumentImageProcessor {
 
     static func applyFilter(_ mode: DocumentFilterMode, to image: UIImage) -> UIImage {
         guard mode != .original, let cgImage = image.cgImage else { return image }
+        let docParams = AgentPolicyStore.currentDocParamsSnapshot()
         let input = CIImage(cgImage: cgImage)
         var current = input
 
@@ -97,25 +99,25 @@ enum DocumentImageProcessor {
         case .enhance:
             let exposure = CIFilter.exposureAdjust()
             exposure.inputImage = current
-            exposure.ev = 0.22
+            exposure.ev = Float(docParams.enhanceEv)
             current = exposure.outputImage ?? current
 
             let shadows = CIFilter.highlightShadowAdjust()
             shadows.inputImage = current
-            shadows.shadowAmount = 0.7
+            shadows.shadowAmount = Float(docParams.enhanceShadow)
             shadows.highlightAmount = 1.0
             current = shadows.outputImage ?? current
 
             let controls = CIFilter.colorControls()
             controls.inputImage = current
-            controls.contrast = 1.16
+            controls.contrast = Float(docParams.enhanceContrast)
             controls.brightness = 0.02
             controls.saturation = 0.9
             current = controls.outputImage ?? current
 
             let sharpen = CIFilter.sharpenLuminance()
             sharpen.inputImage = current
-            sharpen.sharpness = 0.45
+            sharpen.sharpness = Float(docParams.enhanceSharpness)
             current = sharpen.outputImage ?? current
         case .blackAndWhite:
             let shadows = CIFilter.highlightShadowAdjust()
@@ -127,13 +129,13 @@ enum DocumentImageProcessor {
             let controls = CIFilter.colorControls()
             controls.inputImage = current
             controls.saturation = 0
-            controls.brightness = 0.10
-            controls.contrast = 2.1
+            controls.brightness = Float(docParams.bwBrightness)
+            controls.contrast = Float(docParams.bwContrast)
             current = controls.outputImage ?? current
 
             let sharpen = CIFilter.sharpenLuminance()
             sharpen.inputImage = current
-            sharpen.sharpness = 0.6
+            sharpen.sharpness = Float(docParams.bwSharpness)
             current = sharpen.outputImage ?? current
         case .grayscale:
             let controls = CIFilter.colorControls()

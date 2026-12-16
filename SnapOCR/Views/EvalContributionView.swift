@@ -171,7 +171,9 @@ struct EvalContributionSheet: View {
                             HStack(spacing: 6) {
                                 ForEach(sceneTag == .ocrPost
                                         ? ["误删正常字", "行尾多出伪字", "散碎字漏过滤", "场景识别错了"]
-                                        : ["多余线条/残影", "误改主体", "背景畸变", "构图变形", "色彩异常", "边缘不自然"], id: \.self) { tag in
+                                        : (sceneTag == .docScan
+                                           ? ["切边不准", "增强发灰", "黑白字迹太淡", "清晰度误报", "反光漏报"]
+                                           : ["多余线条/残影", "误改主体", "背景畸变", "构图变形", "色彩异常", "边缘不自然"]), id: \.self) { tag in
                                     let active = selectedIssueTags.contains(tag)
                                     Button {
                                         if active { selectedIssueTags.remove(tag) } else { selectedIssueTags.insert(tag) }

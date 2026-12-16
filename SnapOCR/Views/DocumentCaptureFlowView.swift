@@ -431,10 +431,11 @@ struct DocumentCaptureFlowView: View {
         let overRatio = Double(brightCount) / Double(max(1, total))
         let underRatio = Double(darkCount) / Double(max(1, total))
 
+        let docParams = AgentPolicyStore.currentDocParamsSnapshot()
         var issues: [String] = []
-        if lapVar < 85 { issues.append("画面偏模糊/可能失焦") }
-        if overRatio > 0.42 && meanBright > 225 { issues.append("存在明显反光/过曝") }
-        if underRatio > 0.55 || meanBright < 55 { issues.append("光线偏暗") }
+        if lapVar < docParams.blurLaplacianThreshold { issues.append("画面偏模糊/可能失焦") }
+        if overRatio > docParams.overexposedRatioThreshold && meanBright > 215 { issues.append("存在明显反光/过曝") }
+        if underRatio > 0.55 || meanBright < docParams.darkLumaThreshold { issues.append("光线偏暗") }
         return issues.isEmpty ? nil : issues.joined(separator: "、")
     }
 
