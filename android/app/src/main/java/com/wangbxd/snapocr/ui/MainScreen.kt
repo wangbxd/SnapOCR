@@ -269,7 +269,7 @@ fun MainScreen(
             try {
                 val result = if (local) {
                     try {
-                        val rendered = ImageTextEditor.replaceTextLocal(source, edit.block, edit.newText, edit.style)
+                        val rendered = ImageTextEditor.replaceTextLocal(source, edit.block, edit.newText, edit.style, scene = edit.scene)
                         if (edit.useAIFallback && edit.newText != edit.block.currentText) {
                             val preview = cropTargetPreview(rendered, edit.block)
                             val verified = try {

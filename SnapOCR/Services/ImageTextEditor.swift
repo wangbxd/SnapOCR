@@ -47,12 +47,19 @@ protocol ImageTextEditorProtocol {
 // MARK: - Local Offline Image Text Editor (Per-pixel Bilinear Synthesis + Grain Matching)
 
 struct LocalImageTextEditor: ImageTextEditorProtocol {
+    var scene: EvalSceneTag = .document
+    var localParamsOverride: LocalRenderParams? = nil
+
     func replaceText(
         in image: UIImage,
         target: RecognizedTextBlock,
         newText: String,
         style: TextReplacementStyle
     ) async throws -> UIImage {
+        let localParams = (localParamsOverride ?? (await MainActor.run {
+            AgentPolicyStore.shared.localParams(for: scene)
+        })).clamped()
+
         let uprightImage = image.normalizedUpImage()
         guard let cgImage = uprightImage.cgImage else {
             throw ImageTextEditError.invalidImage
@@ -106,11 +113,13 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
         let patchW = maxX - minX + 1
         let patchH = maxY - minY + 1
 
-        // 1. Sample 1D perimeter strips (averaged over a 3px outer band) to preserve glare & local gradients
-        let topBandY = max(0, minY - 3)
-        let bottomBandY = min(pixelHeight - 1, maxY + 3)
-        let leftBandX = max(0, minX - 3)
-        let rightBandX = min(pixelWidth - 1, maxX + 3)
+        // 1. Sample 1D perimeter strips (margin driven by LocalRenderParams) to preserve glare & local gradients
+        let sampleMargin = localParams.bgSampleMarginPx
+        let bandRadius = max(2, min(4, sampleMargin / 2))
+        let topBandY = max(0, minY - sampleMargin)
+        let bottomBandY = min(pixelHeight - 1, maxY + sampleMargin)
+        let leftBandX = max(0, minX - sampleMargin)
+        let rightBandX = min(pixelWidth - 1, maxX + sampleMargin)
 
         var topStrip = [RGBColor](repeating: RGBColor(r: 128, g: 128, b: 128), count: patchW)
         var bottomStrip = [RGBColor](repeating: RGBColor(r: 128, g: 128, b: 128), count: patchW)
@@ -119,13 +128,13 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
 
         for i in 0..<patchW {
             let x = minX + i
-            topStrip[i] = sampleVerticalBand(pixelData: pixelData, width: pixelWidth, height: pixelHeight, bytesPerRow: bytesPerRow, x: x, centerY: topBandY, radius: 2)
-            bottomStrip[i] = sampleVerticalBand(pixelData: pixelData, width: pixelWidth, height: pixelHeight, bytesPerRow: bytesPerRow, x: x, centerY: bottomBandY, radius: 2)
+            topStrip[i] = sampleVerticalBand(pixelData: pixelData, width: pixelWidth, height: pixelHeight, bytesPerRow: bytesPerRow, x: x, centerY: topBandY, radius: bandRadius)
+            bottomStrip[i] = sampleVerticalBand(pixelData: pixelData, width: pixelWidth, height: pixelHeight, bytesPerRow: bytesPerRow, x: x, centerY: bottomBandY, radius: bandRadius)
         }
         for j in 0..<patchH {
             let y = minY + j
-            leftStrip[j] = sampleHorizontalBand(pixelData: pixelData, width: pixelWidth, height: pixelHeight, bytesPerRow: bytesPerRow, centerX: leftBandX, y: y, radius: 2)
-            rightStrip[j] = sampleHorizontalBand(pixelData: pixelData, width: pixelWidth, height: pixelHeight, bytesPerRow: bytesPerRow, centerX: rightBandX, y: y, radius: 2)
+            leftStrip[j] = sampleHorizontalBand(pixelData: pixelData, width: pixelWidth, height: pixelHeight, bytesPerRow: bytesPerRow, centerX: leftBandX, y: y, radius: bandRadius)
+            rightStrip[j] = sampleHorizontalBand(pixelData: pixelData, width: pixelWidth, height: pixelHeight, bytesPerRow: bytesPerRow, centerX: rightBandX, y: y, radius: bandRadius)
         }
 
         // Smooth strips slightly (box blur radius 3) so stray dust/pixels don't create vertical streaks
@@ -177,53 +186,70 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
         }
         let finalTextColor = style.customColor ?? foreground.uiColor
 
-        // 3. Per-pixel bilinear background synthesis + real grain matching + cosine feathered edges
-        let featherX = max(4.0, min(CGFloat(patchW) * 0.18, rawRect.height * 0.25))
-        let featherY = max(3.0, min(CGFloat(patchH) * 0.25, rawRect.height * 0.22))
+        // 3. Background erase: use ROI PatchMatch on complex textured backgrounds, otherwise per-pixel bilinear synthesis
+        let borderStdDev = estimateBorderColorStdDev(of: topStrip + bottomStrip + leftStrip + rightStrip, mean: avgBg)
+        let usePatchMatchErase = (scene == .curvedPack || scene == .signage || scene == .embossed) && borderStdDev > 18.0
+        if usePatchMatchErase {
+            try PhotoEditAgent.repairRectInBuffer(
+                pixels: &pixelData,
+                width: pixelWidth,
+                height: pixelHeight,
+                minX: minX,
+                minY: minY,
+                maxX: maxX,
+                maxY: maxY,
+                params: localParams
+            )
+        } else {
+            let featherRatio = CGFloat(max(0.02, localParams.featherRatio))
+            let featherX = max(4.0, min(CGFloat(patchW) * featherRatio, rawRect.height * 0.25))
+            let featherY = max(3.0, min(CGFloat(patchH) * min(0.35, featherRatio * 1.25), rawRect.height * 0.22))
+            let grainStrength = CGFloat(localParams.noiseMatchStrength)
 
-        for j in 0..<patchH {
-            let y = minY + j
-            let ty = CGFloat(j) / CGFloat(max(1, patchH - 1))
-            let distY = min(CGFloat(j), CGFloat(patchH - 1 - j))
-            let alphaY = cosineRamp(distY / featherY)
+            for j in 0..<patchH {
+                let y = minY + j
+                let ty = CGFloat(j) / CGFloat(max(1, patchH - 1))
+                let distY = min(CGFloat(j), CGFloat(patchH - 1 - j))
+                let alphaY = cosineRamp(distY / featherY)
 
-            for i in 0..<patchW {
-                let x = minX + i
-                let tx = CGFloat(i) / CGFloat(max(1, patchW - 1))
-                let distX = min(CGFloat(i), CGFloat(patchW - 1 - i))
-                let alphaX = cosineRamp(distX / featherX)
+                for i in 0..<patchW {
+                    let x = minX + i
+                    let tx = CGFloat(i) / CGFloat(max(1, patchW - 1))
+                    let distX = min(CGFloat(i), CGFloat(patchW - 1 - i))
+                    let alphaX = cosineRamp(distX / featherX)
 
-                // Smooth perimeter alpha eliminates hard rectangular seams
-                let blendAlpha = alphaX * alphaY
+                    // Smooth perimeter alpha eliminates hard rectangular seams
+                    let blendAlpha = alphaX * alphaY
 
-                // Vertical interpolation (preserves horizontal glare & lighting changes)
-                let vert = RGBColor.lerp(topStrip[i], bottomStrip[i], t: ty)
-                // Horizontal interpolation (matches left/right edges smoothly)
-                let horiz = RGBColor.lerp(leftStrip[j], rightStrip[j], t: tx)
+                    // Vertical interpolation (preserves horizontal glare & lighting changes)
+                    let vert = RGBColor.lerp(topStrip[i], bottomStrip[i], t: ty)
+                    // Horizontal interpolation (matches left/right edges smoothly)
+                    let horiz = RGBColor.lerp(leftStrip[j], rightStrip[j], t: tx)
 
-                // Weight horizontal influence higher near left/right ends, vertical dominant in middle
-                let edgeProximityX = max(0, 1.0 - min(distX, rawRect.height) / max(1.0, rawRect.height))
-                let horizWeight = 0.55 * edgeProximityX
-                var synth = RGBColor.lerp(vert, horiz, t: horizWeight)
+                    // Weight horizontal influence higher near left/right ends, vertical dominant in middle
+                    let edgeProximityX = max(0, 1.0 - min(distX, rawRect.height) / max(1.0, rawRect.height))
+                    let horizWeight = 0.55 * edgeProximityX
+                    var synth = RGBColor.lerp(vert, horiz, t: horizWeight)
 
-                // Inject matching subtle camera luminance grain so patch never looks flat/plastic
-                if noiseSigma > 0.4 {
-                    let grain = deterministicNoise(x: x, y: y) * noiseSigma * 0.75
-                    synth = RGBColor(
-                        r: clampByte(synth.r + grain),
-                        g: clampByte(synth.g + grain),
-                        b: clampByte(synth.b + grain)
-                    )
+                    // Inject matching subtle camera luminance grain so patch never looks flat/plastic
+                    if noiseSigma > 0.4 && grainStrength > 0.01 {
+                        let grain = deterministicNoise(x: x, y: y) * noiseSigma * grainStrength
+                        synth = RGBColor(
+                            r: clampByte(synth.r + grain),
+                            g: clampByte(synth.g + grain),
+                            b: clampByte(synth.b + grain)
+                        )
+                    }
+
+                    let offset = y * bytesPerRow + x * 4
+                    let origR = CGFloat(pixelData[offset])
+                    let origG = CGFloat(pixelData[offset + 1])
+                    let origB = CGFloat(pixelData[offset + 2])
+
+                    pixelData[offset] = UInt8(clampByte(origR * (1.0 - blendAlpha) + synth.r * blendAlpha))
+                    pixelData[offset + 1] = UInt8(clampByte(origG * (1.0 - blendAlpha) + synth.g * blendAlpha))
+                    pixelData[offset + 2] = UInt8(clampByte(origB * (1.0 - blendAlpha) + synth.b * blendAlpha))
                 }
-
-                let offset = y * bytesPerRow + x * 4
-                let origR = CGFloat(pixelData[offset])
-                let origG = CGFloat(pixelData[offset + 1])
-                let origB = CGFloat(pixelData[offset + 2])
-
-                pixelData[offset] = UInt8(clampByte(origR * (1.0 - blendAlpha) + synth.r * blendAlpha))
-                pixelData[offset + 1] = UInt8(clampByte(origG * (1.0 - blendAlpha) + synth.g * blendAlpha))
-                pixelData[offset + 2] = UInt8(clampByte(origB * (1.0 - blendAlpha) + synth.b * blendAlpha))
             }
         }
 
@@ -243,7 +269,7 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
 
             guard !textToDraw.isEmpty else { return }
 
-            let baseFontSize = max(10.0, rawRect.height * 0.84)
+            let baseFontSize = max(10.0, rawRect.height * 0.84 * CGFloat(localParams.fontScaleBias))
             var fontSize = baseFontSize * style.fontSizeScale
             var font = style.fontFamily.uiFont(ofSize: fontSize, weight: style.fontWeight.uiFontWeight)
 
@@ -371,8 +397,11 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
             }
 
             let blendedPatch: UIImage
-            if style.blendSoftness > 0.05 {
-                let blurRadius = style.blendSoftness * max(0.5, min(2.4, rawRect.height * 0.022))
+            let softnessFactor = max(0.0, style.blendSoftness / 0.35)
+            let policyBlur = CGFloat(localParams.softBlurRadius) * softnessFactor
+            let legacyBlur = style.blendSoftness > 0.05 ? style.blendSoftness * max(0.5, min(2.4, rawRect.height * 0.022)) : 0
+            let blurRadius = style.blendSoftness <= 0.01 ? 0 : max(policyBlur, legacyBlur * 0.65)
+            if blurRadius > 0.05 {
                 blendedPatch = applySubtleBlur(to: textPatch, radius: blurRadius) ?? textPatch
             } else {
                 blendedPatch = textPatch
@@ -380,22 +409,45 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
 
             // Apply auto-detected tilt + manual rotation + italic skew around text center
             let totalAngle = target.rotationAngle + (style.rotationDegrees * .pi / 180.0)
-            let cgCtx = ctx.cgContext
-            cgCtx.saveGState()
-            cgCtx.translateBy(x: anchorX, y: anchorY)
-            if abs(totalAngle) > 0.002 {
-                cgCtx.rotate(by: totalAngle)
+            let lightingStrength = localParams.lightingBlendStrength
+            if lightingStrength > 0.01,
+               let litLayer = renderLightingModulatedTextLayer(
+                patch: blendedPatch,
+                patchSize: patchSize,
+                anchorX: anchorX,
+                anchorY: anchorY,
+                totalAngle: totalAngle,
+                italicSkew: style.italicSkew,
+                healedPixels: pixelData,
+                imageWidth: pixelWidth,
+                imageHeight: pixelHeight,
+                rawBoxHeight: rawRect.height,
+                lightingStrength: lightingStrength,
+                colorSpace: colorSpace
+               ) {
+                litLayer.image.draw(
+                    at: litLayer.origin,
+                    blendMode: .normal,
+                    alpha: style.textOpacity
+                )
+            } else {
+                let cgCtx = ctx.cgContext
+                cgCtx.saveGState()
+                cgCtx.translateBy(x: anchorX, y: anchorY)
+                if abs(totalAngle) > 0.002 {
+                    cgCtx.rotate(by: totalAngle)
+                }
+                if abs(style.italicSkew) > 0.01 {
+                    let shear = CGAffineTransform(a: 1, b: 0, c: -style.italicSkew, d: 1, tx: 0, ty: 0)
+                    cgCtx.concatenate(shear)
+                }
+                blendedPatch.draw(
+                    at: CGPoint(x: -patchSize.width * 0.5, y: -patchSize.height * 0.5),
+                    blendMode: .normal,
+                    alpha: style.textOpacity
+                )
+                cgCtx.restoreGState()
             }
-            if abs(style.italicSkew) > 0.01 {
-                let shear = CGAffineTransform(a: 1, b: 0, c: -style.italicSkew, d: 1, tx: 0, ty: 0)
-                cgCtx.concatenate(shear)
-            }
-            blendedPatch.draw(
-                at: CGPoint(x: -patchSize.width * 0.5, y: -patchSize.height * 0.5),
-                blendMode: .normal,
-                alpha: style.textOpacity
-            )
-            cgCtx.restoreGState()
         }
 
         if let outputCG = finalImage.cgImage {
@@ -774,6 +826,143 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
         let height = glyphs.first?.height ?? 24
         let stroke = ring.map { (fill: $0.fill, color: $0.color, width: min(5, max(0.5, CGFloat($0.width) / CGFloat($0.count) * 65 / max(8, height)))) }
         return (weight, skew, stroke)
+    }
+
+    private func estimateBorderColorStdDev(of colors: [RGBColor], mean: RGBColor) -> CGFloat {
+        guard !colors.isEmpty else { return 0 }
+        var sumSq: CGFloat = 0
+        for c in colors {
+            let dr = c.r - mean.r
+            let dg = c.g - mean.g
+            let db = c.b - mean.b
+            sumSq += (dr * dr + dg * dg + db * db) / 3.0
+        }
+        return sqrt(sumSq / CGFloat(colors.count))
+    }
+
+    /// Low-frequency illumination gradient modulation to eliminate "floating sticker" artifacts on local text edits.
+    private func renderLightingModulatedTextLayer(
+        patch: UIImage,
+        patchSize: CGSize,
+        anchorX: CGFloat,
+        anchorY: CGFloat,
+        totalAngle: CGFloat,
+        italicSkew: CGFloat,
+        healedPixels: [UInt8],
+        imageWidth: Int,
+        imageHeight: Int,
+        rawBoxHeight: CGFloat,
+        lightingStrength: Double,
+        colorSpace: CGColorSpace
+    ) -> (image: UIImage, origin: CGPoint)? {
+        let diag = hypot(patchSize.width, patchSize.height) * 0.6 + 8.0
+        let minX = max(0, Int(floor(anchorX - diag)))
+        let maxX = min(imageWidth - 1, Int(ceil(anchorX + diag)))
+        let minY = max(0, Int(floor(anchorY - diag)))
+        let maxY = min(imageHeight - 1, Int(ceil(anchorY + diag)))
+        let lw = maxX - minX + 1
+        let lh = maxY - minY + 1
+        guard lw > 0, lh > 0 else { return nil }
+
+        let rowBytes = lw * 4
+        var textPixels = [UInt8](repeating: 0, count: lh * rowBytes)
+        guard let textCtx = CGContext(
+            data: &textPixels,
+            width: lw,
+            height: lh,
+            bitsPerComponent: 8,
+            bytesPerRow: rowBytes,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ), let patchCG = patch.cgImage else {
+            return nil
+        }
+
+        // CoreGraphics context has bottom-left origin; flip to top-left to match UIKit coordinates
+        textCtx.translateBy(x: 0, y: CGFloat(lh))
+        textCtx.scaleBy(x: 1, y: -1)
+        textCtx.translateBy(x: anchorX - CGFloat(minX), y: anchorY - CGFloat(minY))
+        if abs(totalAngle) > 0.002 {
+            textCtx.rotate(by: totalAngle)
+        }
+        if abs(italicSkew) > 0.01 {
+            let shear = CGAffineTransform(a: 1, b: 0, c: -italicSkew, d: 1, tx: 0, ty: 0)
+            textCtx.concatenate(shear)
+        }
+        // Flip patchCG back upright inside flipped CTM
+        textCtx.translateBy(x: 0, y: patchSize.height * 0.5)
+        textCtx.scaleBy(x: 1, y: -1)
+        textCtx.draw(patchCG, in: CGRect(x: -patchSize.width * 0.5, y: 0, width: patchSize.width, height: patchSize.height))
+
+        // Extract healed background luminance in [minX...maxX, minY...maxY]
+        var lum = [Double](repeating: 0, count: lw * lh)
+        for y in 0..<lh {
+            let gy = minY + y
+            let dstRow = y * lw
+            let srcRow = gy * imageWidth
+            for x in 0..<lw {
+                let off = (srcRow + minX + x) * 4
+                lum[dstRow + x] = 0.299 * Double(healedPixels[off]) + 0.587 * Double(healedPixels[off + 1]) + 0.114 * Double(healedPixels[off + 2])
+            }
+        }
+
+        // Separable box blur (O(lw * lh)) to obtain low-frequency illumination map L(x, y)
+        let radius = max(4, min(48, Int(round(rawBoxHeight / 5.0))))
+        var horiz = [Double](repeating: 0, count: lw * lh)
+        for y in 0..<lh {
+            let row = y * lw
+            var acc = 0.0
+            for k in -radius...radius {
+                acc += lum[row + max(0, min(lw - 1, k))]
+            }
+            let denom = Double(2 * radius + 1)
+            horiz[row] = acc / denom
+            for x in 1..<lw {
+                let addIdx = min(lw - 1, x + radius)
+                let remIdx = max(0, x - radius - 1)
+                acc += lum[row + addIdx] - lum[row + remIdx]
+                horiz[row + x] = acc / denom
+            }
+        }
+
+        var smoothLum = [Double](repeating: 0, count: lw * lh)
+        var lumSum = 0.0
+        for x in 0..<lw {
+            var acc = 0.0
+            for k in -radius...radius {
+                acc += horiz[max(0, min(lh - 1, k)) * lw + x]
+            }
+            let denom = Double(2 * radius + 1)
+            let v0 = acc / denom
+            smoothLum[x] = v0
+            lumSum += v0
+            for y in 1..<lh {
+                let addRow = min(lh - 1, y + radius)
+                let remRow = max(0, y - radius - 1)
+                acc += horiz[addRow * lw + x] - horiz[remRow * lw + x]
+                let v = acc / denom
+                smoothLum[y * lw + x] = v
+                lumSum += v
+            }
+        }
+
+        let meanLum = max(1.0, lumSum / Double(lw * lh))
+        let strength = max(0.0, min(1.0, lightingStrength))
+
+        for i in 0..<(lw * lh) {
+            let off = i * 4
+            let a = textPixels[off + 3]
+            if a == 0 { continue }
+            let factor = max(0.72, min(1.28, smoothLum[i] / meanLum))
+            let blend = 1.0 + (factor - 1.0) * strength
+            let maxChannel = Double(a) // premultiplied alpha invariant: R,G,B <= A
+            textPixels[off] = UInt8(max(0.0, min(maxChannel, round(Double(textPixels[off]) * blend))))
+            textPixels[off + 1] = UInt8(max(0.0, min(maxChannel, round(Double(textPixels[off + 1]) * blend))))
+            textPixels[off + 2] = UInt8(max(0.0, min(maxChannel, round(Double(textPixels[off + 2]) * blend))))
+        }
+
+        guard let outCG = textCtx.makeImage() else { return nil }
+        return (UIImage(cgImage: outCG, scale: 1.0, orientation: .up), CGPoint(x: CGFloat(minX), y: CGFloat(minY)))
     }
 
     private func contrastFallbackColor(for background: RGBColor) -> RGBColor {

@@ -223,6 +223,7 @@ struct TextEditSheet: View {
 
     private var styleChangeToken: String {
         [
+            textScene.rawValue,
             "\(autoMatchStyle)", "\(onlyReplaceChangedPart)", "\(fontSizeScale)",
             fontWeight.rawValue, fontFamily.rawValue, alignment.rawValue,
             "\(letterSpacing)", "\(rotationDegrees)", "\(italicSkew)",
@@ -721,7 +722,7 @@ struct TextEditSheet: View {
         previewTask = Task {
             defer { isPreparingLocal = false }
             do {
-                let image = try await LocalImageTextEditor().replaceText(
+                let image = try await LocalImageTextEditor(scene: textScene).replaceText(
                     in: sourceImage, target: block, newText: text, style: style
                 )
                 try Task.checkCancellation()
@@ -1353,6 +1354,7 @@ struct TextEditSheet: View {
         let styleSnapshot = currentStyle
         let baseImg = sourceImage
         let targetBlock = block
+        let sceneSnapshot = textScene
 
         previewTask = Task {
             try? await Task.sleep(nanoseconds: 90_000_000)
@@ -1362,7 +1364,7 @@ struct TextEditSheet: View {
                 isRenderingPreview = true
             }
 
-            let editor = LocalImageTextEditor()
+            let editor = LocalImageTextEditor(scene: sceneSnapshot)
             if let rendered = try? await editor.replaceText(
                 in: baseImg,
                 target: targetBlock,

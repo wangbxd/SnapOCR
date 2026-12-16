@@ -177,7 +177,8 @@ enum PhotoEditAgent {
         }
         try Task.checkCancellation()
         if tool == .heal || tool == .text {
-            return try repair(cg, mask: mask)
+            let localParams = await MainActor.run { AgentPolicyStore.shared.localParams(for: .photoLocal) }
+            return try repair(cg, mask: mask, params: localParams)
         }
         let layer = PhotoSelection.render(size) { ctx in
             if tool == .clone, let anchor {
@@ -199,12 +200,13 @@ enum PhotoEditAgent {
         }
     }
 
-    // Interpolate across each masked run. Shorter spans receive more weight at crossings.
-    private static func repair(_ image: CGImage, mask: UIImage) throws -> UIImage {
+    // ROI Masked PatchMatch texture synthesis with span-interpolation seed, cosine feathering and grain matching.
+    static func repair(_ image: CGImage, mask: UIImage, params: LocalRenderParams = .defaultParams(for: .photoLocal)) throws -> UIImage {
+        let clampedParams = params.clamped()
         let w = image.width, h = image.height
         let rect = CGRect(x: 0, y: 0, width: w, height: h)
         func bitmap(_ input: CGImage) throws -> CGContext {
-            guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4,
+            guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
             else { throw Failure("图片过大") }
             ctx.draw(input, in: rect)
@@ -215,34 +217,541 @@ enum PhotoEditAgent {
         guard let pixels = surface.data?.assumingMemoryBound(to: UInt8.self),
               let alpha = stencil.data?.assumingMemoryBound(to: UInt8.self) else { throw Failure("读取失败") }
         defer { withExtendedLifetime(stencil) {} }
-        var spans = [Int32](repeating: 0, count: w*h)
+
+        var fullMask = [Bool](repeating: false, count: w * h)
+        var minX = w, maxX = -1, minY = h, maxY = -1
+        for y in 0..<h {
+            let rowOff = y * w
+            for x in 0..<w {
+                if alpha[(rowOff + x) * 4 + 3] > 0 {
+                    fullMask[rowOff + x] = true
+                    if x < minX { minX = x }
+                    if x > maxX { maxX = x }
+                    if y < minY { minY = y }
+                    if y > maxY { maxY = y }
+                }
+            }
+        }
+        guard maxX >= minX, maxY >= minY else {
+            return UIImage(cgImage: image)
+        }
+
+        let bufCount = w * h * 4
+        var buffer = [UInt8](UnsafeBufferPointer(start: pixels, count: bufCount))
+        try repairMaskedBuffer(
+            pixels: &buffer,
+            width: w,
+            height: h,
+            mask: fullMask,
+            maskBounds: (minX, minY, maxX, maxY),
+            params: clampedParams
+        )
+        buffer.withUnsafeBytes { raw in
+            if let base = raw.baseAddress {
+                memcpy(pixels, base, bufCount)
+            }
+        }
+        guard let output = surface.makeImage() else { throw Failure("修复失败") }
+        return UIImage(cgImage: output)
+    }
+
+    /// In-place ROI Masked PatchMatch for rectangular erase regions (used by LocalImageTextEditor on complex textures).
+    static func repairRectInBuffer(
+        pixels: inout [UInt8],
+        width: Int,
+        height: Int,
+        minX: Int,
+        minY: Int,
+        maxX: Int,
+        maxY: Int,
+        params: LocalRenderParams
+    ) throws {
+        let clampedMinX = max(0, min(width - 1, minX))
+        let clampedMaxX = max(clampedMinX, min(width - 1, maxX))
+        let clampedMinY = max(0, min(height - 1, minY))
+        let clampedMaxY = max(clampedMinY, min(height - 1, maxY))
+        var mask = [Bool](repeating: false, count: width * height)
+        for y in clampedMinY...clampedMaxY {
+            let row = y * width
+            for x in clampedMinX...clampedMaxX {
+                mask[row + x] = true
+            }
+        }
+        try repairMaskedBuffer(
+            pixels: &pixels,
+            width: width,
+            height: height,
+            mask: mask,
+            maskBounds: (clampedMinX, clampedMinY, clampedMaxX, clampedMaxY),
+            params: params.clamped()
+        )
+    }
+
+    private static func repairMaskedBuffer(
+        pixels: inout [UInt8],
+        width: Int,
+        height: Int,
+        mask: [Bool],
+        maskBounds: (minX: Int, minY: Int, maxX: Int, maxY: Int),
+        params: LocalRenderParams
+    ) throws {
+        let pad = max(params.patchSearchRadiusPx, params.patchSizePx * 2)
+        let roiMinX = max(0, maskBounds.minX - pad)
+        let roiMaxX = min(width - 1, maskBounds.maxX + pad)
+        let roiMinY = max(0, maskBounds.minY - pad)
+        let roiMaxY = min(height - 1, maskBounds.maxY + pad)
+        let roiW = roiMaxX - roiMinX + 1
+        let roiH = roiMaxY - roiMinY + 1
+        guard roiW > 0, roiH > 0 else { return }
+
+        let maxWorkEdge = 768
+        let longest = max(roiW, roiH)
+        let scale: Double = longest > maxWorkEdge ? Double(maxWorkEdge) / Double(longest) : 1.0
+        let workW = scale < 1.0 ? max(16, Int(round(Double(roiW) * scale))) : roiW
+        let workH = scale < 1.0 ? max(16, Int(round(Double(roiH) * scale))) : roiH
+
+        var origWork = [UInt8](repeating: 0, count: workW * workH * 4)
+        var workMask = [Bool](repeating: false, count: workW * workH)
+
+        if scale >= 1.0 {
+            for wy in 0..<workH {
+                let sy = roiMinY + wy
+                for wx in 0..<workW {
+                    let sx = roiMinX + wx
+                    let srcIdx = (sy * width + sx) * 4
+                    let dstIdx = (wy * workW + wx) * 4
+                    origWork[dstIdx] = pixels[srcIdx]
+                    origWork[dstIdx + 1] = pixels[srcIdx + 1]
+                    origWork[dstIdx + 2] = pixels[srcIdx + 2]
+                    origWork[dstIdx + 3] = pixels[srcIdx + 3]
+                    workMask[wy * workW + wx] = mask[sy * width + sx]
+                }
+            }
+        } else {
+            let invScaleX = Double(roiW) / Double(workW)
+            let invScaleY = Double(roiH) / Double(workH)
+            for wy in 0..<workH {
+                let fy = Double(wy) * invScaleY
+                let sy0 = min(roiH - 1, Int(fy))
+                let sy1 = min(roiH - 1, sy0 + 1)
+                let dy = fy - Double(sy0)
+                let gy0 = roiMinY + sy0
+                let gy1 = roiMinY + sy1
+                for wx in 0..<workW {
+                    let fx = Double(wx) * invScaleX
+                    let sx0 = min(roiW - 1, Int(fx))
+                    let sx1 = min(roiW - 1, sx0 + 1)
+                    let dx = fx - Double(sx0)
+                    let gx0 = roiMinX + sx0
+                    let gx1 = roiMinX + sx1
+
+                    let i00 = (gy0 * width + gx0) * 4
+                    let i10 = (gy0 * width + gx1) * 4
+                    let i01 = (gy1 * width + gx0) * 4
+                    let i11 = (gy1 * width + gx1) * 4
+                    let dst = (wy * workW + wx) * 4
+                    let w00 = (1.0 - dx) * (1.0 - dy)
+                    let w10 = dx * (1.0 - dy)
+                    let w01 = (1.0 - dx) * dy
+                    let w11 = dx * dy
+                    for c in 0..<4 {
+                        let v = Double(pixels[i00 + c]) * w00 + Double(pixels[i10 + c]) * w10 +
+                                Double(pixels[i01 + c]) * w01 + Double(pixels[i11 + c]) * w11
+                        origWork[dst + c] = UInt8(max(0, min(255, Int(round(v)))))
+                    }
+                    let maskHit = mask[gy0 * width + gx0] || mask[gy0 * width + gx1] ||
+                                  mask[gy1 * width + gx0] || mask[gy1 * width + gx1]
+                    workMask[wy * workW + wx] = maskHit
+                }
+            }
+        }
+
+        // 1. Seed initialization via fast horizontal + vertical span interpolation
+        var canvas = origWork
+        try spanInterpolate(pixels: &canvas, mask: workMask, width: workW, height: workH)
+
+        // 2. Build validSourceMap using 2D prefix sum of workMask
+        let patchSize = params.patchSizePx
+        let half = patchSize / 2
+        var prefix = [Int](repeating: 0, count: (workW + 1) * (workH + 1))
+        for y in 0..<workH {
+            var rowSum = 0
+            let pRow = (y + 1) * (workW + 1)
+            let prevRow = y * (workW + 1)
+            let mRow = y * workW
+            for x in 0..<workW {
+                if workMask[mRow + x] { rowSum += 1 }
+                prefix[pRow + x + 1] = prefix[prevRow + x + 1] + rowSum
+            }
+        }
+
+        var validSourceMap = [Bool](repeating: false, count: workW * workH)
+        var validSources: [Int] = []
+        validSources.reserveCapacity(workW * workH / 2)
+        if workW > patchSize && workH > patchSize {
+            for y in half..<(workH - half) {
+                let y0 = y - half
+                let y1 = y + half + 1
+                let r0 = y0 * (workW + 1)
+                let r1 = y1 * (workW + 1)
+                let rowOff = y * workW
+                for x in half..<(workW - half) {
+                    let x0 = x - half
+                    let x1 = x + half + 1
+                    let maskedCount = prefix[r1 + x1] - prefix[r0 + x1] - prefix[r1 + x0] + prefix[r0 + x0]
+                    if maskedCount == 0 {
+                        let idx = rowOff + x
+                        validSourceMap[idx] = true
+                        validSources.append(idx)
+                    }
+                }
+            }
+        }
+
+        // Compute mask bounding box in work coordinates
+        var wMinX = workW, wMaxX = -1, wMinY = workH, wMaxY = -1
+        for y in 0..<workH {
+            let row = y * workW
+            for x in 0..<workW where workMask[row + x] {
+                if x < wMinX { wMinX = x }
+                if x > wMaxX { wMaxX = x }
+                if y < wMinY { wMinY = y }
+                if y > wMaxY { wMaxY = y }
+            }
+        }
+
+        // 3. PatchMatch propagation + random search (falls back to span interpolation if no valid source exists)
+        if !validSources.isEmpty && wMaxX >= wMinX && wMaxY >= wMinY {
+            let patchStep = patchSize >= 9 ? 2 : 1
+            let scaledSearchRadius = max(4, Int(round(Double(params.patchSearchRadiusPx) * scale)))
+
+            var nnfX = [Int](repeating: -1, count: workW * workH)
+            var nnfY = [Int](repeating: -1, count: workW * workH)
+            var nnfCost = [Int](repeating: Int.max, count: workW * workH)
+
+            var rngState: UInt64 = 0x9E3779B97F4A7C15 ^ UInt64(workW &* 131 &+ workH &* 977)
+            @inline(__always)
+            func nextRand() -> UInt64 {
+                rngState ^= rngState << 13
+                rngState ^= rngState >> 7
+                rngState ^= rngState << 17
+                return rngState
+            }
+
+            @inline(__always)
+            func patchSSD(tx: Int, ty: Int, sx: Int, sy: Int, bestLimit: Int) -> Int {
+                var sum = 0
+                var dy = -half
+                while dy <= half {
+                    let ay = ty + dy
+                    let by = sy + dy
+                    if ay >= 0 && ay < workH {
+                        let aRow = ay * workW
+                        let bRow = by * workW
+                        var dx = -half
+                        while dx <= half {
+                            let ax = tx + dx
+                            if ax >= 0 && ax < workW {
+                                let bx = sx + dx
+                                let aOff = (aRow + ax) * 4
+                                let bOff = (bRow + bx) * 4
+                                let dr = Int(canvas[aOff]) - Int(origWork[bOff])
+                                let dg = Int(canvas[aOff + 1]) - Int(origWork[bOff + 1])
+                                let db = Int(canvas[aOff + 2]) - Int(origWork[bOff + 2])
+                                sum += dr * dr + dg * dg + db * db
+                                if sum >= bestLimit { return sum }
+                            }
+                            dx += patchStep
+                        }
+                    }
+                    dy += patchStep
+                }
+                return sum
+            }
+
+            // Initialize NNF for masked pixels
+            let srcCount = UInt64(validSources.count)
+            for y in wMinY...wMaxY {
+                let row = y * workW
+                for x in wMinX...wMaxX {
+                    let idx = row + x
+                    guard workMask[idx] else { continue }
+                    let pick = validSources[Int(nextRand() % srcCount)]
+                    let sx = pick % workW
+                    let sy = pick / workW
+                    nnfX[idx] = sx
+                    nnfY[idx] = sy
+                    nnfCost[idx] = patchSSD(tx: x, ty: y, sx: sx, sy: sy, bestLimit: Int.max)
+                }
+            }
+
+            for iter in 0..<params.patchIterations {
+                try Task.checkCancellation()
+                let reverse = (iter % 2 == 1)
+                let ySeq: AnySequence<Int> = reverse ? AnySequence((wMinY...wMaxY).reversed()) : AnySequence(wMinY...wMaxY)
+                let xSeq: AnySequence<Int> = reverse ? AnySequence((wMinX...wMaxX).reversed()) : AnySequence(wMinX...wMaxX)
+                let stepDir = reverse ? 1 : -1
+
+                var rowCounter = 0
+                for y in ySeq {
+                    rowCounter += 1
+                    if rowCounter % 24 == 0 {
+                        try Task.checkCancellation()
+                    }
+                    let row = y * workW
+                    for x in xSeq {
+                        let idx = row + x
+                        guard workMask[idx] else { continue }
+                        var bestX = nnfX[idx]
+                        var bestY = nnfY[idx]
+                        var bestCost = nnfCost[idx]
+
+                        // Horizontal neighbor propagation
+                        let nx = x + stepDir
+                        if nx >= wMinX && nx <= wMaxX {
+                            let nIdx = row + nx
+                            if workMask[nIdx] && nnfX[nIdx] >= 0 {
+                                let cx = nnfX[nIdx] - stepDir
+                                let cy = nnfY[nIdx]
+                                if cx >= half && cx < workW - half && cy >= half && cy < workH - half && validSourceMap[cy * workW + cx] {
+                                    let c = patchSSD(tx: x, ty: y, sx: cx, sy: cy, bestLimit: bestCost)
+                                    if c < bestCost {
+                                        bestCost = c; bestX = cx; bestY = cy
+                                    }
+                                }
+                            }
+                        }
+
+                        // Vertical neighbor propagation
+                        let ny = y + stepDir
+                        if ny >= wMinY && ny <= wMaxY {
+                            let nIdx = ny * workW + x
+                            if workMask[nIdx] && nnfX[nIdx] >= 0 {
+                                let cx = nnfX[nIdx]
+                                let cy = nnfY[nIdx] - stepDir
+                                if cx >= half && cx < workW - half && cy >= half && cy < workH - half && validSourceMap[cy * workW + cx] {
+                                    let c = patchSSD(tx: x, ty: y, sx: cx, sy: cy, bestLimit: bestCost)
+                                    if c < bestCost {
+                                        bestCost = c; bestX = cx; bestY = cy
+                                    }
+                                }
+                            }
+                        }
+
+                        // Local random search
+                        var r = scaledSearchRadius
+                        while r >= 2 {
+                            let span = UInt64(r * 2 + 1)
+                            let dx = Int(nextRand() % span) - r
+                            let dy = Int(nextRand() % span) - r
+                            let cx = max(half, min(workW - 1 - half, bestX + dx))
+                            let cy = max(half, min(workH - 1 - half, bestY + dy))
+                            if validSourceMap[cy * workW + cx] {
+                                let c = patchSSD(tx: x, ty: y, sx: cx, sy: cy, bestLimit: bestCost)
+                                if c < bestCost {
+                                    bestCost = c; bestX = cx; bestY = cy
+                                }
+                            }
+                            r /= 2
+                        }
+
+                        nnfX[idx] = bestX
+                        nnfY[idx] = bestY
+                        nnfCost[idx] = bestCost
+                    }
+                }
+
+                // Pixel voting reconstruction for smoother coherence across iterations
+                var nextCanvas = canvas
+                for y in wMinY...wMaxY {
+                    let row = y * workW
+                    for x in wMinX...wMaxX {
+                        let idx = row + x
+                        guard workMask[idx] else { continue }
+                        var sumR = 0, sumG = 0, sumB = 0, count = 0
+                        for dy in -1...1 {
+                            let ny = y + dy
+                            if ny < wMinY || ny > wMaxY { continue }
+                            let nRow = ny * workW
+                            for dx in -1...1 {
+                                let nx = x + dx
+                                if nx < wMinX || nx > wMaxX { continue }
+                                let nIdx = nRow + nx
+                                if workMask[nIdx] && nnfX[nIdx] >= 0 {
+                                    let sx = nnfX[nIdx] - dx
+                                    let sy = nnfY[nIdx] - dy
+                                    if sx >= 0 && sx < workW && sy >= 0 && sy < workH {
+                                        let sOff = (sy * workW + sx) * 4
+                                        sumR += Int(origWork[sOff])
+                                        sumG += Int(origWork[sOff + 1])
+                                        sumB += Int(origWork[sOff + 2])
+                                        count += 1
+                                    }
+                                }
+                            }
+                        }
+                        if count > 0 {
+                            let dOff = idx * 4
+                            nextCanvas[dOff] = UInt8(sumR / count)
+                            nextCanvas[dOff + 1] = UInt8(sumG / count)
+                            nextCanvas[dOff + 2] = UInt8(sumB / count)
+                        }
+                    }
+                }
+                canvas = nextCanvas
+            }
+        }
+
+        // 4. Distance-field cosine edge feathering + subtle grain matching
+        var distField = [Int](repeating: 0, count: workW * workH)
+        let inf = workW + workH + 10
+        for y in 0..<workH {
+            let row = y * workW
+            for x in 0..<workW {
+                let idx = row + x
+                if !workMask[idx] {
+                    distField[idx] = 0
+                } else {
+                    let up = y > 0 ? distField[(y - 1) * workW + x] + 1 : 1
+                    let left = x > 0 ? distField[row + x - 1] + 1 : 1
+                    distField[idx] = min(inf, min(up, left))
+                }
+            }
+        }
+        for y in (0..<workH).reversed() {
+            let row = y * workW
+            for x in (0..<workW).reversed() {
+                let idx = row + x
+                guard workMask[idx] else { continue }
+                let down = y + 1 < workH ? distField[(y + 1) * workW + x] + 1 : 1
+                let right = x + 1 < workW ? distField[row + x + 1] + 1 : 1
+                distField[idx] = min(distField[idx], min(down, right))
+            }
+        }
+
+        // Estimate background luminance variance for grain matching
+        var noiseSigma = 0.0
+        if params.noiseMatchStrength > 0.01 && !validSources.isEmpty {
+            let sampleStep = max(1, validSources.count / 120)
+            var sum = 0.0, sumSq = 0.0, cnt = 0.0
+            var i = 0
+            while i < validSources.count {
+                let sOff = validSources[i] * 4
+                let lum = 0.299 * Double(origWork[sOff]) + 0.587 * Double(origWork[sOff + 1]) + 0.114 * Double(origWork[sOff + 2])
+                sum += lum
+                sumSq += lum * lum
+                cnt += 1
+                i += sampleStep
+            }
+            if cnt > 1 {
+                let mean = sum / cnt
+                noiseSigma = min(10.0, sqrt(max(0.0, sumSq / cnt - mean * mean)) * 0.25)
+            }
+        }
+
+        let maskSpan = max(1, min(wMaxX - wMinX + 1, wMaxY - wMinY + 1))
+        let featherPx = max(2.0, Double(maskSpan) * params.featherRatio * 0.5)
+        for y in 0..<workH {
+            let row = y * workW
+            for x in 0..<workW {
+                let idx = row + x
+                guard workMask[idx] else { continue }
+                let t = max(0.0, min(1.0, Double(distField[idx]) / featherPx))
+                let blendAlpha = 0.5 - 0.5 * cos(t * .pi)
+                let off = idx * 4
+                var grain = 0.0
+                if noiseSigma > 0.3 && params.noiseMatchStrength > 0.01 {
+                    var n = UInt64(bitPattern: Int64(x &* 374761393 &+ y &* 668265263))
+                    n = (n ^ (n >> 13)) &* 1274126177
+                    let v1 = Double((n ^ (n >> 16)) & 0xFFFF) / 65535.0
+                    n = (n ^ (n >> 11)) &* 2654435761
+                    let v2 = Double((n ^ (n >> 15)) & 0xFFFF) / 65535.0
+                    grain = ((v1 + v2) - 1.0) * noiseSigma * params.noiseMatchStrength
+                }
+                for c in 0..<3 {
+                    let origV = Double(origWork[off + c])
+                    let synthV = Double(canvas[off + c]) + grain
+                    let mixed = origV * (1.0 - blendAlpha) + synthV * blendAlpha
+                    canvas[off + c] = UInt8(max(0, min(255, Int(round(mixed)))))
+                }
+            }
+        }
+
+        // 5. Paste back into full-resolution buffer ONLY inside mask (pixels outside mask stay 100% lossless)
+        if scale >= 1.0 {
+            for wy in 0..<workH {
+                let gy = roiMinY + wy
+                for wx in 0..<workW {
+                    let gx = roiMinX + wx
+                    guard mask[gy * width + gx] else { continue }
+                    let srcOff = (wy * workW + wx) * 4
+                    let dstOff = (gy * width + gx) * 4
+                    pixels[dstOff] = canvas[srcOff]
+                    pixels[dstOff + 1] = canvas[srcOff + 1]
+                    pixels[dstOff + 2] = canvas[srcOff + 2]
+                }
+            }
+        } else {
+            let scaleX = Double(workW - 1) / Double(max(1, roiW - 1))
+            let scaleY = Double(workH - 1) / Double(max(1, roiH - 1))
+            for gy in maskBounds.minY...maskBounds.maxY {
+                let fy = Double(gy - roiMinY) * scaleY
+                let wy0 = max(0, min(workH - 1, Int(fy)))
+                let wy1 = min(workH - 1, wy0 + 1)
+                let dy = fy - Double(wy0)
+                let mRow = gy * width
+                for gx in maskBounds.minX...maskBounds.maxX {
+                    guard mask[mRow + gx] else { continue }
+                    let fx = Double(gx - roiMinX) * scaleX
+                    let wx0 = max(0, min(workW - 1, Int(fx)))
+                    let wx1 = min(workW - 1, wx0 + 1)
+                    let dx = fx - Double(wx0)
+                    let i00 = (wy0 * workW + wx0) * 4
+                    let i10 = (wy0 * workW + wx1) * 4
+                    let i01 = (wy1 * workW + wx0) * 4
+                    let i11 = (wy1 * workW + wx1) * 4
+                    let w00 = (1.0 - dx) * (1.0 - dy)
+                    let w10 = dx * (1.0 - dy)
+                    let w01 = (1.0 - dx) * dy
+                    let w11 = dx * dy
+                    let dstOff = (mRow + gx) * 4
+                    for c in 0..<3 {
+                        let v = Double(canvas[i00 + c]) * w00 + Double(canvas[i10 + c]) * w10 +
+                                Double(canvas[i01 + c]) * w01 + Double(canvas[i11 + c]) * w11
+                        pixels[dstOff + c] = UInt8(max(0, min(255, Int(round(v)))))
+                    }
+                }
+            }
+        }
+    }
+
+    private static func spanInterpolate(pixels: inout [UInt8], mask: [Bool], width w: Int, height h: Int) throws {
+        var spans = [Int32](repeating: 0, count: w * h)
         for vertical in [false, true] {
             let length = vertical ? h : w, stride = vertical ? w : 1
             for row in 0..<(vertical ? w : h) {
-                try Task.checkCancellation()
-                let base = vertical ? row : row*w
+                if row % 32 == 0 { try Task.checkCancellation() }
+                let base = vertical ? row : row * w
                 var x = 0
                 while x < length {
-                    if alpha[4*(base+x*stride)+3] == 0 { x += 1; continue }
+                    if !mask[base + x * stride] { x += 1; continue }
                     let first = x
-                    while x < length && alpha[4*(base+x*stride)+3] != 0 { x += 1 }
+                    while x < length && mask[base + x * stride] { x += 1 }
                     if first == 0 && x == length { continue }
-                    let a = 4*(base+(first == 0 ? x : first-1)*stride)
-                    let b = x == length ? a : 4*(base+x*stride)
-                    let span = x-first+1
+                    let a = 4 * (base + (first == 0 ? x : first - 1) * stride)
+                    let b = x == length ? a : 4 * (base + x * stride)
+                    let span = x - first + 1
                     for j in first..<x {
-                        let p = base+j*stride, weight = Int(spans[p])
+                        let p = base + j * stride, weight = Int(spans[p])
                         for c in 0..<4 {
-                            let sample = (Int(pixels[a+c])*(x-j) + Int(pixels[b+c])*(j-first+1))/span
-                            pixels[4*p+c] = UInt8(weight == 0 ? sample : (Int(pixels[4*p+c])*span + sample*weight)/(span+weight))
+                            let sample = (Int(pixels[a + c]) * (x - j) + Int(pixels[b + c]) * (j - first + 1)) / span
+                            pixels[4 * p + c] = UInt8(weight == 0 ? sample : (Int(pixels[4 * p + c]) * span + sample * weight) / (span + weight))
                         }
                         spans[p] = Int32(span)
                     }
                 }
             }
         }
-        guard let output = surface.makeImage() else { throw Failure("修复失败") }
-        return UIImage(cgImage: output)
     }
 
     static func maskModels(_ provider: AIProviderKind, configuredModel: String = "") -> [String] {

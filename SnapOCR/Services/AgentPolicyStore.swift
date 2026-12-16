@@ -60,12 +60,144 @@ enum EvalSceneTag: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+struct LocalRenderParams: Codable, Equatable {
+    var bgSampleMarginPx: Int
+    var featherRatio: Double
+    var noiseMatchStrength: Double
+    var softBlurRadius: Double
+    var lightingBlendStrength: Double
+    var fontScaleBias: Double
+    var patchSizePx: Int
+    var patchSearchRadiusPx: Int
+    var patchIterations: Int
+
+    enum CodingKeys: String, CodingKey {
+        case bgSampleMarginPx = "bg_sample_margin_px"
+        case featherRatio = "feather_ratio"
+        case noiseMatchStrength = "noise_match_strength"
+        case softBlurRadius = "soft_blur_radius"
+        case lightingBlendStrength = "lighting_blend_strength"
+        case fontScaleBias = "font_scale_bias"
+        case patchSizePx = "patch_size_px"
+        case patchSearchRadiusPx = "patch_search_radius_px"
+        case patchIterations = "patch_iterations"
+    }
+
+    init(
+        bgSampleMarginPx: Int,
+        featherRatio: Double,
+        noiseMatchStrength: Double,
+        softBlurRadius: Double,
+        lightingBlendStrength: Double,
+        fontScaleBias: Double,
+        patchSizePx: Int,
+        patchSearchRadiusPx: Int,
+        patchIterations: Int
+    ) {
+        self.bgSampleMarginPx = bgSampleMarginPx
+        self.featherRatio = featherRatio
+        self.noiseMatchStrength = noiseMatchStrength
+        self.softBlurRadius = softBlurRadius
+        self.lightingBlendStrength = lightingBlendStrength
+        self.fontScaleBias = fontScaleBias
+        self.patchSizePx = patchSizePx
+        self.patchSearchRadiusPx = patchSearchRadiusPx
+        self.patchIterations = patchIterations
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = LocalRenderParams.defaultParams(for: .document)
+        self.bgSampleMarginPx = try container.decodeIfPresent(Int.self, forKey: .bgSampleMarginPx) ?? fallback.bgSampleMarginPx
+        self.featherRatio = try container.decodeIfPresent(Double.self, forKey: .featherRatio) ?? fallback.featherRatio
+        self.noiseMatchStrength = try container.decodeIfPresent(Double.self, forKey: .noiseMatchStrength) ?? fallback.noiseMatchStrength
+        self.softBlurRadius = try container.decodeIfPresent(Double.self, forKey: .softBlurRadius) ?? fallback.softBlurRadius
+        self.lightingBlendStrength = try container.decodeIfPresent(Double.self, forKey: .lightingBlendStrength) ?? fallback.lightingBlendStrength
+        self.fontScaleBias = try container.decodeIfPresent(Double.self, forKey: .fontScaleBias) ?? fallback.fontScaleBias
+        self.patchSizePx = try container.decodeIfPresent(Int.self, forKey: .patchSizePx) ?? fallback.patchSizePx
+        self.patchSearchRadiusPx = try container.decodeIfPresent(Int.self, forKey: .patchSearchRadiusPx) ?? fallback.patchSearchRadiusPx
+        self.patchIterations = try container.decodeIfPresent(Int.self, forKey: .patchIterations) ?? fallback.patchIterations
+    }
+
+    static func defaultParams(for scene: EvalSceneTag) -> LocalRenderParams {
+        switch scene {
+        case .document, .receipt, .translation:
+            return LocalRenderParams(
+                bgSampleMarginPx: 5,
+                featherRatio: 0.10,
+                noiseMatchStrength: 0.20,
+                softBlurRadius: 0.15,
+                lightingBlendStrength: 0.25,
+                fontScaleBias: 1.00,
+                patchSizePx: 7,
+                patchSearchRadiusPx: 32,
+                patchIterations: 2
+            )
+        case .curvedPack, .embossed:
+            return LocalRenderParams(
+                bgSampleMarginPx: 8,
+                featherRatio: 0.18,
+                noiseMatchStrength: 0.60,
+                softBlurRadius: 0.45,
+                lightingBlendStrength: 0.70,
+                fontScaleBias: 0.98,
+                patchSizePx: 9,
+                patchSearchRadiusPx: 56,
+                patchIterations: 3
+            )
+        case .signage:
+            return LocalRenderParams(
+                bgSampleMarginPx: 10,
+                featherRatio: 0.16,
+                noiseMatchStrength: 0.45,
+                softBlurRadius: 0.35,
+                lightingBlendStrength: 0.55,
+                fontScaleBias: 1.02,
+                patchSizePx: 11,
+                patchSearchRadiusPx: 64,
+                patchIterations: 3
+            )
+        case .photoLocal, .photoRemove, .photoReplace, .photoBackground, .photoGlobal:
+            return LocalRenderParams(
+                bgSampleMarginPx: 8,
+                featherRatio: 0.20,
+                noiseMatchStrength: 0.50,
+                softBlurRadius: 0.25,
+                lightingBlendStrength: 0.00,
+                fontScaleBias: 1.00,
+                patchSizePx: 9,
+                patchSearchRadiusPx: 56,
+                patchIterations: 3
+            )
+        }
+    }
+
+    func clamped() -> LocalRenderParams {
+        var patchSize = max(5, min(15, patchSizePx))
+        if patchSize % 2 == 0 {
+            patchSize = min(15, patchSize + 1)
+        }
+        return LocalRenderParams(
+            bgSampleMarginPx: max(2, min(20, bgSampleMarginPx)),
+            featherRatio: max(0.0, min(0.35, featherRatio)),
+            noiseMatchStrength: max(0.0, min(1.0, noiseMatchStrength)),
+            softBlurRadius: max(0.0, min(1.5, softBlurRadius)),
+            lightingBlendStrength: max(0.0, min(1.0, lightingBlendStrength)),
+            fontScaleBias: max(0.85, min(1.15, fontScaleBias)),
+            patchSizePx: patchSize,
+            patchSearchRadiusPx: max(16, min(96, patchSearchRadiusPx)),
+            patchIterations: max(1, min(5, patchIterations))
+        )
+    }
+}
+
 struct SceneAgentPolicy: Codable, Equatable {
     let promptTemplate: String
     let cropMarginRatio: Double
     let featherRatio: Double
     let recommendedModels: [String]
     let timeoutSeconds: Int
+    let localParams: LocalRenderParams?
 
     enum CodingKeys: String, CodingKey {
         case promptTemplate = "prompt_template"
@@ -73,6 +205,37 @@ struct SceneAgentPolicy: Codable, Equatable {
         case featherRatio = "feather_ratio"
         case recommendedModels = "recommended_models"
         case timeoutSeconds = "timeout_seconds"
+        case localParams = "local_params"
+    }
+
+    init(
+        promptTemplate: String,
+        cropMarginRatio: Double,
+        featherRatio: Double,
+        recommendedModels: [String],
+        timeoutSeconds: Int,
+        localParams: LocalRenderParams? = nil
+    ) {
+        self.promptTemplate = promptTemplate
+        self.cropMarginRatio = cropMarginRatio
+        self.featherRatio = featherRatio
+        self.recommendedModels = recommendedModels
+        self.timeoutSeconds = timeoutSeconds
+        self.localParams = localParams?.clamped()
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.promptTemplate = try container.decode(String.self, forKey: .promptTemplate)
+        self.cropMarginRatio = try container.decode(Double.self, forKey: .cropMarginRatio)
+        self.featherRatio = try container.decode(Double.self, forKey: .featherRatio)
+        self.recommendedModels = try container.decode([String].self, forKey: .recommendedModels)
+        self.timeoutSeconds = try container.decode(Int.self, forKey: .timeoutSeconds)
+        self.localParams = try container.decodeIfPresent(LocalRenderParams.self, forKey: .localParams)?.clamped()
+    }
+
+    func resolvedLocalParams(for scene: EvalSceneTag) -> LocalRenderParams {
+        (localParams ?? LocalRenderParams.defaultParams(for: scene)).clamped()
     }
 
     static func defaultPolicy(for scene: EvalSceneTag) -> SceneAgentPolicy {
@@ -195,6 +358,10 @@ final class AgentPolicyStore: ObservableObject {
             return remote
         }
         return SceneAgentPolicy.defaultPolicy(for: scene)
+    }
+
+    func localParams(for scene: EvalSceneTag) -> LocalRenderParams {
+        policy(for: scene).resolvedLocalParams(for: scene)
     }
 
     func refreshIfNeeded(force: Bool = false) async {

@@ -23,8 +23,10 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.math.tan
 
@@ -53,8 +55,11 @@ object ImageTextEditor {
         source: Bitmap,
         target: RecognizedTextBlock,
         newText: String,
-        style: TextReplacementStyle
+        style: TextReplacementStyle,
+        scene: EvalSceneTag = EvalSceneTag.DOCUMENT,
+        localParamsOverride: LocalRenderParams? = null
     ): Bitmap = withContext(Dispatchers.Default) {
+        val localParams = (localParamsOverride ?: AgentPolicyStore.latestLocalParams(scene)).clamped()
         val width = source.width
         val height = source.height
         val mutable = source.copy(Bitmap.Config.ARGB_8888, true)
@@ -81,15 +86,17 @@ object ImageTextEditor {
         val patchW = maxX - minX + 1
         val patchH = maxY - minY + 1
 
-        val topY = max(0, minY - 3)
-        val bottomY = min(height - 1, maxY + 3)
-        val leftX = max(0, minX - 3)
-        val rightX = min(width - 1, maxX + 3)
+        val sampleMargin = localParams.bgSampleMarginPx
+        val bandRadius = (sampleMargin / 2).coerceIn(2, 4)
+        val topY = max(0, minY - sampleMargin)
+        val bottomY = min(height - 1, maxY + sampleMargin)
+        val leftX = max(0, minX - sampleMargin)
+        val rightX = min(width - 1, maxX + sampleMargin)
 
-        var topStrip = Array(patchW) { i -> sampleVerticalBand(pixels, width, height, minX + i, topY, 2) }
-        var bottomStrip = Array(patchW) { i -> sampleVerticalBand(pixels, width, height, minX + i, bottomY, 2) }
-        var leftStrip = Array(patchH) { j -> sampleHorizontalBand(pixels, width, height, leftX, minY + j, 2) }
-        var rightStrip = Array(patchH) { j -> sampleHorizontalBand(pixels, width, height, rightX, minY + j, 2) }
+        var topStrip = Array(patchW) { i -> sampleVerticalBand(pixels, width, height, minX + i, topY, bandRadius) }
+        var bottomStrip = Array(patchW) { i -> sampleVerticalBand(pixels, width, height, minX + i, bottomY, bandRadius) }
+        var leftStrip = Array(patchH) { j -> sampleHorizontalBand(pixels, width, height, leftX, minY + j, bandRadius) }
+        var rightStrip = Array(patchH) { j -> sampleHorizontalBand(pixels, width, height, rightX, minY + j, bandRadius) }
 
         topStrip = smoothStrip(topStrip, 3)
         bottomStrip = smoothStrip(bottomStrip, 3)
@@ -107,48 +114,58 @@ object ImageTextEditor {
         } else null
         val finalTextColor = style.customColor ?: (estimate?.stroke?.fill ?: detectedFg).toIntColor()
 
-        // Column-wise bilinear background synthesis + grain matching + cosine feathered edges
-        val featherX = max(4f, min(patchW * 0.18f, rawRect.height() * 0.25f))
-        val featherY = max(3f, min(patchH * 0.25f, rawRect.height() * 0.22f))
+        // Background erase: use ROI PatchMatch on complex textured backgrounds, otherwise per-pixel bilinear synthesis
+        val borderStdDev = estimateBorderColorStdDev(
+            topStrip.toList() + bottomStrip.toList() + leftStrip.toList() + rightStrip.toList(),
+            avgBg
+        )
+        val usePatchMatchErase = (scene == EvalSceneTag.CURVED_PACK || scene == EvalSceneTag.SIGNAGE || scene == EvalSceneTag.EMBOSSED) && borderStdDev > 18f
+        if (usePatchMatchErase) {
+            PhotoEditAgent.repairRectInPixels(pixels, width, height, minX, minY, maxX, maxY, localParams)
+        } else {
+            val featherRatio = max(0.02f, localParams.featherRatio.toFloat())
+            val featherX = max(4f, min(patchW * featherRatio, rawRect.height() * 0.25f))
+            val featherY = max(3f, min(patchH * min(0.35f, featherRatio * 1.25f), rawRect.height() * 0.22f))
+            val grainStrength = localParams.noiseMatchStrength.toFloat()
 
-        for (j in 0 until patchH) {
-            val y = minY + j
-            val ty = j.toFloat() / max(1, patchH - 1)
-            val distY = min(j, patchH - 1 - j).toFloat()
-            val alphaY = cosineRamp(distY / featherY)
+            for (j in 0 until patchH) {
+                val y = minY + j
+                val ty = j.toFloat() / max(1, patchH - 1)
+                val distY = min(j, patchH - 1 - j).toFloat()
+                val alphaY = cosineRamp(distY / featherY)
 
-            for (i in 0 until patchW) {
-                val x = minX + i
-                val tx = i.toFloat() / max(1, patchW - 1)
-                val distX = min(i, patchW - 1 - i).toFloat()
-                val alphaX = cosineRamp(distX / featherX)
-                val blendAlpha = alphaX * alphaY
+                for (i in 0 until patchW) {
+                    val x = minX + i
+                    val tx = i.toFloat() / max(1, patchW - 1)
+                    val distX = min(i, patchW - 1 - i).toFloat()
+                    val alphaX = cosineRamp(distX / featherX)
+                    val blendAlpha = alphaX * alphaY
 
-                val vert = RGB.lerp(topStrip[i], bottomStrip[i], ty)
-                val horiz = RGB.lerp(leftStrip[j], rightStrip[j], tx)
-                val edgeProximity = max(0f, 1f - min(distX, rawRect.height()) / max(1f, rawRect.height()))
-                var synth = RGB.lerp(vert, horiz, 0.55f * edgeProximity)
+                    val vert = RGB.lerp(topStrip[i], bottomStrip[i], ty)
+                    val horiz = RGB.lerp(leftStrip[j], rightStrip[j], tx)
+                    val edgeProximity = max(0f, 1f - min(distX, rawRect.height()) / max(1f, rawRect.height()))
+                    var synth = RGB.lerp(vert, horiz, 0.55f * edgeProximity)
 
-                if (noiseSigma > 0.4f) {
-                    val grain = deterministicNoise(x, y) * noiseSigma * 0.75f
-                    synth = RGB(synth.r + grain, synth.g + grain, synth.b + grain)
+                    if (noiseSigma > 0.4f && grainStrength > 0.01f) {
+                        val grain = deterministicNoise(x, y) * noiseSigma * grainStrength
+                        synth = RGB(synth.r + grain, synth.g + grain, synth.b + grain)
+                    }
+
+                    val idx = y * width + x
+                    val orig = RGB.fromInt(pixels[idx])
+                    val outR = orig.r * (1f - blendAlpha) + synth.r * blendAlpha
+                    val outG = orig.g * (1f - blendAlpha) + synth.g * blendAlpha
+                    val outB = orig.b * (1f - blendAlpha) + synth.b * blendAlpha
+                    pixels[idx] = Color.rgb(clampByte(outR), clampByte(outG), clampByte(outB))
                 }
-
-                val idx = y * width + x
-                val orig = RGB.fromInt(pixels[idx])
-                val outR = orig.r * (1f - blendAlpha) + synth.r * blendAlpha
-                val outG = orig.g * (1f - blendAlpha) + synth.g * blendAlpha
-                val outB = orig.b * (1f - blendAlpha) + synth.b * blendAlpha
-                pixels[idx] = Color.rgb(clampByte(outR), clampByte(outG), clampByte(outB))
             }
         }
 
         mutable.setPixels(pixels, 0, width, 0, 0, width, height)
 
-        // Draw replacement text with artistic fonts, gradient, stroke, shadow, tilt & softness
+        // Draw replacement text with artistic fonts, gradient, stroke, shadow, tilt, softness & lighting gradient blend
         val trimmed = newText.replace("\n", " ").trim()
         if (trimmed.isNotEmpty()) {
-            val canvas = Canvas(mutable)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 typeface = style.fontFamily.toTypeface(estimate?.weight ?: if (style.isBold) 700 else 400)
                 textSkewX = -(estimate?.skew ?: style.italicSkew)
@@ -156,7 +173,7 @@ object ImageTextEditor {
                 alpha = (style.textOpacity.coerceIn(0.6f, 1.0f) * 255).toInt()
             }
 
-            var textSize = max(12f, rawRect.height() * 0.84f) * style.fontSizeScale
+            var textSize = max(12f, rawRect.height() * 0.84f * localParams.fontScaleBias.toFloat()) * style.fontSizeScale
             paint.textSize = textSize
             val maxAllowedW = max(rawRect.width() * 1.18f, eraseRect.width())
             val measuredW = paint.measureText(trimmed)
@@ -176,55 +193,92 @@ object ImageTextEditor {
             }
             val anchorY = rawRect.centerY() + style.offsetY * rawRect.height()
 
-            if (style.blendSoftness > 0.08f) {
-                val blurRadius = (style.blendSoftness * max(0.5f, min(2.0f, rawRect.height() * 0.02f)))
+            val softnessFactor = max(0f, style.blendSoftness / 0.35f)
+            val policyBlur = localParams.softBlurRadius.toFloat() * softnessFactor
+            val legacyBlur = if (style.blendSoftness > 0.08f) style.blendSoftness * max(0.5f, min(2.0f, rawRect.height() * 0.02f)) else 0f
+            val blurRadius = if (style.blendSoftness <= 0.01f) 0f else max(policyBlur, legacyBlur * 0.65f)
+            if (blurRadius > 0.05f) {
                 paint.maskFilter = BlurMaskFilter(blurRadius, BlurMaskFilter.Blur.NORMAL)
             }
 
-            canvas.save()
-            canvas.translate(anchorX, anchorY)
             val totalAngle = target.rotationDegrees + style.rotationOffsetDegrees
-            if (abs(totalAngle) > 0.2f) {
-                canvas.rotate(totalAngle)
-            }
-
             val drawX = -finalW * 0.5f
             val baselineY = textHeight * 0.5f - fm.descent
 
-            if (style.strokeEnabled || estimate?.stroke != null) {
-                val automaticStroke = estimate?.stroke
-                val strokePaint = Paint(paint).apply {
-                    this.style = Paint.Style.STROKE
-                    strokeWidth = automaticStroke?.width?.times(2f) ?: max(2f, style.strokeWidth * (textSize / 20f))
-                    strokeJoin = Paint.Join.ROUND
-                    color = automaticStroke?.edge?.toIntColor() ?: style.strokeColor
+            fun drawStyledText(targetCanvas: Canvas, cx: Float, cy: Float) {
+                targetCanvas.save()
+                targetCanvas.translate(cx, cy)
+                if (abs(totalAngle) > 0.2f) {
+                    targetCanvas.rotate(totalAngle)
                 }
-                canvas.drawText(trimmed, drawX, baselineY, strokePaint)
+
+                if (style.strokeEnabled || estimate?.stroke != null) {
+                    val automaticStroke = estimate?.stroke
+                    val strokePaint = Paint(paint).apply {
+                        this.style = Paint.Style.STROKE
+                        strokeWidth = automaticStroke?.width?.times(2f) ?: max(2f, style.strokeWidth * (textSize / 20f))
+                        strokeJoin = Paint.Join.ROUND
+                        color = automaticStroke?.edge?.toIntColor() ?: style.strokeColor
+                    }
+                    targetCanvas.drawText(trimmed, drawX, baselineY, strokePaint)
+                }
+
+                paint.style = Paint.Style.FILL
+                if (style.gradientEnabled) {
+                    paint.shader = LinearGradient(
+                        0f, -textHeight * 0.5f, 0f, textHeight * 0.5f,
+                        finalTextColor, style.gradientEndColor, Shader.TileMode.CLAMP
+                    )
+                } else {
+                    paint.color = finalTextColor
+                }
+
+                if (style.neonGlowEnabled) {
+                    paint.setShadowLayer(max(6f, textSize * 0.28f), 0f, 0f, finalTextColor)
+                } else if (style.shadowEnabled) {
+                    paint.setShadowLayer(
+                        max(2f, textSize * 0.10f),
+                        max(1f, textSize * 0.04f),
+                        max(1f, textSize * 0.05f),
+                        Color.argb(140, 0, 0, 0)
+                    )
+                }
+
+                targetCanvas.drawText(trimmed, drawX, baselineY, paint)
+                targetCanvas.restore()
             }
 
-            paint.style = Paint.Style.FILL
-            if (style.gradientEnabled) {
-                paint.shader = LinearGradient(
-                    0f, -textHeight * 0.5f, 0f, textHeight * 0.5f,
-                    finalTextColor, style.gradientEndColor, Shader.TileMode.CLAMP
-                )
+            val lightingStrength = localParams.lightingBlendStrength
+            val canvas = Canvas(mutable)
+            if (lightingStrength > 0.01) {
+                val diag = hypot(finalW.toDouble(), textHeight.toDouble()).toFloat() * 0.65f + max(20f, textSize * 0.5f)
+                val lMinX = max(0, floor(anchorX - diag).toInt())
+                val lMaxX = min(width - 1, ceil(anchorX + diag).toInt())
+                val lMinY = max(0, floor(anchorY - diag).toInt())
+                val lMaxY = min(height - 1, ceil(anchorY + diag).toInt())
+                val lw = lMaxX - lMinX + 1
+                val lh = lMaxY - lMinY + 1
+                if (lw > 0 && lh > 0) {
+                    val textLayer = Bitmap.createBitmap(lw, lh, Bitmap.Config.ARGB_8888)
+                    val textCanvas = Canvas(textLayer)
+                    drawStyledText(textCanvas, anchorX - lMinX, anchorY - lMinY)
+                    applyLightingGradientModulation(
+                        textLayer = textLayer,
+                        healedPixels = pixels,
+                        imageWidth = width,
+                        originX = lMinX,
+                        originY = lMinY,
+                        rawBoxHeight = rawRect.height(),
+                        lightingStrength = lightingStrength
+                    )
+                    canvas.drawBitmap(textLayer, lMinX.toFloat(), lMinY.toFloat(), null)
+                    textLayer.recycle()
+                } else {
+                    drawStyledText(canvas, anchorX, anchorY)
+                }
             } else {
-                paint.color = finalTextColor
+                drawStyledText(canvas, anchorX, anchorY)
             }
-
-            if (style.neonGlowEnabled) {
-                paint.setShadowLayer(max(6f, textSize * 0.28f), 0f, 0f, finalTextColor)
-            } else if (style.shadowEnabled) {
-                paint.setShadowLayer(
-                    max(2f, textSize * 0.10f),
-                    max(1f, textSize * 0.04f),
-                    max(1f, textSize * 0.05f),
-                    Color.argb(140, 0, 0, 0)
-                )
-            }
-
-            canvas.drawText(trimmed, drawX, baselineY, paint)
-            canvas.restore()
         }
 
         mutable
@@ -263,6 +317,97 @@ object ImageTextEditor {
                 "已保存到系统相册（Pictures/SnapOCR）"
             }
         }
+
+    private fun estimateBorderColorStdDev(colors: List<RGB>, mean: RGB): Float {
+        if (colors.isEmpty()) return 0f
+        var sumSq = 0f
+        for (c in colors) {
+            val dr = c.r - mean.r
+            val dg = c.g - mean.g
+            val db = c.b - mean.b
+            sumSq += (dr * dr + dg * dg + db * db) / 3f
+        }
+        return sqrt(sumSq / colors.size.toFloat())
+    }
+
+    private fun applyLightingGradientModulation(
+        textLayer: Bitmap,
+        healedPixels: IntArray,
+        imageWidth: Int,
+        originX: Int,
+        originY: Int,
+        rawBoxHeight: Float,
+        lightingStrength: Double
+    ) {
+        val lw = textLayer.width
+        val lh = textLayer.height
+        val textPixels = IntArray(lw * lh)
+        textLayer.getPixels(textPixels, 0, lw, 0, 0, lw, lh)
+
+        val lum = DoubleArray(lw * lh)
+        for (y in 0 until lh) {
+            val srcRow = (originY + y) * imageWidth + originX
+            val dstRow = y * lw
+            for (x in 0 until lw) {
+                val p = healedPixels[srcRow + x]
+                lum[dstRow + x] = 0.299 * ((p ushr 16) and 255) + 0.587 * ((p ushr 8) and 255) + 0.114 * (p and 255)
+            }
+        }
+
+        val radius = (rawBoxHeight / 5f).roundToInt().coerceIn(4, 48)
+        val denom = (2 * radius + 1).toDouble()
+        val horiz = DoubleArray(lw * lh)
+        for (y in 0 until lh) {
+            val row = y * lw
+            var acc = 0.0
+            for (k in -radius..radius) {
+                acc += lum[row + k.coerceIn(0, lw - 1)]
+            }
+            horiz[row] = acc / denom
+            for (x in 1 until lw) {
+                val addIdx = min(lw - 1, x + radius)
+                val remIdx = max(0, x - radius - 1)
+                acc += lum[row + addIdx] - lum[row + remIdx]
+                horiz[row + x] = acc / denom
+            }
+        }
+
+        val smoothLum = DoubleArray(lw * lh)
+        var lumSum = 0.0
+        for (x in 0 until lw) {
+            var acc = 0.0
+            for (k in -radius..radius) {
+                acc += horiz[k.coerceIn(0, lh - 1) * lw + x]
+            }
+            val v0 = acc / denom
+            smoothLum[x] = v0
+            lumSum += v0
+            for (y in 1 until lh) {
+                val addRow = min(lh - 1, y + radius)
+                val remRow = max(0, y - radius - 1)
+                acc += horiz[addRow * lw + x] - horiz[remRow * lw + x]
+                val v = acc / denom
+                smoothLum[y * lw + x] = v
+                lumSum += v
+            }
+        }
+
+        val meanLum = max(1.0, lumSum / (lw * lh).toDouble())
+        val strength = lightingStrength.coerceIn(0.0, 1.0)
+        for (i in 0 until (lw * lh)) {
+            val px = textPixels[i]
+            val a = (px ushr 24) and 255
+            if (a == 0) continue
+            val factor = (smoothLum[i] / meanLum).coerceIn(0.72, 1.28)
+            val blend = 1.0 + (factor - 1.0) * strength
+            // Android Bitmap.getPixels returns un-premultiplied ARGB
+            val r = (((px ushr 16) and 255) * blend).roundToInt().coerceIn(0, 255)
+            val g = (((px ushr 8) and 255) * blend).roundToInt().coerceIn(0, 255)
+            val b = ((px and 255) * blend).roundToInt().coerceIn(0, 255)
+            textPixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        textLayer.setPixels(textPixels, 0, lw, 0, 0, lw, lh)
+    }
 
     // MARK: - Pixel Sampling Helpers
 

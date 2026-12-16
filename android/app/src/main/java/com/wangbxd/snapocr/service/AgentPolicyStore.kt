@@ -52,13 +52,130 @@ enum class EvalSceneTag(val rawValue: String, val displayName: String) {
     }
 }
 
+data class LocalRenderParams(
+    val bgSampleMarginPx: Int,
+    val featherRatio: Double,
+    val noiseMatchStrength: Double,
+    val softBlurRadius: Double,
+    val lightingBlendStrength: Double,
+    val fontScaleBias: Double,
+    val patchSizePx: Int,
+    val patchSearchRadiusPx: Int,
+    val patchIterations: Int
+) {
+    fun clamped(): LocalRenderParams {
+        var patchSize = patchSizePx.coerceIn(5, 15)
+        if (patchSize % 2 == 0) {
+            patchSize = (patchSize + 1).coerceAtMost(15)
+        }
+        return LocalRenderParams(
+            bgSampleMarginPx = bgSampleMarginPx.coerceIn(2, 20),
+            featherRatio = featherRatio.coerceIn(0.0, 0.35),
+            noiseMatchStrength = noiseMatchStrength.coerceIn(0.0, 1.0),
+            softBlurRadius = softBlurRadius.coerceIn(0.0, 1.5),
+            lightingBlendStrength = lightingBlendStrength.coerceIn(0.0, 1.0),
+            fontScaleBias = fontScaleBias.coerceIn(0.85, 1.15),
+            patchSizePx = patchSize,
+            patchSearchRadiusPx = patchSearchRadiusPx.coerceIn(16, 96),
+            patchIterations = patchIterations.coerceIn(1, 5)
+        )
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("bg_sample_margin_px", bgSampleMarginPx)
+        put("feather_ratio", featherRatio)
+        put("noise_match_strength", noiseMatchStrength)
+        put("soft_blur_radius", softBlurRadius)
+        put("lighting_blend_strength", lightingBlendStrength)
+        put("font_scale_bias", fontScaleBias)
+        put("patch_size_px", patchSizePx)
+        put("patch_search_radius_px", patchSearchRadiusPx)
+        put("patch_iterations", patchIterations)
+    }
+
+    companion object {
+        fun defaultFor(scene: EvalSceneTag): LocalRenderParams = when (scene) {
+            EvalSceneTag.DOCUMENT, EvalSceneTag.RECEIPT, EvalSceneTag.TRANSLATION -> LocalRenderParams(
+                bgSampleMarginPx = 5,
+                featherRatio = 0.10,
+                noiseMatchStrength = 0.20,
+                softBlurRadius = 0.15,
+                lightingBlendStrength = 0.25,
+                fontScaleBias = 1.00,
+                patchSizePx = 7,
+                patchSearchRadiusPx = 32,
+                patchIterations = 2
+            )
+            EvalSceneTag.CURVED_PACK, EvalSceneTag.EMBOSSED -> LocalRenderParams(
+                bgSampleMarginPx = 8,
+                featherRatio = 0.18,
+                noiseMatchStrength = 0.60,
+                softBlurRadius = 0.45,
+                lightingBlendStrength = 0.70,
+                fontScaleBias = 0.98,
+                patchSizePx = 9,
+                patchSearchRadiusPx = 56,
+                patchIterations = 3
+            )
+            EvalSceneTag.SIGNAGE -> LocalRenderParams(
+                bgSampleMarginPx = 10,
+                featherRatio = 0.16,
+                noiseMatchStrength = 0.45,
+                softBlurRadius = 0.35,
+                lightingBlendStrength = 0.55,
+                fontScaleBias = 1.02,
+                patchSizePx = 11,
+                patchSearchRadiusPx = 64,
+                patchIterations = 3
+            )
+            EvalSceneTag.PHOTO_LOCAL,
+            EvalSceneTag.PHOTO_REMOVE,
+            EvalSceneTag.PHOTO_REPLACE,
+            EvalSceneTag.PHOTO_BACKGROUND,
+            EvalSceneTag.PHOTO_GLOBAL -> LocalRenderParams(
+                bgSampleMarginPx = 8,
+                featherRatio = 0.20,
+                noiseMatchStrength = 0.50,
+                softBlurRadius = 0.25,
+                lightingBlendStrength = 0.00,
+                fontScaleBias = 1.00,
+                patchSizePx = 9,
+                patchSearchRadiusPx = 56,
+                patchIterations = 3
+            )
+        }
+
+        fun fromJson(obj: JSONObject, fallbackScene: EvalSceneTag = EvalSceneTag.DOCUMENT): LocalRenderParams {
+            val d = defaultFor(fallbackScene)
+            fun optFiniteDouble(key: String, fallback: Double): Double {
+                val v = obj.optDouble(key, Double.NaN)
+                return if (v.isNaN() || v.isInfinite()) fallback else v
+            }
+            return LocalRenderParams(
+                bgSampleMarginPx = obj.optInt("bg_sample_margin_px", d.bgSampleMarginPx),
+                featherRatio = optFiniteDouble("feather_ratio", d.featherRatio),
+                noiseMatchStrength = optFiniteDouble("noise_match_strength", d.noiseMatchStrength),
+                softBlurRadius = optFiniteDouble("soft_blur_radius", d.softBlurRadius),
+                lightingBlendStrength = optFiniteDouble("lighting_blend_strength", d.lightingBlendStrength),
+                fontScaleBias = optFiniteDouble("font_scale_bias", d.fontScaleBias),
+                patchSizePx = obj.optInt("patch_size_px", d.patchSizePx),
+                patchSearchRadiusPx = obj.optInt("patch_search_radius_px", d.patchSearchRadiusPx),
+                patchIterations = obj.optInt("patch_iterations", d.patchIterations)
+            ).clamped()
+        }
+    }
+}
+
 data class SceneAgentPolicy(
     val promptTemplate: String,
     val cropMarginRatio: Double,
     val featherRatio: Double,
     val recommendedModels: List<String>,
-    val timeoutSeconds: Int
+    val timeoutSeconds: Int,
+    val localParams: LocalRenderParams? = null
 ) {
+    fun resolvedLocalParams(scene: EvalSceneTag): LocalRenderParams =
+        (localParams ?: LocalRenderParams.defaultFor(scene)).clamped()
     val isValid: Boolean
         get() {
             if (cropMarginRatio !in 0.15..0.80) return false
@@ -80,10 +197,11 @@ data class SceneAgentPolicy(
         put("feather_ratio", featherRatio)
         put("recommended_models", JSONArray(recommendedModels))
         put("timeout_seconds", timeoutSeconds)
+        localParams?.let { put("local_params", it.clamped().toJson()) }
     }
 
     companion object {
-        fun fromJson(obj: JSONObject): SceneAgentPolicy? {
+        fun fromJson(obj: JSONObject, sceneHint: EvalSceneTag = EvalSceneTag.DOCUMENT): SceneAgentPolicy? {
             val modelsArr = obj.optJSONArray("recommended_models")
             val models = buildList {
                 if (modelsArr != null) {
@@ -93,12 +211,16 @@ data class SceneAgentPolicy(
                     }
                 }
             }
+            val parsedLocal = obj.optJSONObject("local_params")?.let {
+                LocalRenderParams.fromJson(it, sceneHint)
+            }
             val policy = SceneAgentPolicy(
                 promptTemplate = obj.optString("prompt_template", ""),
                 cropMarginRatio = obj.optDouble("crop_margin_ratio", Double.NaN),
                 featherRatio = obj.optDouble("feather_ratio", Double.NaN),
                 recommendedModels = models,
-                timeoutSeconds = obj.optInt("timeout_seconds", -1)
+                timeoutSeconds = obj.optInt("timeout_seconds", -1),
+                localParams = parsedLocal
             )
             return policy.takeIf { it.isValid }
         }
@@ -189,6 +311,9 @@ class AgentPolicyStore private constructor(context: Context) {
         return if (remote != null && remote.isValid) remote else SceneAgentPolicy.defaultPolicy(scene)
     }
 
+    fun localParams(scene: EvalSceneTag): LocalRenderParams =
+        policy(scene).resolvedLocalParams(scene)
+
     suspend fun refreshIfNeeded(authManager: AuthManager, force: Boolean = false) = withContext(Dispatchers.IO) {
         val user = owner()
         if (prefs.getString("policy_owner", null) != user) {
@@ -266,7 +391,8 @@ class AgentPolicyStore private constructor(context: Context) {
             val tag = keys.next()
             if (tag !in allowed) continue
             val sceneObj = scenesObj.optJSONObject(tag) ?: continue
-            val parsed = SceneAgentPolicy.fromJson(sceneObj) ?: continue
+            val sceneEnum = EvalSceneTag.fromRaw(tag) ?: EvalSceneTag.DOCUMENT
+            val parsed = SceneAgentPolicy.fromJson(sceneObj, sceneEnum) ?: continue
             validScenes[tag] = parsed
         }
         if (validScenes.isEmpty()) return null
@@ -421,6 +547,9 @@ class AgentPolicyStore private constructor(context: Context) {
 
         fun latestPolicy(scene: EvalSceneTag): SceneAgentPolicy =
             instance?.policy(scene) ?: SceneAgentPolicy.defaultPolicy(scene)
+
+        fun latestLocalParams(scene: EvalSceneTag): LocalRenderParams =
+            instance?.localParams(scene) ?: LocalRenderParams.defaultFor(scene)
 
         fun invalidateAllMemoryCaches() {
             instance?.invalidateMemoryCache()

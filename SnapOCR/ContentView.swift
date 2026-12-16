@@ -1817,7 +1817,7 @@ struct OCRWorkspaceView: View {
             feedback.model = aiConfig.imageEditModel
         }
         let editor: ImageTextEditorProtocol = (engineMode == .local)
-            ? LocalImageTextEditor()
+            ? LocalImageTextEditor(scene: EvalSceneTag.inferTextScene(block.currentText))
             : AIImageTextEditor(
                 store: aiStore, analyzeStyle: analyzeStyle, fallbackProvider: fallbackProvider,
                 configOverride: aiConfig,

@@ -447,12 +447,12 @@ fun TextEditDialog(
     var showFullScreen by remember { mutableStateOf(false) }
 
     // Debounced live rendering ONLY after user actually edits
-    LaunchedEffect(newText, style, engineMode, hasUserEdited) {
+    LaunchedEffect(newText, style, engineMode, hasUserEdited, sceneOverride) {
         if (!hasUserEdited || engineMode != ImageEditEngineMode.LOCAL) return@LaunchedEffect
         delay(100L)
         isRendering = true
         previewBitmap = runCatching {
-            ImageTextEditor.replaceTextLocal(sourceBitmap, block, newText, style)
+            ImageTextEditor.replaceTextLocal(sourceBitmap, block, newText, style, scene = sceneOverride ?: inferredScene)
         }.getOrNull()
         isRendering = false
     }

@@ -4,11 +4,16 @@ import android.graphics.*
 import com.wangbxd.snapocr.model.AIProviderConfig
 import com.wangbxd.snapocr.model.AIProviderKind
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 internal enum class PhotoTool(val label: String, val masked: Boolean = false) {
     HEAL("消除笔"), REMOVE("AI 消除", true), TEXT("一键消字"), CLONE("克隆"),
@@ -101,7 +106,10 @@ internal object PhotoEditAgent {
             }
         } else selection(source, listOf(stroke), false)?.tint ?: error("请涂选部分画面")
         ensureActive()
-        if (tool == PhotoTool.HEAL || tool == PhotoTool.TEXT) return@withContext repair(source, mask)
+        if (tool == PhotoTool.HEAL || tool == PhotoTool.TEXT) {
+            val localParams = AgentPolicyStore.latestLocalParams(EvalSceneTag.PHOTO_LOCAL)
+            return@withContext repair(source, mask, localParams)
+        }
         val output = source.copy(Bitmap.Config.ARGB_8888, true)
         val layer = Canvas(mask)
         val brush = Paint().apply {
@@ -128,49 +136,532 @@ internal object PhotoEditAgent {
         output
     }
 
-    private fun repair(source: Bitmap, mask: Bitmap): Bitmap {
+    // ROI Masked PatchMatch texture synthesis with span-interpolation seed, cosine feathering and grain matching.
+    suspend fun repair(
+        source: Bitmap,
+        mask: Bitmap,
+        params: LocalRenderParams = LocalRenderParams.defaultFor(EvalSceneTag.PHOTO_LOCAL)
+    ): Bitmap {
+        val clampedParams = params.clamped()
         val w = source.width
         val h = source.height
-        val pixels = IntArray(w*h)
-        source.getPixels(pixels,0,w,0,0,w,h)
-        val selected = IntArray(w*h)
-        mask.getPixels(selected,0,w,0,0,w,h)
-        // Store the horizontal span inside the mask after the first pass.
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+        val selected = IntArray(w * h)
+        mask.getPixels(selected, 0, w, 0, 0, w, h)
+
+        val fullMask = BooleanArray(w * h)
+        var minX = w
+        var maxX = -1
+        var minY = h
+        var maxY = -1
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                if ((selected[row + x] ushr 24) > 0) {
+                    fullMask[row + x] = true
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        if (maxX < minX || maxY < minY) {
+            return source.copy(Bitmap.Config.ARGB_8888, true)
+        }
+
+        repairMaskedPixels(pixels, w, h, fullMask, minX, minY, maxX, maxY, clampedParams)
+        return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    suspend fun repairRectInPixels(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        minX: Int,
+        minY: Int,
+        maxX: Int,
+        maxY: Int,
+        params: LocalRenderParams
+    ) {
+        val cMinX = minX.coerceIn(0, width - 1)
+        val cMaxX = maxX.coerceIn(cMinX, width - 1)
+        val cMinY = minY.coerceIn(0, height - 1)
+        val cMaxY = maxY.coerceIn(cMinY, height - 1)
+        val mask = BooleanArray(width * height)
+        for (y in cMinY..cMaxY) {
+            val row = y * width
+            for (x in cMinX..cMaxX) {
+                mask[row + x] = true
+            }
+        }
+        repairMaskedPixels(pixels, width, height, mask, cMinX, cMinY, cMaxX, cMaxY, params.clamped())
+    }
+
+    private suspend fun repairMaskedPixels(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        mask: BooleanArray,
+        maskMinX: Int,
+        maskMinY: Int,
+        maskMaxX: Int,
+        maskMaxY: Int,
+        params: LocalRenderParams
+    ) {
+        val pad = max(params.patchSearchRadiusPx, params.patchSizePx * 2)
+        val roiMinX = max(0, maskMinX - pad)
+        val roiMaxX = min(width - 1, maskMaxX + pad)
+        val roiMinY = max(0, maskMinY - pad)
+        val roiMaxY = min(height - 1, maskMaxY + pad)
+        val roiW = roiMaxX - roiMinX + 1
+        val roiH = roiMaxY - roiMinY + 1
+        if (roiW <= 0 || roiH <= 0) return
+
+        val maxWorkEdge = 768
+        val longest = max(roiW, roiH)
+        val scale = if (longest > maxWorkEdge) maxWorkEdge.toDouble() / longest.toDouble() else 1.0
+        val workW = if (scale < 1.0) max(16, (roiW * scale).roundToInt()) else roiW
+        val workH = if (scale < 1.0) max(16, (roiH * scale).roundToInt()) else roiH
+
+        val origWork = IntArray(workW * workH)
+        val workMask = BooleanArray(workW * workH)
+
+        if (scale >= 1.0) {
+            for (wy in 0 until workH) {
+                val sy = roiMinY + wy
+                val srcRow = sy * width
+                val dstRow = wy * workW
+                for (wx in 0 until workW) {
+                    val sx = roiMinX + wx
+                    origWork[dstRow + wx] = pixels[srcRow + sx]
+                    workMask[dstRow + wx] = mask[srcRow + sx]
+                }
+            }
+        } else {
+            val invScaleX = roiW.toDouble() / workW.toDouble()
+            val invScaleY = roiH.toDouble() / workH.toDouble()
+            for (wy in 0 until workH) {
+                val fy = wy * invScaleY
+                val sy0 = min(roiH - 1, fy.toInt())
+                val sy1 = min(roiH - 1, sy0 + 1)
+                val dy = fy - sy0
+                val gy0 = roiMinY + sy0
+                val gy1 = roiMinY + sy1
+                val dstRow = wy * workW
+                for (wx in 0 until workW) {
+                    val fx = wx * invScaleX
+                    val sx0 = min(roiW - 1, fx.toInt())
+                    val sx1 = min(roiW - 1, sx0 + 1)
+                    val dx = fx - sx0
+                    val gx0 = roiMinX + sx0
+                    val gx1 = roiMinX + sx1
+                    val p00 = pixels[gy0 * width + gx0]
+                    val p10 = pixels[gy0 * width + gx1]
+                    val p01 = pixels[gy1 * width + gx0]
+                    val p11 = pixels[gy1 * width + gx1]
+                    val w00 = (1.0 - dx) * (1.0 - dy)
+                    val w10 = dx * (1.0 - dy)
+                    val w01 = (1.0 - dx) * dy
+                    val w11 = dx * dy
+                    val r = (Color.red(p00) * w00 + Color.red(p10) * w10 + Color.red(p01) * w01 + Color.red(p11) * w11).roundToInt().coerceIn(0, 255)
+                    val g = (Color.green(p00) * w00 + Color.green(p10) * w10 + Color.green(p01) * w01 + Color.green(p11) * w11).roundToInt().coerceIn(0, 255)
+                    val b = (Color.blue(p00) * w00 + Color.blue(p10) * w10 + Color.blue(p01) * w01 + Color.blue(p11) * w11).roundToInt().coerceIn(0, 255)
+                    origWork[dstRow + wx] = Color.argb(255, r, g, b)
+                    workMask[dstRow + wx] = mask[gy0 * width + gx0] || mask[gy0 * width + gx1] ||
+                        mask[gy1 * width + gx0] || mask[gy1 * width + gx1]
+                }
+            }
+        }
+
+        // 1. Seed initialization via fast span interpolation
+        val canvas = origWork.copyOf()
+        spanInterpolate(canvas, workMask, workW, workH)
+
+        // 2. Build validSourceMap using 2D prefix sum of workMask
+        val patchSize = params.patchSizePx
+        val half = patchSize / 2
+        val prefix = IntArray((workW + 1) * (workH + 1))
+        for (y in 0 until workH) {
+            var rowSum = 0
+            val pRow = (y + 1) * (workW + 1)
+            val prevRow = y * (workW + 1)
+            val mRow = y * workW
+            for (x in 0 until workW) {
+                if (workMask[mRow + x]) rowSum++
+                prefix[pRow + x + 1] = prefix[prevRow + x + 1] + rowSum
+            }
+        }
+
+        val validSourceMap = BooleanArray(workW * workH)
+        val validSources = IntArray(workW * workH)
+        var validCount = 0
+        if (workW > patchSize && workH > patchSize) {
+            for (y in half until (workH - half)) {
+                val y0 = y - half
+                val y1 = y + half + 1
+                val r0 = y0 * (workW + 1)
+                val r1 = y1 * (workW + 1)
+                val rowOff = y * workW
+                for (x in half until (workW - half)) {
+                    val x0 = x - half
+                    val x1 = x + half + 1
+                    val maskedCount = prefix[r1 + x1] - prefix[r0 + x1] - prefix[r1 + x0] + prefix[r0 + x0]
+                    if (maskedCount == 0) {
+                        val idx = rowOff + x
+                        validSourceMap[idx] = true
+                        validSources[validCount++] = idx
+                    }
+                }
+            }
+        }
+
+        var wMinX = workW
+        var wMaxX = -1
+        var wMinY = workH
+        var wMaxY = -1
+        for (y in 0 until workH) {
+            val row = y * workW
+            for (x in 0 until workW) {
+                if (workMask[row + x]) {
+                    if (x < wMinX) wMinX = x
+                    if (x > wMaxX) wMaxX = x
+                    if (y < wMinY) wMinY = y
+                    if (y > wMaxY) wMaxY = y
+                }
+            }
+        }
+
+        // 3. PatchMatch propagation + random search
+        if (validCount > 0 && wMaxX >= wMinX && wMaxY >= wMinY) {
+            val patchStep = if (patchSize >= 9) 2 else 1
+            val scaledSearchRadius = max(4, (params.patchSearchRadiusPx * scale).roundToInt())
+            val nnfX = IntArray(workW * workH) { -1 }
+            val nnfY = IntArray(workW * workH) { -1 }
+            val nnfCost = IntArray(workW * workH) { Int.MAX_VALUE }
+
+            var rngState = -7046029254386353131L xor (workW.toLong() * 131L + workH.toLong() * 977L)
+            fun nextRand(): Long {
+                rngState = rngState xor (rngState shl 13)
+                rngState = rngState xor (rngState ushr 7)
+                rngState = rngState xor (rngState shl 17)
+                return rngState and Long.MAX_VALUE
+            }
+
+            fun patchSSD(tx: Int, ty: Int, sx: Int, sy: Int, bestLimit: Int): Int {
+                var sum = 0
+                var dy = -half
+                while (dy <= half) {
+                    val ay = ty + dy
+                    val by = sy + dy
+                    if (ay in 0 until workH) {
+                        val aRow = ay * workW
+                        val bRow = by * workW
+                        var dx = -half
+                        while (dx <= half) {
+                            val ax = tx + dx
+                            if (ax in 0 until workW) {
+                                val ap = canvas[aRow + ax]
+                                val bp = origWork[bRow + sx + dx]
+                                val dr = ((ap ushr 16) and 255) - ((bp ushr 16) and 255)
+                                val dg = ((ap ushr 8) and 255) - ((bp ushr 8) and 255)
+                                val db = (ap and 255) - (bp and 255)
+                                sum += dr * dr + dg * dg + db * db
+                                if (sum >= bestLimit) return sum
+                            }
+                            dx += patchStep
+                        }
+                    }
+                    dy += patchStep
+                }
+                return sum
+            }
+
+            for (y in wMinY..wMaxY) {
+                val row = y * workW
+                for (x in wMinX..wMaxX) {
+                    val idx = row + x
+                    if (!workMask[idx]) continue
+                    val pick = validSources[(nextRand() % validCount.toLong()).toInt()]
+                    val sx = pick % workW
+                    val sy = pick / workW
+                    nnfX[idx] = sx
+                    nnfY[idx] = sy
+                    nnfCost[idx] = patchSSD(x, y, sx, sy, Int.MAX_VALUE)
+                }
+            }
+
+            val nextCanvas = IntArray(workW * workH)
+            for (iter in 0 until params.patchIterations) {
+                currentCoroutineContext().ensureActive()
+                val reverse = (iter % 2 == 1)
+                val stepDir = if (reverse) 1 else -1
+                val yRange = if (reverse) (wMaxY downTo wMinY) else (wMinY..wMaxY)
+                val xRange = if (reverse) (wMaxX downTo wMinX) else (wMinX..wMaxX)
+
+                var rowCounter = 0
+                for (y in yRange) {
+                    rowCounter++
+                    if (rowCounter % 24 == 0) currentCoroutineContext().ensureActive()
+                    val row = y * workW
+                    for (x in xRange) {
+                        val idx = row + x
+                        if (!workMask[idx]) continue
+                        var bestX = nnfX[idx]
+                        var bestY = nnfY[idx]
+                        var bestCost = nnfCost[idx]
+
+                        val nx = x + stepDir
+                        if (nx in wMinX..wMaxX) {
+                            val nIdx = row + nx
+                            if (workMask[nIdx] && nnfX[nIdx] >= 0) {
+                                val cx = nnfX[nIdx] - stepDir
+                                val cy = nnfY[nIdx]
+                                if (cx in half until (workW - half) && cy in half until (workH - half) && validSourceMap[cy * workW + cx]) {
+                                    val c = patchSSD(x, y, cx, cy, bestCost)
+                                    if (c < bestCost) {
+                                        bestCost = c; bestX = cx; bestY = cy
+                                    }
+                                }
+                            }
+                        }
+
+                        val ny = y + stepDir
+                        if (ny in wMinY..wMaxY) {
+                            val nIdx = ny * workW + x
+                            if (workMask[nIdx] && nnfX[nIdx] >= 0) {
+                                val cx = nnfX[nIdx]
+                                val cy = nnfY[nIdx] - stepDir
+                                if (cx in half until (workW - half) && cy in half until (workH - half) && validSourceMap[cy * workW + cx]) {
+                                    val c = patchSSD(x, y, cx, cy, bestCost)
+                                    if (c < bestCost) {
+                                        bestCost = c; bestX = cx; bestY = cy
+                                    }
+                                }
+                            }
+                        }
+
+                        var r = scaledSearchRadius
+                        while (r >= 2) {
+                            val span = (r * 2 + 1).toLong()
+                            val dx = (nextRand() % span).toInt() - r
+                            val dy = (nextRand() % span).toInt() - r
+                            val cx = (bestX + dx).coerceIn(half, workW - 1 - half)
+                            val cy = (bestY + dy).coerceIn(half, workH - 1 - half)
+                            if (validSourceMap[cy * workW + cx]) {
+                                val c = patchSSD(x, y, cx, cy, bestCost)
+                                if (c < bestCost) {
+                                    bestCost = c; bestX = cx; bestY = cy
+                                }
+                            }
+                            r /= 2
+                        }
+
+                        nnfX[idx] = bestX
+                        nnfY[idx] = bestY
+                        nnfCost[idx] = bestCost
+                    }
+                }
+
+                // Pixel voting reconstruction
+                System.arraycopy(canvas, 0, nextCanvas, 0, canvas.size)
+                for (y in wMinY..wMaxY) {
+                    val row = y * workW
+                    for (x in wMinX..wMaxX) {
+                        val idx = row + x
+                        if (!workMask[idx]) continue
+                        var sumR = 0
+                        var sumG = 0
+                        var sumB = 0
+                        var count = 0
+                        for (dy in -1..1) {
+                            val ny = y + dy
+                            if (ny < wMinY || ny > wMaxY) continue
+                            val nRow = ny * workW
+                            for (dx in -1..1) {
+                                val nx = x + dx
+                                if (nx < wMinX || nx > wMaxX) continue
+                                val nIdx = nRow + nx
+                                if (workMask[nIdx] && nnfX[nIdx] >= 0) {
+                                    val sx = nnfX[nIdx] - dx
+                                    val sy = nnfY[nIdx] - dy
+                                    if (sx in 0 until workW && sy in 0 until workH) {
+                                        val p = origWork[sy * workW + sx]
+                                        sumR += (p ushr 16) and 255
+                                        sumG += (p ushr 8) and 255
+                                        sumB += p and 255
+                                        count++
+                                    }
+                                }
+                            }
+                        }
+                        if (count > 0) {
+                            nextCanvas[idx] = (0xFF shl 24) or ((sumR / count) shl 16) or ((sumG / count) shl 8) or (sumB / count)
+                        }
+                    }
+                }
+                System.arraycopy(nextCanvas, 0, canvas, 0, canvas.size)
+            }
+        }
+
+        // 4. Distance-field cosine edge feathering + subtle grain matching
+        val distField = IntArray(workW * workH)
+        val inf = workW + workH + 10
+        for (y in 0 until workH) {
+            val row = y * workW
+            for (x in 0 until workW) {
+                val idx = row + x
+                if (!workMask[idx]) {
+                    distField[idx] = 0
+                } else {
+                    val up = if (y > 0) distField[(y - 1) * workW + x] + 1 else 1
+                    val left = if (x > 0) distField[row + x - 1] + 1 else 1
+                    distField[idx] = min(inf, min(up, left))
+                }
+            }
+        }
+        for (y in (workH - 1) downTo 0) {
+            val row = y * workW
+            for (x in (workW - 1) downTo 0) {
+                val idx = row + x
+                if (!workMask[idx]) continue
+                val down = if (y + 1 < workH) distField[(y + 1) * workW + x] + 1 else 1
+                val right = if (x + 1 < workW) distField[row + x + 1] + 1 else 1
+                distField[idx] = min(distField[idx], min(down, right))
+            }
+        }
+
+        var noiseSigma = 0.0
+        if (params.noiseMatchStrength > 0.01 && validCount > 0) {
+            val sampleStep = max(1, validCount / 120)
+            var sum = 0.0
+            var sumSq = 0.0
+            var cnt = 0.0
+            var i = 0
+            while (i < validCount) {
+                val p = origWork[validSources[i]]
+                val lum = 0.299 * ((p ushr 16) and 255) + 0.587 * ((p ushr 8) and 255) + 0.114 * (p and 255)
+                sum += lum
+                sumSq += lum * lum
+                cnt += 1.0
+                i += sampleStep
+            }
+            if (cnt > 1.0) {
+                val mean = sum / cnt
+                noiseSigma = min(10.0, sqrt(max(0.0, sumSq / cnt - mean * mean)) * 0.25)
+            }
+        }
+
+        val maskSpan = max(1, min(wMaxX - wMinX + 1, wMaxY - wMinY + 1))
+        val featherPx = max(2.0, maskSpan * params.featherRatio * 0.5)
+        for (y in 0 until workH) {
+            val row = y * workW
+            for (x in 0 until workW) {
+                val idx = row + x
+                if (!workMask[idx]) continue
+                val t = (distField[idx].toDouble() / featherPx).coerceIn(0.0, 1.0)
+                val blendAlpha = 0.5 - 0.5 * cos(t * PI)
+                var grain = 0.0
+                if (noiseSigma > 0.3 && params.noiseMatchStrength > 0.01) {
+                    var n = (x * 374761393 + y * 668265263).toLong()
+                    n = (n xor (n ushr 13)) * 1274126177L
+                    val v1 = ((n xor (n ushr 16)) and 0xFFFFL) / 65535.0
+                    n = (n xor (n ushr 11)) * 2654435761L
+                    val v2 = ((n xor (n ushr 15)) and 0xFFFFL) / 65535.0
+                    grain = ((v1 + v2) - 1.0) * noiseSigma * params.noiseMatchStrength
+                }
+                val op = origWork[idx]
+                val sp = canvas[idx]
+                val r = (((op ushr 16) and 255) * (1.0 - blendAlpha) + (((sp ushr 16) and 255) + grain) * blendAlpha).roundToInt().coerceIn(0, 255)
+                val g = (((op ushr 8) and 255) * (1.0 - blendAlpha) + (((sp ushr 8) and 255) + grain) * blendAlpha).roundToInt().coerceIn(0, 255)
+                val b = ((op and 255) * (1.0 - blendAlpha) + ((sp and 255) + grain) * blendAlpha).roundToInt().coerceIn(0, 255)
+                canvas[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+
+        // 5. Paste back ONLY inside mask (outside pixels stay 100% lossless)
+        if (scale >= 1.0) {
+            for (wy in 0 until workH) {
+                val gy = roiMinY + wy
+                val mRow = gy * width
+                val wRow = wy * workW
+                for (wx in 0 until workW) {
+                    val gx = roiMinX + wx
+                    if (mask[mRow + gx]) {
+                        pixels[mRow + gx] = canvas[wRow + wx]
+                    }
+                }
+            }
+        } else {
+            val scaleX = (workW - 1).toDouble() / max(1, roiW - 1).toDouble()
+            val scaleY = (workH - 1).toDouble() / max(1, roiH - 1).toDouble()
+            for (gy in maskMinY..maskMaxY) {
+                val fy = (gy - roiMinY) * scaleY
+                val wy0 = fy.toInt().coerceIn(0, workH - 1)
+                val wy1 = min(workH - 1, wy0 + 1)
+                val dy = fy - wy0
+                val mRow = gy * width
+                for (gx in maskMinX..maskMaxX) {
+                    if (!mask[mRow + gx]) continue
+                    val fx = (gx - roiMinX) * scaleX
+                    val wx0 = fx.toInt().coerceIn(0, workW - 1)
+                    val wx1 = min(workW - 1, wx0 + 1)
+                    val dx = fx - wx0
+                    val p00 = canvas[wy0 * workW + wx0]
+                    val p10 = canvas[wy0 * workW + wx1]
+                    val p01 = canvas[wy1 * workW + wx0]
+                    val p11 = canvas[wy1 * workW + wx1]
+                    val w00 = (1.0 - dx) * (1.0 - dy)
+                    val w10 = dx * (1.0 - dy)
+                    val w01 = (1.0 - dx) * dy
+                    val w11 = dx * dy
+                    val r = (Color.red(p00) * w00 + Color.red(p10) * w10 + Color.red(p01) * w01 + Color.red(p11) * w11).roundToInt().coerceIn(0, 255)
+                    val g = (Color.green(p00) * w00 + Color.green(p10) * w10 + Color.green(p01) * w01 + Color.green(p11) * w11).roundToInt().coerceIn(0, 255)
+                    val b = (Color.blue(p00) * w00 + Color.blue(p10) * w10 + Color.blue(p01) * w01 + Color.blue(p11) * w11).roundToInt().coerceIn(0, 255)
+                    pixels[mRow + gx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+        }
+    }
+
+    private suspend fun spanInterpolate(pixels: IntArray, mask: BooleanArray, w: Int, h: Int) {
+        val spans = IntArray(w * h)
         for (vertical in listOf(false, true)) {
             val length = if (vertical) h else w
             val stride = if (vertical) w else 1
             val rows = if (vertical) w else h
             for (row in 0 until rows) {
-                val base = if (vertical) row else row*w
+                if (row % 32 == 0) currentCoroutineContext().ensureActive()
+                val base = if (vertical) row else row * w
                 var x = 0
                 while (x < length) {
-                    if (selected[base+x*stride] == 0) {
+                    if (!mask[base + x * stride]) {
                         x++
                         continue
                     }
                     val first = x
-                    while (x < length && selected[base+x*stride] != 0) x++
+                    while (x < length && mask[base + x * stride]) x++
                     if (first == 0 && x == length) continue
-                    val a = pixels[base+(if (first == 0) x else first-1)*stride]
-                    val b = if (x == length) a else pixels[base+x*stride]
-                    val span = x-first+1
+                    val a = pixels[base + (if (first == 0) x else first - 1) * stride]
+                    val b = if (x == length) a else pixels[base + x * stride]
+                    val span = x - first + 1
                     for (j in first until x) {
-                        val p = base+j*stride
-                        val weight = if (vertical && selected[p] in 1..w+1) selected[p] else 0
+                        val p = base + j * stride
+                        val weight = spans[p]
                         var value = 0
                         for (shift in 0..24 step 8) {
-                            val sample = (((a ushr shift) and 255)*(x-j) + ((b ushr shift) and 255)*(j-first+1))/span
+                            val sample = (((a ushr shift) and 255) * (x - j) + ((b ushr shift) and 255) * (j - first + 1)) / span
                             val channel = if (weight == 0) sample else
-                                (((pixels[p] ushr shift) and 255)*span + sample*weight)/(span+weight)
+                                (((pixels[p] ushr shift) and 255) * span + sample * weight) / (span + weight)
                             value = value or (channel shl shift)
                         }
                         pixels[p] = value
-                        selected[p] = span
+                        spans[p] = span
                     }
                 }
             }
         }
-        return Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
     }
 
     fun selection(source: Bitmap, strokes: List<PhotoStroke>, inverse: Boolean): PhotoSelection? {

@@ -23,9 +23,82 @@ PHOTO_PROMPTS = {
     "photo_global": "基于当前版本继续编辑，保留此前已完成的修改及未指定内容。",
 }
 ALLOWED_SCENES = ("document", "embossed", "curved_pack", "receipt", "signage", "translation", *PHOTO_PROMPTS)
+LOCAL_TUNE_SCENES = ("document", "embossed", "curved_pack", "receipt", "signage", "photo_local")
+ELIGIBLE_SCENES = (*ALLOWED_SCENES, "photo_local")
+
+LOCAL_PARAMS_BOUNDS: dict[str, tuple[type, float, float]] = {
+    "bg_sample_margin_px": (int, 2, 20),
+    "feather_ratio": (float, 0.00, 0.35),
+    "noise_match_strength": (float, 0.00, 1.00),
+    "soft_blur_radius": (float, 0.00, 1.50),
+    "lighting_blend_strength": (float, 0.00, 1.00),
+    "font_scale_bias": (float, 0.85, 1.15),
+    "patch_size_px": (int, 5, 15),
+    "patch_search_radius_px": (int, 16, 96),
+    "patch_iterations": (int, 1, 5),
+}
+
+
+def default_local_params(scene_tag: str) -> dict[str, Any]:
+    if scene_tag in ("curved_pack", "embossed"):
+        return {
+            "bg_sample_margin_px": 8,
+            "feather_ratio": 0.18,
+            "noise_match_strength": 0.60,
+            "soft_blur_radius": 0.45,
+            "lighting_blend_strength": 0.70,
+            "font_scale_bias": 0.98,
+            "patch_size_px": 9,
+            "patch_search_radius_px": 56,
+            "patch_iterations": 3,
+        }
+    if scene_tag == "signage":
+        return {
+            "bg_sample_margin_px": 10,
+            "feather_ratio": 0.16,
+            "noise_match_strength": 0.45,
+            "soft_blur_radius": 0.35,
+            "lighting_blend_strength": 0.55,
+            "font_scale_bias": 1.02,
+            "patch_size_px": 11,
+            "patch_search_radius_px": 64,
+            "patch_iterations": 3,
+        }
+    if scene_tag == "photo_local" or scene_tag.startswith("photo_"):
+        return {
+            "bg_sample_margin_px": 8,
+            "feather_ratio": 0.20,
+            "noise_match_strength": 0.50,
+            "soft_blur_radius": 0.25,
+            "lighting_blend_strength": 0.00,
+            "font_scale_bias": 1.00,
+            "patch_size_px": 9,
+            "patch_search_radius_px": 56,
+            "patch_iterations": 3,
+        }
+    return {
+        "bg_sample_margin_px": 5,
+        "feather_ratio": 0.10,
+        "noise_match_strength": 0.20,
+        "soft_blur_radius": 0.15,
+        "lighting_blend_strength": 0.25,
+        "font_scale_bias": 1.00,
+        "patch_size_px": 7,
+        "patch_search_radius_px": 32,
+        "patch_iterations": 2,
+    }
 
 
 def photo_baseline(tag: str) -> dict[str, Any]:
+    if tag == "photo_local":
+        return {
+            "prompt_template": "保留用户已确认的本地调整。",
+            "crop_margin_ratio": 0.33,
+            "feather_ratio": 0.10,
+            "recommended_models": [],
+            "timeout_seconds": 50,
+            "local_params": default_local_params("photo_local"),
+        }
     return {
         "prompt_template": PHOTO_PROMPTS[tag], "crop_margin_ratio": 0.33,
         "feather_ratio": 0.10, "recommended_models": [], "timeout_seconds": 50,
@@ -52,7 +125,44 @@ class PendingSample:
     session_history: list[dict[str, Any]] = field(default_factory=list)
 
 
-def sanitize_scene_policy(candidate: dict[str, Any], baseline: dict[str, Any]) -> dict[str, Any]:
+def sanitize_local_params(
+    raw_local: Any,
+    baseline_local: dict[str, Any] | None = None,
+    scene_tag: str = "document",
+) -> dict[str, Any]:
+    """Enforce strict whitelist, numeric bounds, and odd patch_size_px on local_params."""
+    defaults = default_local_params(scene_tag)
+    base = baseline_local if isinstance(baseline_local, dict) else {}
+    src = raw_local if isinstance(raw_local, dict) else {}
+
+    out: dict[str, Any] = {}
+    for key, (typ, lo, hi) in LOCAL_PARAMS_BOUNDS.items():
+        fallback = base.get(key, defaults[key])
+        raw_val = src.get(key, fallback)
+        if isinstance(raw_val, bool):
+            raw_val = fallback
+        try:
+            if typ is int:
+                val = int(round(float(raw_val)))
+                val = max(int(lo), min(int(hi), val))
+                if key == "patch_size_px" and val % 2 == 0:
+                    val = min(int(hi), val + 1)
+                out[key] = val
+            else:
+                fval = float(raw_val)
+                if fval != fval or fval in (float("inf"), float("-inf")):
+                    fval = float(defaults[key])
+                out[key] = round(max(float(lo), min(float(hi), fval)), 3)
+        except (TypeError, ValueError):
+            out[key] = defaults[key]
+    return out
+
+
+def sanitize_scene_policy(
+    candidate: dict[str, Any],
+    baseline: dict[str, Any],
+    scene_tag: str = "document",
+) -> dict[str, Any]:
     """Enforce strict client-compatible whitelist & bounds on a candidate scene policy."""
     out = copy.deepcopy(baseline)
 
@@ -89,6 +199,19 @@ def sanitize_scene_policy(candidate: dict[str, Any], baseline: dict[str, Any]) -
         ]
         if valid_models:
             out["recommended_models"] = valid_models[:5]
+
+    if isinstance(candidate.get("local_params"), dict):
+        out["local_params"] = sanitize_local_params(
+            candidate["local_params"],
+            baseline.get("local_params"),
+            scene_tag=scene_tag,
+        )
+    elif isinstance(baseline.get("local_params"), dict):
+        out["local_params"] = sanitize_local_params(
+            baseline["local_params"],
+            baseline.get("local_params"),
+            scene_tag=scene_tag,
+        )
 
     return out
 
@@ -155,7 +278,257 @@ def heuristic_tune_scene(
         f"[heuristic] scene={scene_tag} count={len(samples)} "
         f"(wrong_text={wrong_text}, style_mismatch={style_mismatch}, failed={failed}, notes={len(notes)})"
     )
-    return sanitize_scene_policy(tuned, baseline), summary
+    return sanitize_scene_policy(tuned, baseline, scene_tag=scene_tag), summary
+
+
+def heuristic_tune_local_params(
+    scene_tag: str,
+    samples: list[PendingSample],
+    baseline_local: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Deterministic fallback tuner for local_params based on user feedback notes."""
+    tuned = sanitize_local_params(baseline_local, baseline_local, scene_tag=scene_tag)
+    notes = [s.style_note.strip() for s in samples if s.style_note.strip()]
+    joined = " ".join(notes)
+
+    if any(k in joined for k in ("拉丝", "残影", "多余线条")):
+        tuned["patch_search_radius_px"] = int(tuned["patch_search_radius_px"]) + 8
+        tuned["patch_iterations"] = int(tuned["patch_iterations"]) + 1
+    if any(k in joined for k in ("边缘不自然", "生硬", "接缝")):
+        tuned["feather_ratio"] = float(tuned["feather_ratio"]) + 0.03
+        tuned["soft_blur_radius"] = float(tuned["soft_blur_radius"]) + 0.10
+    if any(k in joined for k in ("贴纸", "发灰", "太亮", "太暗", "背景不融")):
+        tuned["lighting_blend_strength"] = float(tuned["lighting_blend_strength"]) + 0.12
+        tuned["noise_match_strength"] = float(tuned["noise_match_strength"]) + 0.08
+    if any(k in joined for k in ("偏糊", "模糊")):
+        tuned["soft_blur_radius"] = float(tuned["soft_blur_radius"]) - 0.10
+    if "偏大" in joined:
+        tuned["font_scale_bias"] = float(tuned["font_scale_bias"]) - 0.03
+    if "偏小" in joined:
+        tuned["font_scale_bias"] = float(tuned["font_scale_bias"]) + 0.03
+
+    sanitized = sanitize_local_params(tuned, baseline_local, scene_tag=scene_tag)
+    summary = f"[heuristic_local] scene={scene_tag} count={len(samples)} notes={len(notes)}"
+    return sanitized, summary
+
+
+def call_openai_compat_tune_local_params(
+    scene_tag: str,
+    samples: list[PendingSample],
+    baseline_local: dict[str, Any],
+    api_key: str,
+    base_url: str,
+    model: str,
+    provider_label: str,
+    supabase_url: str = "",
+    service_role_key: str = "",
+    enable_vision: bool = True,
+    evidence: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Call VLM or DeepSeek to propose bounded local_params adjustments without touching cloud prompts."""
+    system_prompt = (
+        "你是 SnapOCR 本地离线改字与本地消除笔的渲染参数调优专家。"
+        "你只能根据脱敏前后对比图（如有）、用户评价与备注（含异常分类标签），输出优化后的 local_params 数值建议。"
+        "严格约束：\n"
+        "1. 仅输出合法 JSON 对象：{\"summary\": \"...\", \"local_params\": {...}}，严禁修改任何云端提示词或模型字段。\n"
+        "2. local_params 仅允许以下 9 个键并严格遵守合法范围：\n"
+        "   - bg_sample_margin_px: 整数 2~20\n"
+        "   - feather_ratio: 浮点 0.00~0.35\n"
+        "   - noise_match_strength: 浮点 0.00~1.00\n"
+        "   - soft_blur_radius: 浮点 0.00~1.50\n"
+        "   - lighting_blend_strength: 浮点 0.00~1.00\n"
+        "   - font_scale_bias: 浮点 0.85~1.15\n"
+        "   - patch_size_px: 奇数 5~15\n"
+        "   - patch_search_radius_px: 整数 16~96\n"
+        "   - patch_iterations: 整数 1~5\n"
+        "3. summary 用简明中文概括本地视觉问题与调参理由（<=160字）。"
+    )
+    baseline_wrapper = {"local_params": baseline_local}
+    if enable_vision:
+        user_content, img_count = build_multimodal_user_content(
+            scene_tag=scene_tag,
+            samples=samples,
+            baseline=baseline_wrapper,
+            supabase_url=supabase_url,
+            service_role_key=service_role_key,
+        )
+        final_user_content: Any = user_content if img_count > 0 else user_content[0]["text"]
+    else:
+        user_content, _ = build_multimodal_user_content(scene_tag, samples, baseline_wrapper)
+        final_user_content = user_content[0]["text"]
+        img_count = 0
+
+    req_payload: dict[str, Any] = {
+        "model": model,
+        "temperature": 0.2,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": final_user_content},
+        ],
+    }
+    if img_count == 0:
+        req_payload["response_format"] = {"type": "json_object"}
+
+    body = json.dumps(req_payload, ensure_ascii=False).encode("utf-8")
+    endpoint = base_url.rstrip("/") + "/chat/completions"
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        raw = json.loads(resp.read().decode("utf-8"))
+
+    content = raw["choices"][0]["message"]["content"]
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    content = str(content).strip()
+    if content.startswith("```"):
+        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.DOTALL).strip()
+    match = re.search(r"\{.*\}", content, flags=re.DOTALL)
+    if match:
+        content = match.group(0)
+    proposal = json.loads(content)
+    if not isinstance(proposal, dict):
+        raise ValueError("Model response is not a JSON object")
+
+    raw_local = proposal.get("local_params", proposal)
+    sanitized = sanitize_local_params(raw_local, baseline_local, scene_tag=scene_tag)
+    if evidence is not None:
+        visual = sum(item["type"] == "text" for item in user_content[1:]) if img_count else 0
+        evidence.update(
+            path=provider_label + ("_local_vision" if img_count else "_local_text"),
+            images=img_count,
+            visual_samples=visual,
+            pairs=img_count - visual,
+        )
+    mode_tag = f"{provider_label}:{model}:local_vision({img_count}imgs)" if img_count > 0 else f"{provider_label}:{model}:local_text"
+    summary = str(proposal.get("summary", f"Auto-tuned local_params for {scene_tag}")).strip()
+    return sanitized, f"[{mode_tag}] {summary[:200]}"
+
+
+def tune_scene_batch(
+    scene_tag: str,
+    samples: list[PendingSample],
+    baseline_scene: dict[str, Any],
+    active_vlm_key: str = "",
+    active_vlm_url: str = "",
+    active_vlm_model: str = "qwen-vl-max",
+    active_text_key: str = "",
+    active_text_url: str = "",
+    active_text_model: str = "deepseek-chat",
+    supabase_url: str = "",
+    supabase_service_role_key: str = "",
+    evidence: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Dual-track scene tuner: cloud samples tune prompts/cloud params; local samples tune ONLY local_params."""
+    local_samples = [s for s in samples if s.engine_used == "local" or scene_tag == "photo_local"]
+    cloud_samples = [s for s in samples if s.engine_used != "local" and scene_tag != "photo_local"]
+
+    merged = copy.deepcopy(baseline_scene)
+    parts: list[str] = []
+
+    if cloud_samples:
+        tuned_cloud: dict[str, Any] | None = None
+        cloud_summary = ""
+        if active_vlm_key.strip():
+            try:
+                tuned_cloud, cloud_summary = call_openai_compat_tune_scene(
+                    scene_tag=scene_tag,
+                    samples=cloud_samples,
+                    baseline=baseline_scene,
+                    api_key=active_vlm_key.strip(),
+                    base_url=active_vlm_url,
+                    model=active_vlm_model,
+                    provider_label="dashscope",
+                    supabase_url=supabase_url,
+                    service_role_key=supabase_service_role_key,
+                    enable_vision=True,
+                    evidence=evidence,
+                )
+            except Exception as exc:
+                cloud_summary = f"(DashScope fallback: {type(exc).__name__})"
+
+        if tuned_cloud is None and active_text_key.strip():
+            try:
+                tuned_cloud, ds_summary = call_openai_compat_tune_scene(
+                    scene_tag=scene_tag,
+                    samples=cloud_samples,
+                    baseline=baseline_scene,
+                    api_key=active_text_key.strip(),
+                    base_url=active_text_url,
+                    model=active_text_model,
+                    provider_label="deepseek",
+                    enable_vision=False,
+                    evidence=evidence,
+                )
+                cloud_summary = f"{ds_summary} {cloud_summary}".strip()
+            except Exception as exc:
+                cloud_summary = f"{cloud_summary} (DeepSeek fallback: {type(exc).__name__})".strip()
+
+        if tuned_cloud is None:
+            tuned_cloud, h_summary = heuristic_tune_scene(scene_tag, cloud_samples, baseline_scene)
+            cloud_summary = f"{h_summary} {cloud_summary}".strip()
+
+        if scene_tag in PHOTO_PROMPTS:
+            merged["prompt_template"] = tuned_cloud["prompt_template"]
+        else:
+            for k in ("prompt_template", "crop_margin_ratio", "feather_ratio", "timeout_seconds", "recommended_models"):
+                if k in tuned_cloud:
+                    merged[k] = tuned_cloud[k]
+        parts.append(cloud_summary)
+
+    if local_samples:
+        base_local = sanitize_local_params(baseline_scene.get("local_params"), None, scene_tag=scene_tag)
+        tuned_local: dict[str, Any] | None = None
+        local_summary = ""
+        if active_vlm_key.strip():
+            try:
+                tuned_local, local_summary = call_openai_compat_tune_local_params(
+                    scene_tag=scene_tag,
+                    samples=local_samples,
+                    baseline_local=base_local,
+                    api_key=active_vlm_key.strip(),
+                    base_url=active_vlm_url,
+                    model=active_vlm_model,
+                    provider_label="dashscope",
+                    supabase_url=supabase_url,
+                    service_role_key=supabase_service_role_key,
+                    enable_vision=True,
+                    evidence=evidence,
+                )
+            except Exception as exc:
+                local_summary = f"(DashScope local fallback: {type(exc).__name__})"
+
+        if tuned_local is None and active_text_key.strip():
+            try:
+                tuned_local, ds_summary = call_openai_compat_tune_local_params(
+                    scene_tag=scene_tag,
+                    samples=local_samples,
+                    baseline_local=base_local,
+                    api_key=active_text_key.strip(),
+                    base_url=active_text_url,
+                    model=active_text_model,
+                    provider_label="deepseek",
+                    enable_vision=False,
+                    evidence=evidence,
+                )
+                local_summary = f"{ds_summary} {local_summary}".strip()
+            except Exception as exc:
+                local_summary = f"{local_summary} (DeepSeek local fallback: {type(exc).__name__})".strip()
+
+        if tuned_local is None:
+            tuned_local, h_local_summary = heuristic_tune_local_params(scene_tag, local_samples, base_local)
+            local_summary = f"{h_local_summary} {local_summary}".strip()
+
+        merged["local_params"] = sanitize_local_params(tuned_local, base_local, scene_tag=scene_tag)
+        parts.append(local_summary)
+
+    return merged, " ; ".join(p for p in parts if p)
 
 
 def download_eval_crop_data_url(
@@ -647,7 +1020,7 @@ def run_auto_tune(
             )
             by_scene.setdefault(sample.scene_tag, []).append(sample)
 
-        eligible = {k: v for k, v in by_scene.items() if k in ALLOWED_SCENES and len(v) >= min_samples}
+        eligible = {k: v for k, v in by_scene.items() if k in ELIGIBLE_SCENES and len(v) >= min_samples}
         if not eligible:
             return {
                 "triggered": False,
@@ -698,7 +1071,7 @@ def run_auto_tune(
             if BATCH_SIZE < len(pending) < BATCH_SIZE + min_samples and len(pending) >= 2 * min_samples:
                 limit = len(pending) - min_samples
             samples = pending[:limit]
-            if scene_tag in PHOTO_PROMPTS:
+            if scene_tag in PHOTO_PROMPTS or scene_tag == "photo_local":
                 scenes_map.setdefault(scene_tag, photo_baseline(scene_tag))
             baseline_scene = scenes_map.get(scene_tag)
             if not isinstance(baseline_scene, dict):
@@ -707,48 +1080,20 @@ def run_auto_tune(
             evidence = dict(path="rules", images=0, visual_samples=0, pairs=0,
                             selected=len(samples), remaining=rows[0][12] - len(samples))
             analysis[scene_tag] = evidence
-            tuned_scene: dict[str, Any] | None = None
-            summary = ""
-
-            if active_vlm_key.strip():
-                try:
-                    tuned_scene, summary = call_openai_compat_tune_scene(
-                        scene_tag=scene_tag,
-                        samples=samples,
-                        baseline=baseline_scene,
-                        api_key=active_vlm_key.strip(),
-                        base_url=active_vlm_url,
-                        model=active_vlm_model,
-                        provider_label="dashscope",
-                        supabase_url=supabase_url,
-                        service_role_key=supabase_service_role_key,
-                        enable_vision=True, evidence=evidence,
-                    )
-                except Exception as exc:
-                    summary = f"(DashScope fallback: {type(exc).__name__})"
-
-            if tuned_scene is None and active_text_key.strip():
-                try:
-                    tuned_scene, ds_summary = call_openai_compat_tune_scene(
-                        scene_tag=scene_tag,
-                        samples=samples,
-                        baseline=baseline_scene,
-                        api_key=active_text_key.strip(),
-                        base_url=active_text_url,
-                        model=active_text_model,
-                        provider_label="deepseek",
-                        enable_vision=False, evidence=evidence,
-                    )
-                    summary = f"{ds_summary} {summary}".strip()
-                except Exception as exc:
-                    summary = f"{summary} (DeepSeek fallback: {type(exc).__name__})".strip()
-
-            if tuned_scene is None:
-                tuned_scene, h_summary = heuristic_tune_scene(scene_tag, samples, baseline_scene)
-                summary = f"{h_summary} {summary}".strip()
-
-            if scene_tag in PHOTO_PROMPTS:
-                tuned_scene = {**baseline_scene, "prompt_template": tuned_scene["prompt_template"]}
+            tuned_scene, summary = tune_scene_batch(
+                scene_tag=scene_tag,
+                samples=samples,
+                baseline_scene=baseline_scene,
+                active_vlm_key=active_vlm_key,
+                active_vlm_url=active_vlm_url,
+                active_vlm_model=active_vlm_model,
+                active_text_key=active_text_key,
+                active_text_url=active_text_url,
+                active_text_model=active_text_model,
+                supabase_url=supabase_url,
+                supabase_service_role_key=supabase_service_role_key,
+                evidence=evidence,
+            )
             scenes_map[scene_tag] = tuned_scene
             summaries.append(summary)
             consumed_ids.extend(s.sample_id for s in samples)
