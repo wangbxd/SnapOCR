@@ -237,7 +237,7 @@ enum PhotoEditAgent {
         }
 
         let bufCount = w * h * 4
-        var buffer = [UInt8](UnsafeBufferPointer(start: pixels, count: bufCount))
+        var buffer = Array(UnsafeMutableBufferPointer(start: pixels, count: bufCount))
         try repairMaskedBuffer(
             pixels: &buffer,
             width: w,
@@ -429,8 +429,7 @@ enum PhotoEditAgent {
             var nnfY = [Int](repeating: -1, count: workW * workH)
             var nnfCost = [Int](repeating: Int.max, count: workW * workH)
 
-            var rngState: UInt64 = 0x9E3779B97F4A7C15 ^ UInt64(workW &* 131 &+ workH &* 977)
-            @inline(__always)
+            var rngState: UInt64 = 0x9E3779B97F4A7C15 ^ UInt64(bitPattern: Int64(workW &* 131 &+ workH &* 977))
             func nextRand() -> UInt64 {
                 rngState ^= rngState << 13
                 rngState ^= rngState >> 7
@@ -438,7 +437,6 @@ enum PhotoEditAgent {
                 return rngState
             }
 
-            @inline(__always)
             func patchSSD(tx: Int, ty: Int, sx: Int, sy: Int, bestLimit: Int) -> Int {
                 var sum = 0
                 var dy = -half

@@ -397,10 +397,10 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
             }
 
             let blendedPatch: UIImage
-            let softnessFactor = max(0.0, style.blendSoftness / 0.35)
-            let policyBlur = CGFloat(localParams.softBlurRadius) * softnessFactor
-            let legacyBlur = style.blendSoftness > 0.05 ? style.blendSoftness * max(0.5, min(2.4, rawRect.height * 0.022)) : 0
-            let blurRadius = style.blendSoftness <= 0.01 ? 0 : max(policyBlur, legacyBlur * 0.65)
+            let softnessFactor: CGFloat = max(0.0, style.blendSoftness / 0.35)
+            let policyBlur: CGFloat = CGFloat(localParams.softBlurRadius) * softnessFactor
+            let legacyBlur: CGFloat = style.blendSoftness > 0.05 ? style.blendSoftness * max(0.5, min(2.4, rawRect.height * 0.022)) : 0
+            let blurRadius: CGFloat = style.blendSoftness <= 0.01 ? 0 : max(policyBlur, legacyBlur * 0.65)
             if blurRadius > 0.05 {
                 blendedPatch = applySubtleBlur(to: textPatch, radius: blurRadius) ?? textPatch
             } else {
