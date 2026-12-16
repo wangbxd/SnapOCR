@@ -56,9 +56,15 @@ struct LocalImageTextEditor: ImageTextEditorProtocol {
         newText: String,
         style: TextReplacementStyle
     ) async throws -> UIImage {
-        let localParams = (localParamsOverride ?? (await MainActor.run {
-            AgentPolicyStore.shared.localParams(for: scene)
-        })).clamped()
+        let rawLocalParams: LocalRenderParams
+        if let override = localParamsOverride {
+            rawLocalParams = override
+        } else {
+            rawLocalParams = await MainActor.run {
+                AgentPolicyStore.shared.localParams(for: scene)
+            }
+        }
+        let localParams = rawLocalParams.clamped()
 
         let uprightImage = image.normalizedUpImage()
         guard let cgImage = uprightImage.cgImage else {
