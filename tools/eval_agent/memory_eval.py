@@ -130,3 +130,88 @@ def evaluate_memory_ab(
         gate_passed=len(reasons) == 0,
         gate_reasons=reasons,
     )
+
+
+def compute_memory_confidence_badge(
+    memory: dict[str, Any],
+    attribution_confidence: float | None = None,
+) -> dict[str, Any]:
+    """V0.8.2: Lightweight offline AB-style confidence badge for pending case memories."""
+    scene = str(memory.get("scene") or "document")
+    agent = str(memory.get("agent") or ("photo" if scene.startswith("photo_") else "text"))
+    keywords = [str(k).strip() for k in (memory.get("trigger_keywords") or []) if str(k).strip()]
+    lesson = str(memory.get("lesson") or "").strip()
+    avoid = str(memory.get("avoid_pitfall") or "").strip()
+
+    probe_instr = " ".join(keywords[:4]) if keywords else lesson[:24]
+    probe_cues = [k for k in keywords[:2] if len(k) >= 2]
+    synthetic_bank = [{
+        "id": "probe",
+        "agent": agent,
+        "scene": scene,
+        "scope": "shared_sanitized",
+        "status": "active",
+        "owner_user_id": "",
+        "trigger_keywords": keywords,
+        "lesson": lesson,
+        "avoid_pitfall": avoid,
+    }]
+    synthetic_cases = [{
+        "id": "probe_case",
+        "scene": scene,
+        "instruction": probe_instr or scene,
+        "base_prompt": "保持原图主体与非目标区域不变。",
+        "required_guard_cues": probe_cues,
+        "baseline_first_turn_ok": False,
+        "baseline_correction_turns": 1,
+        "baseline_unintended_edit": True,
+    }]
+    ab = evaluate_memory_ab(agent, synthetic_cases, synthetic_bank)
+    ab_gain = ab.gate_passed and ab.on_first_turn_rate > ab.off_first_turn_rate
+
+    score = 0.35
+    if ab_gain:
+        score += 0.30
+    if len(lesson) >= 12:
+        score += 0.15
+    if avoid:
+        score += 0.10
+    if attribution_confidence is not None:
+        score += 0.10 * max(0.0, min(1.0, float(attribution_confidence)))
+    score = round(min(1.0, score), 3)
+
+    if score >= 0.80 and ab_gain:
+        badge = "高置信"
+    elif score >= 0.55:
+        badge = "待核对"
+    else:
+        badge = "需细审"
+    return {
+        "badge": badge,
+        "score": score,
+        "ab_gain": ab_gain,
+        "gate_passed": ab.gate_passed,
+    }
+
+
+def _self_check() -> dict[str, Any]:
+    """Baseline self-check for CI regression guard."""
+    sample_mem = {
+        "agent": "photo",
+        "scene": "photo_background",
+        "trigger_keywords": ["背景", "标志"],
+        "lesson": "换背景时明确保护瓶身绿色标志与边缘高光。",
+        "avoid_pitfall": "避免误擦标志",
+    }
+    res = compute_memory_confidence_badge(sample_mem, attribution_confidence=0.85)
+    return {"ok": res["badge"] == "高置信" and res["ab_gain"], "result": res}
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+
+    chk = _self_check()
+    print(json.dumps(chk, ensure_ascii=False))
+    if not chk["ok"]:
+        sys.exit(1)

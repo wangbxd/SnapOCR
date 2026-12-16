@@ -324,6 +324,7 @@ def call_openai_compat_tune_local_params(
     service_role_key: str = "",
     enable_vision: bool = True,
     evidence: dict[str, Any] | None = None,
+    historical_context: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Call VLM or DeepSeek to propose bounded local_params adjustments without touching cloud prompts."""
     system_prompt = (
@@ -341,7 +342,8 @@ def call_openai_compat_tune_local_params(
         "   - patch_size_px: 奇数 5~15\n"
         "   - patch_search_radius_px: 整数 16~96\n"
         "   - patch_iterations: 整数 1~5\n"
-        "3. summary 用简明中文概括本地视觉问题与调参理由（<=160字）。"
+        "3. summary 用简明中文概括本地视觉问题与调参理由（<=160字）。\n"
+        "4. 若输入包含 historical_context（core_summary / success_memories / failure_guards），新提案不得违背其中已验证的保护规则；historical_context 仅作防遗忘参考，不计入本批样本数。"
     )
     baseline_wrapper = {"local_params": baseline_local}
     if enable_vision:
@@ -351,10 +353,16 @@ def call_openai_compat_tune_local_params(
             baseline=baseline_wrapper,
             supabase_url=supabase_url,
             service_role_key=service_role_key,
+            historical_context=historical_context,
         )
         final_user_content: Any = user_content if img_count > 0 else user_content[0]["text"]
     else:
-        user_content, _ = build_multimodal_user_content(scene_tag, samples, baseline_wrapper)
+        user_content, _ = build_multimodal_user_content(
+            scene_tag,
+            samples,
+            baseline_wrapper,
+            historical_context=historical_context,
+        )
         final_user_content = user_content[0]["text"]
         img_count = 0
 
@@ -424,6 +432,7 @@ def tune_scene_batch(
     supabase_url: str = "",
     supabase_service_role_key: str = "",
     evidence: dict[str, Any] | None = None,
+    historical_context: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Dual-track scene tuner: cloud samples tune prompts/cloud params; local samples tune ONLY local_params."""
     local_samples = [s for s in samples if s.engine_used == "local" or scene_tag == "photo_local"]
@@ -449,6 +458,7 @@ def tune_scene_batch(
                     service_role_key=supabase_service_role_key,
                     enable_vision=True,
                     evidence=evidence,
+                    historical_context=historical_context,
                 )
             except Exception as exc:
                 cloud_summary = f"(DashScope fallback: {type(exc).__name__})"
@@ -465,6 +475,7 @@ def tune_scene_batch(
                     provider_label="deepseek",
                     enable_vision=False,
                     evidence=evidence,
+                    historical_context=historical_context,
                 )
                 cloud_summary = f"{ds_summary} {cloud_summary}".strip()
             except Exception as exc:
@@ -500,6 +511,7 @@ def tune_scene_batch(
                     service_role_key=supabase_service_role_key,
                     enable_vision=True,
                     evidence=evidence,
+                    historical_context=historical_context,
                 )
             except Exception as exc:
                 local_summary = f"(DashScope local fallback: {type(exc).__name__})"
@@ -516,6 +528,7 @@ def tune_scene_batch(
                     provider_label="deepseek",
                     enable_vision=False,
                     evidence=evidence,
+                    historical_context=historical_context,
                 )
                 local_summary = f"{ds_summary} {local_summary}".strip()
             except Exception as exc:
@@ -561,6 +574,97 @@ def download_eval_crop_data_url(
         return None
 
 
+def load_historical_context(conn: Any, agent: str, scene_tag: str) -> dict[str, Any]:
+    """V0.8.2: Load core summary, active success memories (<=8), and failure guards (<=5) for anti-forgetting."""
+    ctx: dict[str, Any] = {
+        "note": "以下历史核心摘要、成功经验与失败防护规则仅作防遗忘约束参考，不计入本批新增样本数。",
+        "core_summary": "",
+        "protection_rules": [],
+        "success_memories": [],
+        "failure_guards": [],
+    }
+    if conn is None:
+        return ctx
+
+    try:
+        rows = conn.run(
+            """
+            select summary_text, protection_rules
+            from public.snapocr_core_summaries
+            where agent = :agent and status = 'active'
+            order by version desc
+            limit 1
+            """,
+            agent=agent,
+        )
+        if rows:
+            ctx["core_summary"] = str(rows[0][0] or "").strip()[:400]
+            raw_rules = rows[0][1]
+            if isinstance(raw_rules, str):
+                try:
+                    raw_rules = json.loads(raw_rules)
+                except Exception:
+                    raw_rules = []
+            if isinstance(raw_rules, list):
+                ctx["protection_rules"] = [str(r).strip()[:160] for r in raw_rules[:8] if str(r).strip()]
+    except Exception:
+        pass
+
+    try:
+        rows = conn.run(
+            """
+            select lesson, avoid_pitfall
+            from public.snapocr_case_memories
+            where agent = :agent and scene = :scene and status = 'active'
+            order by hit_count desc, created_at desc
+            limit 8
+            """,
+            agent=agent,
+            scene=scene_tag,
+        )
+        for r in rows or []:
+            lesson = str(r[0] or "").strip()[:240]
+            avoid = str(r[1] or "").strip()[:160]
+            if lesson:
+                ctx["success_memories"].append({"lesson": lesson, "avoid_pitfall": avoid})
+    except Exception:
+        pass
+
+    try:
+        rows = conn.run(
+            """
+            select failure_type, failure_summary, guard_rule
+            from public.snapocr_failure_memories
+            where agent = :agent and scene = :scene and status = 'active'
+            order by created_at desc
+            limit 5
+            """,
+            agent=agent,
+            scene=scene_tag,
+        )
+        for r in rows or []:
+            ctx["failure_guards"].append({
+                "failure_type": str(r[0] or "").strip()[:40],
+                "failure_summary": str(r[1] or "").strip()[:200],
+                "guard_rule": str(r[2] or "").strip()[:180],
+            })
+    except Exception:
+        pass
+
+    return ctx
+
+
+def _has_historical_context(ctx: dict[str, Any] | None) -> bool:
+    if not isinstance(ctx, dict):
+        return False
+    return bool(
+        str(ctx.get("core_summary") or "").strip()
+        or ctx.get("protection_rules")
+        or ctx.get("success_memories")
+        or ctx.get("failure_guards")
+    )
+
+
 def build_multimodal_user_content(
     scene_tag: str,
     samples: list[PendingSample],
@@ -568,6 +672,7 @@ def build_multimodal_user_content(
     supabase_url: str = "",
     service_role_key: str = "",
     max_visual_pairs: int = 5,
+    historical_context: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Build OpenAI-compatible multimodal content blocks (text + desensitized local crop pairs)."""
     compact_samples = [
@@ -585,14 +690,15 @@ def build_multimodal_user_content(
         for idx, s in enumerate(samples[:BATCH_SIZE])
     ]
 
-    text_payload = json.dumps(
-        {
-            "scene_tag": scene_tag,
-            "current_policy": baseline,
-            "recent_samples": compact_samples,
-        },
-        ensure_ascii=False,
-    )
+    payload_obj: dict[str, Any] = {
+        "scene_tag": scene_tag,
+        "current_policy": baseline,
+        "recent_samples": compact_samples,
+    }
+    if _has_historical_context(historical_context):
+        payload_obj["historical_context"] = historical_context
+
+    text_payload = json.dumps(payload_obj, ensure_ascii=False)
 
     content: list[dict[str, Any]] = [
         {
@@ -638,6 +744,7 @@ def call_openai_compat_tune_scene(
     service_role_key: str = "",
     enable_vision: bool = True,
     evidence: dict[str, Any] | None = None,
+    historical_context: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Call DashScope Qwen-VL-Max (multimodal) or DeepSeek (text) to propose tuned scene JSON."""
     system_prompt = (
@@ -648,7 +755,8 @@ def call_openai_compat_tune_scene(
         "2. summary 用简明中文概括视觉与文字共性问题及本次改写要点（<=180字）。\n"
         "3. prompt_template 不超过 350 个中文字符，严禁出现任何 URL、域名或密钥。\n"
         "4. crop_margin_ratio 范围 0.15~0.80；feather_ratio 范围 0.05~0.25；timeout_seconds 范围 15~60。\n"
-        "5. 不要改变 recommended_models。"
+        "5. 不要改变 recommended_models。\n"
+        "6. 若输入包含 historical_context，新提案不得违背 core_summary 与 failure_guards 中已验证的保护规则；historical_context 仅作防遗忘参考，不计入本批样本数。"
     )
 
     if scene_tag in PHOTO_PROMPTS:
@@ -665,11 +773,17 @@ def call_openai_compat_tune_scene(
             baseline=baseline,
             supabase_url=supabase_url,
             service_role_key=service_role_key,
+            historical_context=historical_context,
         )
         # If no images were attached, send plain string content for max compatibility
         final_user_content: Any = user_content if img_count > 0 else user_content[0]["text"]
     else:
-        user_content, _ = build_multimodal_user_content(scene_tag, samples, baseline)
+        user_content, _ = build_multimodal_user_content(
+            scene_tag,
+            samples,
+            baseline,
+            historical_context=historical_context,
+        )
         final_user_content = user_content[0]["text"]
         img_count = 0
 
@@ -842,6 +956,15 @@ def _sync_v075_v076_post_commit(conn: Any, agent: str, scene_tag: str, samples: 
                     "session_history": s.session_history,
                 }, attr)
                 if mem:
+                    mem_title = str(mem["title"])
+                    try:
+                        from memory_eval import compute_memory_confidence_badge
+                        badge_info = compute_memory_confidence_badge(mem, attribution_confidence=attr.confidence)
+                        badge_tag = f"[{badge_info['badge']}] "
+                        if not mem_title.startswith("["):
+                            mem_title = (badge_tag + mem_title)[:80]
+                    except Exception:
+                        pass
                     conn.run(
                         """
                         insert into public.snapocr_case_memories(
@@ -855,7 +978,7 @@ def _sync_v075_v076_post_commit(conn: Any, agent: str, scene_tag: str, samples: 
                         on conflict (sample_id) do nothing
                         """,
                         sid=s.sample_id, uid=uid, agent=mem["agent"], scene=mem["scene"],
-                        attr=mem["attribution"], scope=mem["scope"], title=mem["title"],
+                        attr=mem["attribution"], scope=mem["scope"], title=mem_title,
                         kws=mem["trigger_keywords"], lesson=mem["lesson"], avoid=mem["avoid_pitfall"],
                     )
             elif attr.attribution == "correction" and s.outcome in ("wrong_text", "style_mismatch"):
@@ -1064,6 +1187,7 @@ def run_auto_tune(
         active_text_model = runtime["text_model"]
 
         analysis: dict[str, dict[str, Any]] = {}
+        local_offline_gates: dict[str, dict[str, Any]] = {}
         consumed_by_scene: dict[str, list[PendingSample]] = {}
         for scene_tag, pending in sorted(eligible.items()):
             # Leave overflow pending for later runs. Avoid stranding a short final batch.
@@ -1077,8 +1201,16 @@ def run_auto_tune(
             if not isinstance(baseline_scene, dict):
                 continue
 
+            scene_agent = "photo" if scene_tag.startswith("photo_") else "text"
+            hist_ctx = load_historical_context(conn, scene_agent, scene_tag)
+
             evidence = dict(path="rules", images=0, visual_samples=0, pairs=0,
-                            selected=len(samples), remaining=rows[0][12] - len(samples))
+                            selected=len(samples), remaining=rows[0][12] - len(samples),
+                            historical_refs={
+                                "has_core_summary": bool(hist_ctx.get("core_summary")),
+                                "success_count": len(hist_ctx.get("success_memories") or []),
+                                "failure_count": len(hist_ctx.get("failure_guards") or []),
+                            })
             analysis[scene_tag] = evidence
             tuned_scene, summary = tune_scene_batch(
                 scene_tag=scene_tag,
@@ -1093,7 +1225,28 @@ def run_auto_tune(
                 supabase_url=supabase_url,
                 supabase_service_role_key=supabase_service_role_key,
                 evidence=evidence,
+                historical_context=hist_ctx,
             )
+
+            has_local_update = (
+                isinstance(tuned_scene.get("local_params"), dict)
+                and (scene_tag == "photo_local" or any(s.engine_used == "local" for s in samples))
+            )
+            if has_local_update:
+                try:
+                    from local_offline_eval import evaluate_local_params_gate
+                    gate_report = evaluate_local_params_gate(
+                        scene_tag=scene_tag,
+                        baseline_local=baseline_scene.get("local_params"),
+                        candidate_local=tuned_scene.get("local_params"),
+                    )
+                    local_offline_gates[scene_tag] = gate_report
+                    if not gate_report["gate_passed"]:
+                        top_reasons = "; ".join(gate_report["reasons"][:2])
+                        summary = f"{summary} [本地离线闸门拦截: {top_reasons}，请勿转正]"
+                except Exception:
+                    pass
+
             scenes_map[scene_tag] = tuned_scene
             summaries.append(summary)
             consumed_ids.extend(s.sample_id for s in samples)
@@ -1146,7 +1299,7 @@ def run_auto_tune(
             """, candidate=candidate_version, scene=scene, token=token, revision=revision)
             if not changed:
                 raise RuntimeError("Stale Agent version or expired job")
-            diff_payload = {
+            diff_payload: dict[str, Any] = {
                 "agent": changed[0][0],
                 "threshold": min_samples,
                 "baseline_version": base_version,
@@ -1160,6 +1313,11 @@ def run_auto_tune(
                     for tag in sorted(analysis)
                 },
             }
+            if local_offline_gates:
+                diff_payload["local_offline_gate"] = {
+                    "gate_passed": all(g.get("gate_passed", False) for g in local_offline_gates.values()),
+                    "scenes": local_offline_gates,
+                }
             conn.run(
                 """
                 insert into public.snapocr_agent_upgrade_logs (
@@ -1210,7 +1368,7 @@ def run_auto_tune(
                 _sync_v075_v076_post_commit(conn, tuned_agent, s_tag, s_list)
             process_pending_review_runs(conn)
 
-        return {
+        ret: dict[str, Any] = {
             "triggered": True,
             "dry_run": dry_run,
             "baseline_version": base_version,
@@ -1221,6 +1379,12 @@ def run_auto_tune(
             "consumed_sample_count": len(consumed_ids),
             "notes": notes,
         }
+        if local_offline_gates:
+            ret["local_offline_gate"] = {
+                "gate_passed": all(g.get("gate_passed", False) for g in local_offline_gates.values()),
+                "scenes": local_offline_gates,
+            }
+        return ret
     except Exception:
         if token:
             conn.run("rollback")

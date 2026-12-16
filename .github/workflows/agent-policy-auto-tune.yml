@@ -58,11 +58,16 @@ jobs:
       - name: Run unit tests for auto-tuner
         run: python -m unittest discover -s tools/eval_agent -p "test_*.py" -v
 
-      - name: Verify production queue and baseline (read-only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Run offline baseline regression self-checks (local_params & memory_eval)
+        run: |
+          python tools/eval_agent/local_offline_eval.py --self-check
+          python tools/eval_agent/memory_eval.py
+
+      - name: Verify production queue and emit health summary (read-only)
+        if: github.ref == 'refs/heads/main'
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-        run: python tools/eval_agent/check_queue.py
+        run: python tools/eval_agent/check_queue.py --health-report
 
       - name: Auto-summarize pending samples & publish candidate policy
         if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -79,3 +84,28 @@ jobs:
             ARGS="${ARGS} --dry-run"
           fi
           python tools/eval_agent/auto_tune.py ${ARGS}
+
+      - name: Run guarded comparison if enabled
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.event.inputs.dry_run != 'true'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+          COMPARISON_FIXTURES_DIR: ${{ vars.SNAPOCR_COMPARISON_FIXTURES_DIR }}
+        run: |
+          STATUS_JSON=$(python tools/eval_agent/check_queue.py --check-comparison-ready)
+          echo "Comparison readiness: ${STATUS_JSON}"
+          SHOULD_RUN=$(python -c "import json,sys; d=json.loads(sys.argv[1]); print('1' if d.get('should_run') else '0')" "${STATUS_JSON}")
+          if [ "${SHOULD_RUN}" != "1" ]; then
+            echo "Skipping paid comparison (disabled, no draft, or insufficient budget)."
+            exit 0
+          fi
+          if [ -z "${COMPARISON_FIXTURES_DIR}" ] || [ ! -d "${COMPARISON_FIXTURES_DIR}" ]; then
+            echo "Skipping paid comparison: COMPARISON_FIXTURES_DIR is not configured on runner."
+            exit 0
+          fi
+          if [ -z "${DASHSCOPE_API_KEY}" ]; then
+            echo "Skipping paid comparison: DASHSCOPE_API_KEY is not set."
+            exit 0
+          fi
+          python -m pip install --quiet -r tools/eval_agent/worker-requirements.txt
+          SNAPOCR_ENABLE_PAID_COMPARISON=1 python tools/eval_agent/comparison.py --pack-dir "${COMPARISON_FIXTURES_DIR}"

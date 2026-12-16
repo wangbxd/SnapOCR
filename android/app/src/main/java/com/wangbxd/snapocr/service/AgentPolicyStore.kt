@@ -22,7 +22,7 @@ enum class EvalSceneTag(val rawValue: String, val displayName: String) {
     PHOTO_REPLACE("photo_replace", "局部替换"),
     PHOTO_BACKGROUND("photo_background", "更换背景"),
     PHOTO_GLOBAL("photo_global", "整图精修"),
-    PHOTO_LOCAL("photo_local", "本地修图");
+    PHOTO_LOCAL("photo_local", "本地修图/消除笔");
 
     val isPhoto get() = rawValue.startsWith("photo_")
     val photoPrompt get() = when (this) {

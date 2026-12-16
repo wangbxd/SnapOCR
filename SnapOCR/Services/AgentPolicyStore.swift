@@ -55,7 +55,7 @@ enum EvalSceneTag: String, CaseIterable, Identifiable, Codable {
         case .photoReplace: return "局部替换"
         case .photoBackground: return "更换背景"
         case .photoGlobal: return "整图精修"
-        case .photoLocal: return "本地修图"
+        case .photoLocal: return "本地修图/消除笔"
         }
     }
 }
