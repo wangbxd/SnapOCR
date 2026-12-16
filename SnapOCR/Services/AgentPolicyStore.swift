@@ -76,6 +76,8 @@ struct LocalRenderParams: Codable, Equatable {
     var texturePatchmatchStddev: Double
     var inkWeightSemibold: Double
     var inkWeightHeavy: Double
+    var neuralMinMaskAreaRatio: Double
+    var neuralMinBorderStddev: Double
 
     enum CodingKeys: String, CodingKey {
         case bgSampleMarginPx = "bg_sample_margin_px"
@@ -90,6 +92,8 @@ struct LocalRenderParams: Codable, Equatable {
         case texturePatchmatchStddev = "texture_patchmatch_stddev"
         case inkWeightSemibold = "ink_weight_semibold"
         case inkWeightHeavy = "ink_weight_heavy"
+        case neuralMinMaskAreaRatio = "neural_min_mask_area_ratio"
+        case neuralMinBorderStddev = "neural_min_border_stddev"
     }
 
     init(
@@ -104,7 +108,9 @@ struct LocalRenderParams: Codable, Equatable {
         patchIterations: Int,
         texturePatchmatchStddev: Double = 18.0,
         inkWeightSemibold: Double = 0.27,
-        inkWeightHeavy: Double = 0.43
+        inkWeightHeavy: Double = 0.43,
+        neuralMinMaskAreaRatio: Double = 0.03,
+        neuralMinBorderStddev: Double = 24.0
     ) {
         self.bgSampleMarginPx = bgSampleMarginPx
         self.featherRatio = featherRatio
@@ -118,6 +124,8 @@ struct LocalRenderParams: Codable, Equatable {
         self.texturePatchmatchStddev = texturePatchmatchStddev
         self.inkWeightSemibold = inkWeightSemibold
         self.inkWeightHeavy = inkWeightHeavy
+        self.neuralMinMaskAreaRatio = neuralMinMaskAreaRatio
+        self.neuralMinBorderStddev = neuralMinBorderStddev
     }
 
     init(from decoder: Decoder) throws {
@@ -135,6 +143,8 @@ struct LocalRenderParams: Codable, Equatable {
         self.texturePatchmatchStddev = try container.decodeIfPresent(Double.self, forKey: .texturePatchmatchStddev) ?? fallback.texturePatchmatchStddev
         self.inkWeightSemibold = try container.decodeIfPresent(Double.self, forKey: .inkWeightSemibold) ?? fallback.inkWeightSemibold
         self.inkWeightHeavy = try container.decodeIfPresent(Double.self, forKey: .inkWeightHeavy) ?? fallback.inkWeightHeavy
+        self.neuralMinMaskAreaRatio = try container.decodeIfPresent(Double.self, forKey: .neuralMinMaskAreaRatio) ?? fallback.neuralMinMaskAreaRatio
+        self.neuralMinBorderStddev = try container.decodeIfPresent(Double.self, forKey: .neuralMinBorderStddev) ?? fallback.neuralMinBorderStddev
     }
 
     static func defaultParams(for scene: EvalSceneTag) -> LocalRenderParams {
@@ -209,7 +219,9 @@ struct LocalRenderParams: Codable, Equatable {
             patchIterations: max(1, min(5, patchIterations)),
             texturePatchmatchStddev: max(10.0, min(35.0, texturePatchmatchStddev)),
             inkWeightSemibold: semibold,
-            inkWeightHeavy: heavy
+            inkWeightHeavy: heavy,
+            neuralMinMaskAreaRatio: max(0.005, min(0.25, neuralMinMaskAreaRatio)),
+            neuralMinBorderStddev: max(10.0, min(45.0, neuralMinBorderStddev))
         )
     }
 }

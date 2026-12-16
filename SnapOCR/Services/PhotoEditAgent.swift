@@ -226,11 +226,13 @@ enum PhotoEditAgent {
 
         var fullMask = [Bool](repeating: false, count: w * h)
         var minX = w, maxX = -1, minY = h, maxY = -1
+        var maskPixelCount = 0
         for y in 0..<h {
             let rowOff = y * w
             for x in 0..<w {
                 if alpha[(rowOff + x) * 4 + 3] > 0 {
                     fullMask[rowOff + x] = true
+                    maskPixelCount += 1
                     if x < minX { minX = x }
                     if x > maxX { maxX = x }
                     if y < minY { minY = y }
@@ -240,6 +242,30 @@ enum PhotoEditAgent {
         }
         guard maxX >= minX, maxY >= minY else {
             return UIImage(cgImage: image)
+        }
+
+        // V0.8.5: Policy-driven routing to on-demand CoreML LaMa-Dilated when installed & eligible
+        let ringPad = max(4, min(12, clampedParams.bgSampleMarginPx))
+        let rMinX = max(0, minX - ringPad), rMaxX = min(w - 1, maxX + ringPad)
+        let rMinY = max(0, minY - ringPad), rMaxY = min(h - 1, maxY + ringPad)
+        var lumSum = 0.0, lumSqSum = 0.0, ringCnt = 0.0
+        for gy in stride(from: rMinY, through: rMaxY, by: 2) {
+            for gx in stride(from: rMinX, through: rMaxX, by: 2) where !fullMask[gy * w + gx] {
+                let off = (gy * w + gx) * 4
+                let l = 0.299 * Double(pixels[off]) + 0.587 * Double(pixels[off + 1]) + 0.114 * Double(pixels[off + 2])
+                lumSum += l; lumSqSum += l * l; ringCnt += 1.0
+            }
+        }
+        let borderStdDev = ringCnt > 1.0 ? sqrt(max(0.0, lumSqSum / ringCnt - pow(lumSum / ringCnt, 2))) : 0.0
+        if let neuralResult = try? OfflineNeuralEngine.inpaintROI(
+            image: image,
+            fullMask: fullMask,
+            maskBounds: (minX, minY, maxX, maxY),
+            maskPixelCount: maskPixelCount,
+            borderStdDev: borderStdDev,
+            params: clampedParams
+        ) {
+            return neuralResult
         }
 
         let bufCount = w * h * 4
@@ -287,11 +313,13 @@ enum PhotoEditAgent {
 
         var fullMask = [Bool](repeating: false, count: w * h)
         var minX = w, maxX = -1, minY = h, maxY = -1
+        var maskPixelCount = 0
         for y in 0..<h {
             let rowOff = y * w
             for x in 0..<w {
                 if alpha[(rowOff + x) * 4 + 3] > 0 {
                     fullMask[rowOff + x] = true
+                    maskPixelCount += 1
                     if x < minX { minX = x }
                     if x > maxX { maxX = x }
                     if y < minY { minY = y }

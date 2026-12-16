@@ -273,7 +273,7 @@ d:\app\
 
 **正式发布基线 `v0.8.0`（`1.7.0` / `32`）**。生产迁移 `202612150001_v080_fix_quota_update_where.sql` 已应用，已完成云端/本地作品分组与多轮修改轨迹持久化、OCR 碎字过滤开关、整图精修提示词追加与贡献自定义异常分类、全图翻译暗房画布与文档扫描本机画质校验。文档扫描交接见 [V0.7.0 方案](docs/V0.7.0-plan.md) 与 [V0.7.0 交接指南](docs/V0.7.0-handoff.md)。
 
-**正式发布基线 `v0.8.4`（`1.7.4` / `36`）**　已完成 [V0.8.4 方案](docs/V0.8.4-plan.md) 全部实施、生产迁移 `202612180001_v084_doc_scan_scene.sql` 与 13 场景健康核验，44 项单测、PG16 集成 CI、Android CI 与 iOS IPA CI 全绿，`v0.8.4` 标签已推送触发双端发版。路线图收官版见 [V0.8.5 方案](docs/V0.8.5-plan.md) 与 [全量本地算法自动进化路线图](docs/LOCAL-AUTO-EVOLUTION-ROADMAP.md)。历史混合学习方案见 [V0.7.6 方案](docs/V0.7.6-plan.md)。
+**正式发布基线 `v0.8.4`（`1.7.4` / `36`）与路线图收官分支 `V0.8.5`（`1.7.5` / `37`）**　`v0.8.4` 已完成生产迁移 `202612180001_v084_doc_scan_scene.sql`、13 场景健康核验与双端发版。当前 `V0.8.5` 分支已按 [V0.8.5 方案](docs/V0.8.5-plan.md) 完成零主包膨胀的 `OfflineNeuralEngine`（按需下载/SHA-256 校验/子集化字体/CoreML LaMa 局部推理与 Android ONNX 调度）、`photo_local.local_params` 智能分流阈值（`neural_min_mask_area_ratio` / `neural_min_border_stddev`）及 47 项单测（无新增 DB 迁移，待 CI 验证与用户授权后合并 `main` 发版）。全量本地算法自动进化路线图（V0.8.2–V0.8.5）见 [docs/LOCAL-AUTO-EVOLUTION-ROADMAP.md](docs/LOCAL-AUTO-EVOLUTION-ROADMAP.md)。历史混合学习方案见 [V0.7.6 方案](docs/V0.7.6-plan.md)。
 
 历史基线参考：`v0.6.1`（`1.5.1` / `21`）详见 [V0.6.0 方案](docs/V0.6.0-plan.md) 与 [V0.6.0/V0.6.1 交接](docs/V0.6.0-handoff.md)。
 

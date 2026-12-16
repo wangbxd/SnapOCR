@@ -162,11 +162,13 @@ internal object PhotoEditAgent {
         var maxX = -1
         var minY = h
         var maxY = -1
+        var maskPixelCount = 0
         for (y in 0 until h) {
             val row = y * w
             for (x in 0 until w) {
                 if ((selected[row + x] ushr 24) > 0) {
                     fullMask[row + x] = true
+                    maskPixelCount++
                     if (x < minX) minX = x
                     if (x > maxX) maxX = x
                     if (y < minY) minY = y
@@ -176,6 +178,36 @@ internal object PhotoEditAgent {
         }
         if (maxX < minX || maxY < minY) {
             return source.copy(Bitmap.Config.ARGB_8888, true)
+        }
+
+        // V0.8.5: Policy-driven routing to on-demand LaMa-Dilated when installed & eligible
+        val ringPad = clampedParams.bgSampleMarginPx.coerceIn(4, 12)
+        val rMinX = (minX - ringPad).coerceAtLeast(0)
+        val rMaxX = (maxX + ringPad).coerceAtMost(w - 1)
+        val rMinY = (minY - ringPad).coerceAtLeast(0)
+        val rMaxY = (maxY + ringPad).coerceAtMost(h - 1)
+        var lumSum = 0.0
+        var lumSqSum = 0.0
+        var ringCnt = 0.0
+        var gy = rMinY
+        while (gy <= rMaxY) {
+            var gx = rMinX
+            while (gx <= rMaxX) {
+                if (!fullMask[gy * w + gx]) {
+                    val p = pixels[gy * w + gx]
+                    val l = 0.299 * ((p ushr 16) and 255) + 0.587 * ((p ushr 8) and 255) + 0.114 * (p and 255)
+                    lumSum += l
+                    lumSqSum += l * l
+                    ringCnt += 1.0
+                }
+                gx += 2
+            }
+            gy += 2
+        }
+        val meanLum = if (ringCnt > 0.0) lumSum / ringCnt else 0.0
+        val borderStdDev = if (ringCnt > 1.0) sqrt((lumSqSum / ringCnt - meanLum * meanLum).coerceAtLeast(0.0)) else 0.0
+        OfflineNeuralEngine.inpaintIfEligible(source, fullMask, maskPixelCount, borderStdDev, clampedParams)?.let {
+            return it
         }
 
         repairMaskedPixels(pixels, w, h, fullMask, minX, minY, maxX, maxY, clampedParams)

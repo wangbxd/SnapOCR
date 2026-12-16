@@ -39,6 +39,8 @@ LOCAL_PARAMS_BOUNDS: dict[str, tuple[type, float, float]] = {
     "texture_patchmatch_stddev": (float, 10.0, 35.0),
     "ink_weight_semibold": (float, 0.18, 0.38),
     "ink_weight_heavy": (float, 0.34, 0.54),
+    "neural_min_mask_area_ratio": (float, 0.005, 0.25),
+    "neural_min_border_stddev": (float, 10.0, 45.0),
 }
 
 OCR_PARAMS_BOUNDS: dict[str, tuple[type, float, float]] = {
@@ -196,6 +198,8 @@ def default_local_params(scene_tag: str) -> dict[str, Any]:
             "texture_patchmatch_stddev": 18.0,
             "ink_weight_semibold": 0.27,
             "ink_weight_heavy": 0.43,
+            "neural_min_mask_area_ratio": 0.03,
+            "neural_min_border_stddev": 24.0,
         }
     if scene_tag == "signage":
         return {
@@ -211,6 +215,8 @@ def default_local_params(scene_tag: str) -> dict[str, Any]:
             "texture_patchmatch_stddev": 18.0,
             "ink_weight_semibold": 0.27,
             "ink_weight_heavy": 0.43,
+            "neural_min_mask_area_ratio": 0.03,
+            "neural_min_border_stddev": 24.0,
         }
     if scene_tag == "photo_local" or scene_tag.startswith("photo_"):
         return {
@@ -226,6 +232,8 @@ def default_local_params(scene_tag: str) -> dict[str, Any]:
             "texture_patchmatch_stddev": 18.0,
             "ink_weight_semibold": 0.27,
             "ink_weight_heavy": 0.43,
+            "neural_min_mask_area_ratio": 0.03,
+            "neural_min_border_stddev": 24.0,
         }
     return {
         "bg_sample_margin_px": 5,
@@ -240,6 +248,8 @@ def default_local_params(scene_tag: str) -> dict[str, Any]:
         "texture_patchmatch_stddev": 18.0,
         "ink_weight_semibold": 0.27,
         "ink_weight_heavy": 0.43,
+        "neural_min_mask_area_ratio": 0.03,
+        "neural_min_border_stddev": 24.0,
     }
 
 
@@ -462,10 +472,33 @@ def heuristic_tune_local_params(
         tuned["font_scale_bias"] = float(tuned["font_scale_bias"]) - 0.03
     if "偏小" in joined:
         tuned["font_scale_bias"] = float(tuned["font_scale_bias"]) + 0.03
+    if any(k in joined for k in ("大面积残影", "结构断裂", "复杂背景没消干净")):
+        tuned["neural_min_mask_area_ratio"] = float(tuned["neural_min_mask_area_ratio"]) - 0.005
+        tuned["neural_min_border_stddev"] = float(tuned["neural_min_border_stddev"]) - 2.0
+    if any(k in joined for k in ("太慢", "卡顿", "耗时过长")):
+        tuned["neural_min_mask_area_ratio"] = float(tuned["neural_min_mask_area_ratio"]) + 0.01
+        tuned["neural_min_border_stddev"] = float(tuned["neural_min_border_stddev"]) + 3.0
 
     sanitized = sanitize_local_params(tuned, baseline_local, scene_tag=scene_tag)
     summary = f"[heuristic_local] scene={scene_tag} count={len(samples)} notes={len(notes)}"
     return sanitized, summary
+
+
+def should_route_to_neural_inpaint(
+    mask_area_ratio: float,
+    border_stddev: float,
+    local_params: dict[str, Any],
+    model_installed: bool = True,
+    user_enabled: bool = True,
+) -> bool:
+    """Mirror of dual-platform V0.8.5 PatchMatch vs LaMa-Dilated routing policy."""
+    if not user_enabled or not model_installed:
+        return False
+    clean = sanitize_local_params(local_params, scene_tag="photo_local")
+    return (
+        float(mask_area_ratio) >= float(clean["neural_min_mask_area_ratio"])
+        or float(border_stddev) >= float(clean["neural_min_border_stddev"])
+    )
 
 
 def heuristic_tune_ocr_params(

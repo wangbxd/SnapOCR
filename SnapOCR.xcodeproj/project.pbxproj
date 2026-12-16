@@ -42,6 +42,7 @@
 		A10000210000000000000001 /* DocumentVaultStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000230000000000000001 /* DocumentVaultStore.swift */; };
 		A10000220000000000000001 /* BiometricLockManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000240000000000000001 /* BiometricLockManager.swift */; };
 		B10200000000000000000001 /* PhotoEditAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20200000000000000000001 /* PhotoEditAgent.swift */; };
+		B10300000000000000000001 /* OfflineNeuralEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20300000000000000000001 /* OfflineNeuralEngine.swift */; };
 		A10000230000000000000001 /* DocumentCameraPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000250000000000000001 /* DocumentCameraPicker.swift */; };
 		A10000240000000000000001 /* DocumentQuadCropView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000260000000000000001 /* DocumentQuadCropView.swift */; };
 		A10000250000000000000001 /* DocumentCaptureFlowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000270000000000000001 /* DocumentCaptureFlowView.swift */; };
@@ -88,6 +89,7 @@
 		A20000230000000000000001 /* DocumentVaultStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentVaultStore.swift; sourceTree = "<group>"; };
 		A20000240000000000000001 /* BiometricLockManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiometricLockManager.swift; sourceTree = "<group>"; };
 		B20200000000000000000001 /* PhotoEditAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoEditAgent.swift; sourceTree = "<group>"; };
+		B20300000000000000000001 /* OfflineNeuralEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineNeuralEngine.swift; sourceTree = "<group>"; };
 		A20000250000000000000001 /* DocumentCameraPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentCameraPicker.swift; sourceTree = "<group>"; };
 		A20000260000000000000001 /* DocumentQuadCropView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentQuadCropView.swift; sourceTree = "<group>"; };
 		A20000270000000000000001 /* DocumentCaptureFlowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentCaptureFlowView.swift; sourceTree = "<group>"; };
@@ -145,6 +147,7 @@
 				A20000230000000000000001 /* DocumentVaultStore.swift */,
 				A20000240000000000000001 /* BiometricLockManager.swift */,
 				B20200000000000000000001 /* PhotoEditAgent.swift */,
+				B20300000000000000000001 /* OfflineNeuralEngine.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -308,6 +311,7 @@
 				A10000210000000000000001 /* DocumentVaultStore.swift in Sources */,
 				A10000220000000000000001 /* BiometricLockManager.swift in Sources */,
 				B10200000000000000000001 /* PhotoEditAgent.swift in Sources */,
+				B10300000000000000000001 /* OfflineNeuralEngine.swift in Sources */,
 				A10000230000000000000001 /* DocumentCameraPicker.swift in Sources */,
 				A10000240000000000000001 /* DocumentQuadCropView.swift in Sources */,
 				A10000250000000000000001 /* DocumentCaptureFlowView.swift in Sources */,
@@ -363,7 +367,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 36;
+				CURRENT_PROJECT_VERSION = 37;
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_PREVIEWS = YES;
 				INFOPLIST_FILE = SnapOCR/Info.plist;
@@ -371,7 +375,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.7.4;
+				MARKETING_VERSION = 1.7.5;
 				PRODUCT_BUNDLE_IDENTIFIER = com.wangbxd.SnapOCR;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -386,7 +390,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 36;
+				CURRENT_PROJECT_VERSION = 37;
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_PREVIEWS = YES;
 				INFOPLIST_FILE = SnapOCR/Info.plist;
@@ -394,7 +398,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.7.4;
+				MARKETING_VERSION = 1.7.5;
 				PRODUCT_BUNDLE_IDENTIFIER = com.wangbxd.SnapOCR;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;

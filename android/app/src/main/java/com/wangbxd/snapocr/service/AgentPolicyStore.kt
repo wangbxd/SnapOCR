@@ -64,7 +64,9 @@ data class LocalRenderParams(
     val patchIterations: Int,
     val texturePatchmatchStddev: Double = 18.0,
     val inkWeightSemibold: Double = 0.27,
-    val inkWeightHeavy: Double = 0.43
+    val inkWeightHeavy: Double = 0.43,
+    val neuralMinMaskAreaRatio: Double = 0.03,
+    val neuralMinBorderStddev: Double = 24.0
 ) {
     fun clamped(): LocalRenderParams {
         var patchSize = patchSizePx.coerceIn(5, 15)
@@ -85,7 +87,9 @@ data class LocalRenderParams(
             patchIterations = patchIterations.coerceIn(1, 5),
             texturePatchmatchStddev = texturePatchmatchStddev.coerceIn(10.0, 35.0),
             inkWeightSemibold = semibold,
-            inkWeightHeavy = heavy
+            inkWeightHeavy = heavy,
+            neuralMinMaskAreaRatio = neuralMinMaskAreaRatio.coerceIn(0.005, 0.25),
+            neuralMinBorderStddev = neuralMinBorderStddev.coerceIn(10.0, 45.0)
         )
     }
 
@@ -102,6 +106,8 @@ data class LocalRenderParams(
         put("texture_patchmatch_stddev", texturePatchmatchStddev)
         put("ink_weight_semibold", inkWeightSemibold)
         put("ink_weight_heavy", inkWeightHeavy)
+        put("neural_min_mask_area_ratio", neuralMinMaskAreaRatio)
+        put("neural_min_border_stddev", neuralMinBorderStddev)
     }
 
     companion object {
@@ -175,7 +181,9 @@ data class LocalRenderParams(
                 patchIterations = obj.optInt("patch_iterations", d.patchIterations),
                 texturePatchmatchStddev = optFiniteDouble("texture_patchmatch_stddev", d.texturePatchmatchStddev),
                 inkWeightSemibold = optFiniteDouble("ink_weight_semibold", d.inkWeightSemibold),
-                inkWeightHeavy = optFiniteDouble("ink_weight_heavy", d.inkWeightHeavy)
+                inkWeightHeavy = optFiniteDouble("ink_weight_heavy", d.inkWeightHeavy),
+                neuralMinMaskAreaRatio = optFiniteDouble("neural_min_mask_area_ratio", d.neuralMinMaskAreaRatio),
+                neuralMinBorderStddev = optFiniteDouble("neural_min_border_stddev", d.neuralMinBorderStddev)
             ).clamped()
         }
     }
