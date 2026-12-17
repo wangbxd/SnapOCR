@@ -13,6 +13,10 @@
   - AI 无痕精修：使用通义万相、豆包 Seedream 或 OpenAI 对局部参考图重绘，按差异蒙版羽化回贴。可开启视觉风格诊断。
   - 本地极速修图：自动匹配字重、描边和斜度。关闭自动匹配可手动调整。
 
+## v0.8.8
+
+双端 `1.7.8`（构建号 `40`）新增消除笔整区建议、可滚动的 AI 对话历史和可选的脱敏操作选区。[更新说明](docs/releases/v0.8.8.md)
+
 ## v0.8.7
 
 双端 `1.7.7`（构建号 `39`）取消手填固定集 SHA-256。后台自动准备云端固定测试集，并筛选参与调优的授权样本。Android 已发布，iOS IPA 待补挂。[Android 下载](https://github.com/wangbxd/SnapOCR/releases/download/v0.8.7/SnapOCR-Android.apk) · [更新说明](docs/releases/v0.8.7.md) · [开发交接](docs/V0.8.7-handoff.md)
