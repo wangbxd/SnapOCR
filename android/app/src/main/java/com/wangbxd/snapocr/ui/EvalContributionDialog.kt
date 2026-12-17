@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -272,7 +273,7 @@ fun EvalContributionDialog(
                         .clip(RoundedCornerShape(10.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .onSizeChanged { canvasSize = it }
-                        .pointerInput(brushRatio, previewTarget) {
+                        .pointerInput(brushRatio, previewTarget, activeCanvasBitmap) {
                             detectDragGestures(
                                 onDragStart = { pos ->
                                     val rect = imageRectInCanvas()

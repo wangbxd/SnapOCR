@@ -113,7 +113,7 @@ internal object PhotoEditAgent {
             val height = box.height()
             if (width <= 0 || height <= 0 || height > source.height * .25f ||
                 max(width, height) < brush || width * height >= source.width * source.height * .18f) return@filter false
-            val samples = points.filter { box.contains(it.x.toInt(), it.y.toInt()) }
+            val samples = points.filter { box.contains(it.x, it.y) }
             val first = samples.firstOrNull() ?: return@filter false
             val last = samples.last()
             val travel = if (width >= height) abs(last.x - first.x) else abs(last.y - first.y)
