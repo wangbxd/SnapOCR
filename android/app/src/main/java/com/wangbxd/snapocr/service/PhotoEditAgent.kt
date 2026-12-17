@@ -13,6 +13,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -95,8 +96,11 @@ internal object PhotoEditAgent {
 
     suspend fun suggestedEraseStroke(source: Bitmap, line: PhotoStroke): PhotoStroke? = withContext(Dispatchers.Default) {
         val points = line.points.map { PointF(it.x * source.width, it.y * source.height) }
-        if (points.size < 2) return@withContext null
         val brush = line.width * min(source.width, source.height)
+        val firstPoint = points.firstOrNull() ?: return@withContext null
+        if (points.none { hypot(it.x - firstPoint.x, it.y - firstPoint.y) >= max(3f, brush * .35f) }) {
+            return@withContext null
+        }
         val boxes = try {
             TextRecognizerService.recognize(source).blocks.map { it.boundingBox }
         } catch (cancelled: CancellationException) {

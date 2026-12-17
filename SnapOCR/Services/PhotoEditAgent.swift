@@ -159,8 +159,9 @@ enum PhotoEditAgent {
     static func suggestedEraseStroke(_ image: UIImage, line: PhotoStroke) async throws -> PhotoStroke? {
         let size = image.size
         let points = line.points.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
-        guard points.count > 1 else { return nil }
         let brush = line.width * min(size.width, size.height)
+        guard let first = points.first,
+              points.contains(where: { hypot($0.x - first.x, $0.y - first.y) >= max(3, brush * 0.35) }) else { return nil }
         let result = try? await TextRecognizer.recognize(from: image, forVerification: true)
         try Task.checkCancellation()
         let boxes = result?.blocks.map { $0.rect(in: size) } ?? []
@@ -191,7 +192,11 @@ enum PhotoEditAgent {
         guard let cg = image.cgImage else { return nil }
         let size = image.size
         let padding = max(brush * 1.5, min(size.width, size.height) * 0.05)
-        let stroke = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        guard let first = points.first else { return nil }
+        let stroke = points.dropFirst().reduce(CGRect(origin: first, size: .zero)) { bounds, point in
+            let x = min(bounds.minX, point.x), y = min(bounds.minY, point.y)
+            return CGRect(x: x, y: y, width: max(bounds.maxX, point.x) - x, height: max(bounds.maxY, point.y) - y)
+        }
         let region = stroke.insetBy(dx: -padding, dy: -padding).integral
             .intersection(CGRect(origin: .zero, size: size))
         guard region.width * region.height <= size.width * size.height * 0.45,
