@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import UIKit
+import SwiftUI
 
 struct EvalInviteStatus: Codable, Equatable {
     let invited: Bool
@@ -178,6 +179,64 @@ enum EvalSampleOutcome: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+struct EvalSelectionGrid: Codable, Equatable {
+    static let side = 64
+    let bits: String
+
+    init?(mask: UIImage, crop: CGRect? = nil) {
+        guard var image = mask.cgImage else { return nil }
+        if let crop {
+            guard let cropped = image.cropping(to: crop) else { return nil }
+            image = cropped
+        }
+        guard let rgba = Self.raster(image) else { return nil }
+        self.init(cells: (0..<(Self.side * Self.side)).map { rgba[$0 * 4 + 3] > 0 })
+    }
+
+    private init?(cells: [Bool]) {
+        guard cells.contains(true) else { return nil }
+        var bytes = [UInt8](repeating: 0, count: cells.count / 8)
+        for i in cells.indices where cells[i] { bytes[i / 8] |= UInt8(1 << (i % 8)) }
+        bits = Data(bytes).base64EncodedString()
+    }
+
+    private var cells: [Bool]? {
+        guard bits.utf8.count == 684, let bytes = Data(base64Encoded: bits), bytes.count == 512 else { return nil }
+        return (0..<(Self.side * Self.side)).map { bytes[$0 / 8] & UInt8(1 << ($0 % 8)) != 0 }
+    }
+
+    private static func raster(_ image: CGImage) -> [UInt8]? {
+        var rgba = [UInt8](repeating: 0, count: side * side * 4)
+        let success = rgba.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                                          bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        return success ? rgba : nil
+    }
+
+    func removing(_ redactions: UIImage) -> Self? {
+        guard let cells, let image = redactions.cgImage, let rgba = Self.raster(image) else { return nil }
+        return Self(cells: cells.indices.map { cells[$0] && rgba[$0 * 4 + 3] == 0 })
+    }
+
+    func overlay(in rect: CGRect) -> Path {
+        guard let cells else { return Path() }
+        let width = rect.width / CGFloat(Self.side), height = rect.height / CGFloat(Self.side)
+        var path = Path()
+        for i in cells.indices where cells[i] {
+            path.addRect(CGRect(x: rect.minX + CGFloat(i % Self.side) * width,
+                                y: rect.minY + CGFloat(i / Self.side) * height, width: width, height: height))
+        }
+        return path
+    }
+
+    var isValid: Bool { cells != nil }
+}
+
 struct EvalSessionStep: Codable, Equatable, Identifiable {
     var id: Int { step }
     let step: Int
@@ -186,6 +245,8 @@ struct EvalSessionStep: Codable, Equatable, Identifiable {
     let model: String
     let instruction: String
     let notice: String
+    var editSelection: EvalSelectionGrid? = nil
+    var brushSelection: EvalSelectionGrid? = nil
 
     func sanitizedDictionary() -> [String: Any] {
         func scrub(_ raw: String, limit: Int) -> String {
@@ -193,7 +254,7 @@ struct EvalSessionStep: Codable, Equatable, Identifiable {
             let noURL = trimmed.replacingOccurrences(of: #"https?://\S+"#, with: "[redacted]", options: .regularExpression)
             return noURL.replacingOccurrences(of: #"sk-[A-Za-z0-9_-]{8,}"#, with: "[redacted]", options: .regularExpression)
         }
-        return [
+        var payload: [String: Any] = [
             "step": step,
             "operation": scrub(operation, limit: 40),
             "provider": scrub(provider, limit: 40),
@@ -201,6 +262,9 @@ struct EvalSessionStep: Codable, Equatable, Identifiable {
             "instruction": scrub(instruction, limit: 200),
             "notice": scrub(notice, limit: 200)
         ]
+        if let editSelection, editSelection.isValid { payload["edit_selection"] = ["bits": editSelection.bits] }
+        if let brushSelection, brushSelection.isValid { payload["brush_selection"] = ["bits": brushSelection.bits] }
+        return payload
     }
 }
 
@@ -400,7 +464,12 @@ final class EvalSampleService: ObservableObject {
         }
 
         let safeModel = model.lowercased().hasPrefix("sk-") ? "" : String(model.prefix(96))
-        let historyPayload = sessionHistory.prefix(12).map { $0.sanitizedDictionary() }
+        var historyPayload = sessionHistory.suffix(12).map { $0.sanitizedDictionary() }
+        while historyPayload.count > 1 {
+            let bytes = try JSONSerialization.data(withJSONObject: historyPayload, options: .withoutEscapingSlashes).count
+            if bytes <= 14_000 { break }
+            historyPayload.removeFirst()
+        }
         var recordBody: [String: Any] = [
             "id": sampleID,
             "user_id": uidLower,

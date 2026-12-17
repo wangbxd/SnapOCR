@@ -44,6 +44,8 @@ import java.util.UUID
 import kotlin.math.exp
 import kotlin.math.min
 
+private data class EraseProposal(val original: PhotoStroke, val suggested: PhotoStroke, val selection: PhotoSelection)
+
 internal data class PhotoRound(val scene: EvalSceneTag, val step: EvalSessionStep, val area: android.graphics.Rect? = null)
 
 private data class PhotoContribution(
@@ -97,11 +99,11 @@ internal class PhotoSession(cache: File, initial: Bitmap?) {
         file
     }
 
-    suspend fun change(next: Bitmap, operation: String = "本地调整") {
+    suspend fun change(next: Bitmap, operation: String = "本地调整", localRound: PhotoRound? = null) {
         val current = source ?: return
         if (versions.isEmpty()) versions.add(write(current))
         val saved = write(next)
-        val round = pending ?: PhotoRound(EvalSceneTag.PHOTO_LOCAL, EvalSessionStep(number, operation, "local", "", ""))
+        val round = pending ?: localRound ?: PhotoRound(EvalSceneTag.PHOTO_LOCAL, EvalSessionStep(number, operation, "local", "", ""))
         while (rounds.size > index) {
             rounds.removeAt(rounds.lastIndex)
             versions.removeAt(versions.lastIndex).delete()
@@ -137,9 +139,11 @@ internal fun PhotoStudioScreen(
     var jobTitle by remember { mutableStateOf("正在使用 AI 处理图片…") }
     var generating by remember { mutableStateOf(false) }
     var showChatHistory by remember { mutableStateOf(false) }
+    var historyUsesNextInstruction by remember { mutableStateOf(false) }
     val generated = session.pending != null
     val warning = session.pending?.step?.notice.orEmpty()
     var tool by remember { mutableStateOf(PhotoTool.HEAL) }
+    var eraseProposal by remember(image, tool) { mutableStateOf<EraseProposal?>(null) }
     var ink by remember { mutableStateOf(Color(0xFFFF405B)) }
     var anchor by remember(tool) { mutableStateOf<PointF?>(null) }
     var block by remember { mutableFloatStateOf(28f) }
@@ -187,7 +191,7 @@ internal fun PhotoStudioScreen(
     val gallery = remember(account) { File(context.noBackupFilesDir, "PhotoGallery/" + UUID.nameUUIDFromBytes(account.toByteArray())) }
     val works = remember(gallery) { gallery.listFiles()?.filter { it.extension == "png" }?.sortedByDescending { it.lastModified() }.orEmpty().toMutableStateList() }
     val candidate = session.candidate
-    val busy = tool == PhotoTool.FRAME || job != null || candidate != null || dirty || drawing
+    val busy = tool == PhotoTool.FRAME || job != null || candidate != null || dirty || drawing || eraseProposal != null
 
     fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
     fun launchWork(network: Boolean = false, action: suspend () -> Unit) {
@@ -356,7 +360,8 @@ internal fun PhotoStudioScreen(
                 currentCoroutineContext().ensureActive()
                 if (session.source === base) {
                     session.pending = PhotoRound(task.scene, EvalSessionStep(session.number, task.label,
-                        chosen.provider.key, chosen.imageEditModel, input, check), mask?.area)
+                        chosen.provider.key, chosen.imageEditModel, input, check,
+                        editSelection = mask?.let { EvalSelectionGrid.fromMask(it.tint, it.area) }), mask?.area)
                     session.candidate = result
                 }
             }
@@ -367,7 +372,8 @@ internal fun PhotoStudioScreen(
         val round = session.currentRound ?: return
         launchWork {
             val prevImage = if (candidate == null) session.read(session.index - 1) else image
-            val initialImage = runCatching { session.read(0) }.getOrNull() ?: prevImage
+            val initialImage = runCatching { session.read(0) }.getOrNull()
+                ?.takeIf { it.width == prevImage.width && it.height == prevImage.height } ?: prevImage
             val hasMultipleRounds = if (candidate != null) session.index > 0 else session.index > 1
             val history = session.rounds.take(session.index).map { it.step } + listOfNotNull(session.pending?.step)
             fun cropSample(bitmap: Bitmap): Bitmap {
@@ -384,6 +390,39 @@ internal fun PhotoStudioScreen(
         }
     }
 
+    fun paint(stroke: PhotoStroke, original: PhotoStroke? = null, suggest: Boolean = false) {
+        val activeTool = tool
+        launchWork {
+            if (suggest) {
+                val suggestion = try {
+                    PhotoEditAgent.suggestedEraseStroke(image, stroke)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                val mask = suggestion?.let { PhotoEditAgent.selection(image, listOf(it), false) }
+                if (suggestion != null && mask != null) {
+                    eraseProposal = EraseProposal(stroke, suggestion, mask)
+                    return@launchWork
+                }
+            }
+            val (edited, mask) = PhotoEditAgent.paint(image, activeTool, stroke, anchor, ink.toArgb(), block.toInt())
+            val brush = original?.let { PhotoEditAgent.selection(image, listOf(it), false) }
+            val round = PhotoRound(activeTool.scene, EvalSessionStep(session.number, activeTool.label, "local", "", "",
+                editSelection = EvalSelectionGrid.fromMask(mask),
+                brushSelection = brush?.let { EvalSelectionGrid.fromMask(it.tint) }))
+            session.change(edited, localRound = round)
+        }
+    }
+
+    val conversationSteps = session.rounds.take(session.index).map { it.step } + listOfNotNull(session.pending?.step)
+    if (showChatHistory) {
+        PhotoAIHistoryDialog(conversationSteps, session.pending?.step?.step, { showChatHistory = false }) {
+            if (historyUsesNextInstruction) nextInstruction = it else detail = it
+            showChatHistory = false
+        }
+    }
     if (showParticipation) MyContributionsDialog(auth) { showParticipation = false }
     contribution?.let { sample ->
         EvalContributionDialog(authManager = auth, sourceCrop = sample.before, previousCrop = sample.previousBefore,
@@ -467,12 +506,10 @@ internal fun PhotoStudioScreen(
                         })
                     } else if (tool.localBrush) {
                         key(image.width, image.height, tool) {
-                            PhotoBrush(image, null, width, 0, job == null, anchor, if (tool == PhotoTool.INK) ink else Color.Cyan) { stroke ->
+                            PhotoBrush(image, eraseProposal?.selection, width, 0, job == null && eraseProposal == null,
+                                anchor, if (tool == PhotoTool.INK) ink else Color.Cyan) { stroke ->
                                 if (tool == PhotoTool.CLONE && anchor == null) anchor = stroke.points.first()
-                                else launchWork {
-                                    val edited = PhotoEditAgent.paint(image, tool, stroke, anchor, ink.toArgb(), block.toInt())
-                                    session.change(edited, tool.label)
-                                }
+                                else paint(stroke, suggest = tool == PhotoTool.HEAL)
                             }
                         }
                     } else if (tool.masked) {
@@ -500,14 +537,10 @@ internal fun PhotoStudioScreen(
                         )
                     } else if (candidate != null) {
                         if (generated) {
-                            val steps = session.rounds.take(session.index).map { it.step } + listOfNotNull(session.pending?.step)
-                            PhotoAIHistoryCard(
-                                steps = steps,
-                                pendingStepId = session.pending?.step?.step,
-                                expanded = showChatHistory,
-                                onToggle = { showChatHistory = !showChatHistory },
-                                onSelectInstruction = { nextInstruction = it }
-                            )
+                            TextButton(onClick = {
+                                historyUsesNextInstruction = tool == PhotoTool.GLOBAL
+                                showChatHistory = true
+                            }) { Text("AI 对话历史（共 ${conversationSteps.size} 轮）") }
                             Text(config.provider.displayName + " · 发送" + range + " · 每次生成可能计费", fontSize = 12.sp)
                             Row(Modifier.horizontalScroll(rememberScrollState())) {
                                 TextButton(onClick = {
@@ -542,7 +575,21 @@ internal fun PhotoStudioScreen(
                             Button(onClick = { launchWork { session.change(candidate); detail = "" } }) { Text(if (generated && tool != PhotoTool.GLOBAL) "应用并继续改" else "应用") }
                         }
                     } else {
-                        if (tool.localBrush) {
+                        val proposal = eraseProposal
+                        if (proposal != null) {
+                            Text("要消除高亮的整个区域吗？", fontSize = 14.sp)
+                            Row {
+                                TextButton(onClick = { eraseProposal = null }) { Text("取消") }
+                                TextButton(onClick = {
+                                    eraseProposal = null
+                                    paint(proposal.original)
+                                }) { Text("只按笔迹") }
+                                Button(onClick = {
+                                    eraseProposal = null
+                                    paint(proposal.suggested, proposal.original)
+                                }) { Text("消除高亮区域") }
+                            }
+                        } else if (tool.localBrush) {
                             if (job != null) LinearProgressIndicator(Modifier.fillMaxWidth())
                             when (tool) {
                                 PhotoTool.HEAL -> Text("涂抹消除 · 双指缩放移动", fontSize = 13.sp)
@@ -617,14 +664,9 @@ internal fun PhotoStudioScreen(
                                 TextButton(onClick = { showVersions = true }) {
                                     Text("第 " + session.number + " 轮 · 查看修改画廊")
                                 }
-                                val appliedSteps = session.rounds.take(session.index).map { it.step }
-                                PhotoAIHistoryCard(
-                                    steps = appliedSteps,
-                                    pendingStepId = null,
-                                    expanded = showChatHistory,
-                                    onToggle = { showChatHistory = !showChatHistory },
-                                    onSelectInstruction = { detail = it }
-                                )
+                                TextButton(onClick = { historyUsesNextInstruction = false; showChatHistory = true }) {
+                                    Text("AI 对话历史（共 ${conversationSteps.size} 轮）")
+                                }
                             }
                             if (tool.masked) {
                                 Text(if (tool == PhotoTool.BACKGROUND) "涂出要保留的主体，粉色背景将替换" else "涂选修改位置，双指缩放移动", fontSize = 12.sp)
@@ -707,10 +749,10 @@ internal fun PhotoStudioScreen(
                                 Button(onClick = { request(false) }, enabled = !drawing) { Text("生成预览") }
                             }
                         }
-                        if (tool.eraserGroup) StudioTools(tool, false, job == null && !dirty) { tool = it }
+                        if (tool.eraserGroup) StudioTools(tool, false, job == null && !dirty && eraseProposal == null) { tool = it }
                     }
                 }
-                if (candidate == null && (job == null || tool.localBrush)) StudioTools(tool, true, job == null && !dirty) { tool = it }
+                if (candidate == null && (job == null || tool.localBrush)) StudioTools(tool, true, job == null && !dirty && eraseProposal == null) { tool = it }
             }
         }
     }
@@ -918,95 +960,33 @@ private fun PhotoAIProgressBar(
 }
 
 @Composable
-private fun PhotoAIHistoryCard(
+private fun PhotoAIHistoryDialog(
     steps: List<EvalSessionStep>,
     pendingStepId: Int?,
-    expanded: Boolean,
-    onToggle: () -> Unit,
+    onDismiss: () -> Unit,
     onSelectInstruction: (String) -> Unit
 ) {
-    if (steps.isEmpty()) return
-    val visibleSteps = if (expanded) steps else steps.takeLast(2)
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        shape = RoundedCornerShape(10.dp),
-        color = Color.White.copy(alpha = 0.06f)
-    ) {
-        Column(
-            modifier = Modifier.padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggle),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "AI 对话历史（共 ${steps.size} 轮）",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White
-                )
-                Text(
-                    if (expanded) "收起" else "展开",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-            visibleSteps.forEach { step ->
-                val isPending = pendingStepId != null && step.step == pendingStepId
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.White.copy(alpha = 0.08f)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = step.instruction.isNotBlank()) {
-                                onSelectInstruction(step.instruction)
-                            }
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                "第 ${step.step} 轮 · ${step.operation}" +
-                                    if (step.model.isNotBlank()) " (${step.model})" else "",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isPending) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.85f)
-                            )
-                            Text(
-                                if (isPending) "待确认" else "已应用",
-                                fontSize = 10.sp,
-                                color = if (isPending) Color(0xFFFFB638) else Color(0xFF67E6C6)
-                            )
-                        }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("AI 对话历史（共 ${steps.size} 轮）") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                steps.asReversed().forEach { step ->
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("第 ${step.step} 轮 · ${step.operation}", fontWeight = FontWeight.SemiBold)
+                        Text(if (step.step == pendingStepId) "待确认" else "已应用", fontSize = 12.sp)
+                        if (step.model.isNotBlank()) Text(step.model, fontSize = 12.sp)
                         if (step.instruction.isNotBlank()) {
-                            Text(
-                                "“${step.instruction}”",
-                                fontSize = 12.sp,
-                                color = Color.White.copy(alpha = 0.92f)
-                            )
+                            Text(step.instruction)
+                            TextButton(onClick = { onSelectInstruction(step.instruction) }) { Text("使用这条指令") }
+                        } else {
+                            Text(if (step.provider == "local") "本地操作" else "未填写补充要求", fontSize = 12.sp)
                         }
-                        if (step.notice.isNotBlank()) {
-                            Text(
-                                step.notice,
-                                fontSize = 11.sp,
-                                color = Color(0xFFFFB638)
-                            )
-                        }
+                        if (step.notice.isNotBlank()) Text(step.notice, fontSize = 12.sp)
                     }
                 }
             }
-        }
-    }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } }
+    )
 }

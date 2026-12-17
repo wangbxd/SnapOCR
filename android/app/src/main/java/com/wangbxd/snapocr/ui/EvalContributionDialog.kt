@@ -76,6 +76,7 @@ import com.wangbxd.snapocr.service.EvalSampleRecord
 import com.wangbxd.snapocr.service.EvalSampleService
 import com.wangbxd.snapocr.service.EvalSceneTag
 import com.wangbxd.snapocr.service.EvalSessionStep
+import com.wangbxd.snapocr.service.EvalSelectionGrid
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -89,6 +90,19 @@ private data class AndroidRedactionStroke(
     val points: List<Offset>,
     val widthRatio: Float
 )
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSelectionGrid(
+    grid: EvalSelectionGrid?, rect: android.graphics.RectF, color: Color
+) {
+    val cells = grid?.cells() ?: return
+    val side = EvalSelectionGrid.SIDE
+    val width = rect.width() / side
+    val height = rect.height() / side
+    for (i in cells.indices) {
+        if (cells[i]) drawRect(color, Offset(rect.left + (i % side) * width, rect.top + (i / side) * height),
+            androidx.compose.ui.geometry.Size(width, height))
+    }
+}
 
 @Composable
 fun EvalContributionDialog(
@@ -116,9 +130,10 @@ fun EvalContributionDialog(
     var styleNote by remember { mutableStateOf("") }
     var includeResult by remember { mutableStateOf(resultCrop != null) }
     var includeSessionHistory by remember { mutableStateOf(sessionHistory.isNotEmpty()) }
+    var includeSelection by remember { mutableStateOf(false) }
     var usePreviousAsBefore by remember { mutableStateOf(false) }
     var previewTarget by remember { mutableStateOf(0) } // 0 = 原图, 1 = 修改后
-    val activeSource = if (usePreviousAsBefore && previousCrop != null) previousCrop else sourceCrop
+    val activeSource = if ((usePreviousAsBefore || includeSelection) && previousCrop != null) previousCrop else sourceCrop
     var agreed by remember { mutableStateOf(false) }
     var allowMemoryReuse by remember { mutableStateOf(false) }
     var brushRatio by remember { mutableFloatStateOf(0.045f) }
@@ -141,31 +156,56 @@ fun EvalContributionDialog(
         return android.graphics.RectF(left, top, left + w, top + h)
     }
 
-    fun bakeRedactions(bitmap: Bitmap): Bitmap {
-        if (strokes.isEmpty()) return bitmap
-        val copy = bitmap.copy(Bitmap.Config.ARGB_8888, true)
-        val canvas = Canvas(copy)
+    fun paintRedactions(bitmap: Bitmap, padding: Float = 0f, minimumWidth: Float = 4f) {
+        val canvas = Canvas(bitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.BLACK
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
-        val minDim = min(copy.width, copy.height).toFloat()
+        val minDim = min(bitmap.width, bitmap.height).toFloat()
         for (stroke in strokes) {
-            if (stroke.points.isEmpty()) continue
-            paint.strokeWidth = (stroke.widthRatio * minDim).coerceAtLeast(4f)
-            val path = android.graphics.Path()
-            val first = stroke.points.first()
-            path.moveTo(first.x * copy.width, first.y * copy.height)
-            if (stroke.points.size == 1) {
-                path.lineTo(first.x * copy.width + 0.5f, first.y * copy.height + 0.5f)
+            val first = stroke.points.firstOrNull() ?: continue
+            paint.strokeWidth = (stroke.widthRatio * minDim).coerceAtLeast(minimumWidth) + padding
+            val x = first.x * bitmap.width
+            val y = first.y * bitmap.height
+            if (stroke.points.all { it == first }) {
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(x, y, paint.strokeWidth / 2, paint)
+                paint.style = Paint.Style.STROKE
             } else {
-                stroke.points.drop(1).forEach { pt -> path.lineTo(pt.x * copy.width, pt.y * copy.height) }
+                val path = android.graphics.Path()
+                path.moveTo(x, y)
+                stroke.points.drop(1).forEach { pt -> path.lineTo(pt.x * bitmap.width, pt.y * bitmap.height) }
+                canvas.drawPath(path, paint)
             }
-            canvas.drawPath(path, paint)
         }
-        return copy
+    }
+
+    fun bakeRedactions(bitmap: Bitmap): Bitmap {
+        if (strokes.isEmpty()) return bitmap
+        return bitmap.copy(Bitmap.Config.ARGB_8888, true).also { paintRedactions(it) }
+    }
+
+    fun contributionHistory(): List<EvalSessionStep> {
+        val entries = if (includeSessionHistory) sessionHistory else sessionHistory.takeLast(1)
+        val current = sessionHistory.lastOrNull()
+        val redactions = if (includeSelection) {
+            val side = EvalSelectionGrid.SIDE
+            // Use the source aspect ratio when mapping the brush onto square grid cells.
+            val bitmap = Bitmap.createBitmap(activeSource.width, activeSource.height, Bitmap.Config.ARGB_8888)
+            paintRedactions(bitmap, padding = 3f * maxOf(bitmap.width, bitmap.height) / side)
+            Bitmap.createScaledBitmap(bitmap, side, side, true)
+        } else null
+        return entries.map { step ->
+            val shareArea = step.step == current?.step && redactions != null
+            val exported = if (includeSessionHistory) step else EvalSessionStep(step.step, step.operation, "", "", "")
+            exported.copy(
+                editSelection = if (shareArea) step.editSelection?.removing(checkNotNull(redactions)) else null,
+                brushSelection = if (shareArea) step.brushSelection?.removing(checkNotNull(redactions)) else null
+            )
+        }.filter { includeSessionHistory || it.editSelection != null || it.brushSelection != null }
     }
 
     AlertDialog(
@@ -182,7 +222,18 @@ fun EvalContributionDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                if (previousCrop != null) {
+                if (sessionHistory.lastOrNull()?.editSelection != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = includeSelection, onCheckedChange = {
+                            includeSelection = it
+                            if (it) previewTarget = 0
+                        })
+                        Text("附带本轮操作选区", Modifier.padding(start = 8.dp), fontSize = 13.sp)
+                    }
+                    if (includeSelection) Text("粉色是实际修改区，青色是原始笔迹。黑色脱敏区会同时遮住选区。",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (previousCrop != null && !includeSelection) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = !usePreviousAsBefore,
@@ -202,7 +253,7 @@ fun EvalContributionDialog(
                         FilterChip(
                             selected = previewTarget == 0,
                             onClick = { previewTarget = 0 },
-                            label = { Text(if (usePreviousAsBefore) "上一轮" else "初始原图", fontSize = 12.sp) }
+                            label = { Text(if (includeSelection) "本轮输入" else if (usePreviousAsBefore) "上一轮" else "初始原图", fontSize = 12.sp) }
                         )
                         FilterChip(
                             selected = previewTarget == 1,
@@ -256,6 +307,11 @@ fun EvalContributionDialog(
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val rect = imageRectInCanvas()
                         val minDim = min(rect.width(), rect.height())
+                        if (includeSelection && previewTarget == 0) {
+                            val step = sessionHistory.lastOrNull()
+                            drawSelectionGrid(step?.editSelection, rect, Color(0xFFEC407A).copy(alpha = .42f))
+                            drawSelectionGrid(step?.brushSelection, rect, Color.Cyan.copy(alpha = .65f))
+                        }
                         val all = strokes.toList() + if (activePoints.isNotEmpty()) {
                             listOf(AndroidRedactionStroke(activePoints, brushRatio))
                         } else emptyList()
@@ -305,7 +361,7 @@ fun EvalContributionDialog(
                                     ),
                                 contentScale = ContentScale.Fit
                             )
-                            Text(if (usePreviousAsBefore) "上一轮" else "初始原图", fontSize = 11.sp)
+                            Text(if (includeSelection) "本轮输入" else if (usePreviousAsBefore) "上一轮" else "初始原图", fontSize = 11.sp)
                         }
                         Column(
                             modifier = Modifier
@@ -506,7 +562,7 @@ fun EvalContributionDialog(
                                 model = model,
                                 outcome = outcome,
                                 styleNote = mergedNote.take(300),
-                                sessionHistory = if (includeSessionHistory) sessionHistory else emptyList(),
+                                sessionHistory = contributionHistory(),
                                 allowMemoryReuse = allowMemoryReuse
                             )
                         }.onSuccess {
@@ -1917,9 +1973,28 @@ private fun AdminSampleQueryPanel(authManager: AuthManager) {
                     Text("用户：${item.optString("user_nickname")} (${item.optString("user_email")})", fontSize = 12.sp)
                     Text("场景：${item.optString("scene_tag")} · 评价：${item.optString("outcome")}", fontSize = 12.sp)
                     if (item.optString("style_note").isNotBlank()) Text("备注：${item.optString("style_note")}", fontSize = 12.sp)
-                    srcBmp?.let {
+                    srcBmp?.let { source ->
                         Text("修改前（脱敏）", fontSize = 11.sp, color = Color.Gray)
-                        Image(it.asImageBitmap(), "修改前", Modifier.fillMaxWidth().height(220.dp), contentScale = ContentScale.Fit)
+                        val history = item.optJSONArray("session_history")
+                        val last = history?.optJSONObject(history.length() - 1)
+                        val edit = last?.optJSONObject("edit_selection")?.optString("bits")?.let(::EvalSelectionGrid)
+                        val brush = last?.optJSONObject("brush_selection")?.optString("bits")?.let(::EvalSelectionGrid)
+                        if (edit != null || brush != null) {
+                            Text("粉色：实际修改区 · 青色：原始笔迹", fontSize = 11.sp, color = Color.Gray)
+                        }
+                        Box(Modifier.fillMaxWidth().height(220.dp)) {
+                            Image(source.asImageBitmap(), "修改前", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                            Canvas(Modifier.fillMaxSize()) {
+                                val scale = min(size.width / source.width, size.height / source.height)
+                                val width = source.width * scale
+                                val height = source.height * scale
+                                val left = (size.width - width) / 2
+                                val top = (size.height - height) / 2
+                                val rect = android.graphics.RectF(left, top, left + width, top + height)
+                                drawSelectionGrid(edit, rect, Color(0xFFEC407A).copy(alpha = .42f))
+                                drawSelectionGrid(brush, rect, Color.Cyan.copy(alpha = .65f))
+                            }
+                        }
                     }
                     dstBmp?.let {
                         Text("修改后（脱敏）", fontSize = 11.sp, color = Color.Gray)

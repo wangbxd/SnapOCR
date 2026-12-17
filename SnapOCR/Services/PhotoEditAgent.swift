@@ -156,8 +156,101 @@ enum PhotoEditAgent {
         }
     }
 
+    static func suggestedEraseStroke(_ image: UIImage, line: PhotoStroke) async throws -> PhotoStroke? {
+        let size = image.size
+        let points = line.points.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
+        guard points.count > 1 else { return nil }
+        let brush = line.width * min(size.width, size.height)
+        let result = try? await TextRecognizer.recognize(from: image, forVerification: true)
+        try Task.checkCancellation()
+        let boxes = result?.blocks.map { $0.rect(in: size) } ?? []
+        let crossed = boxes.filter { box in
+            guard box.width > 0, box.height > 0, box.height <= size.height * 0.25,
+                  max(box.width, box.height) >= brush,
+                  box.width * box.height < size.width * size.height * 0.18 else { return false }
+            let samples = points.filter { box.contains($0) }
+            guard let first = samples.first, let last = samples.last else { return false }
+            let travel = box.width >= box.height ? abs(last.x - first.x) : abs(last.y - first.y)
+            return travel >= min(brush * 0.6, max(box.width, box.height) * 0.3)
+        }
+        guard crossed.count <= 1,
+              let box = crossed.first ?? contrastRegion(image, points: points, brush: brush) else { return nil }
+        let margin = min(6, max(2, min(box.height, box.width) * 0.08))
+        let rect = box.insetBy(dx: -margin, dy: -margin)
+            .intersection(CGRect(origin: .zero, size: size))
+        let corners = [
+            CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+            CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)
+        ]
+        return PhotoStroke(points: corners.map { CGPoint(x: $0.x / size.width, y: $0.y / size.height) },
+                           width: line.width, erase: false, lasso: true)
+    }
+
+    // Use a bounded, connected foreground only when the local border is a consistent background.
+    private static func contrastRegion(_ image: UIImage, points: [CGPoint], brush: CGFloat) -> CGRect? {
+        guard let cg = image.cgImage else { return nil }
+        let size = image.size
+        let padding = max(brush * 1.5, min(size.width, size.height) * 0.05)
+        let stroke = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        let region = stroke.insetBy(dx: -padding, dy: -padding).integral
+            .intersection(CGRect(origin: .zero, size: size))
+        guard region.width * region.height <= size.width * size.height * 0.45,
+              let cropped = cg.cropping(to: region) else { return nil }
+        let scale = min(1, 256 / max(region.width, region.height))
+        let width = Int(region.width * scale), height = Int(region.height * scale)
+        guard width > 4, height > 4 else { return nil }
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let rasterized = pixels.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard rasterized else { return nil }
+        let corners = [0, width - 1, (height - 1) * width, width * height - 1]
+        let background = (0..<3).map { channel in corners.reduce(0) { $0 + Int(pixels[$1 * 4 + channel]) } / 4 }
+        func difference(_ index: Int) -> Int {
+            max(abs(Int(pixels[index * 4]) - background[0]),
+                abs(Int(pixels[index * 4 + 1]) - background[1]),
+                abs(Int(pixels[index * 4 + 2]) - background[2]))
+        }
+        guard corners.allSatisfy({ difference($0) <= 24 }) else { return nil }
+        var seeds = points.map { point in
+            let x = min(width - 1, max(0, Int((point.x - region.minX) * CGFloat(width) / region.width)))
+            let y = min(height - 1, max(0, Int((point.y - region.minY) * CGFloat(height) / region.height)))
+            return y * width + x
+        }
+        seeds.removeAll { difference($0) < 48 }
+        guard let seed = seeds.max(by: { difference($0) < difference($1) }) else { return nil }
+        var visited = [Bool](repeating: false, count: width * height)
+        visited[seed] = true
+        var queue = [seed]
+        var head = 0
+        var left = width, right = 0, top = height, bottom = 0
+        while head < queue.count {
+            let index = queue[head]
+            head += 1
+            let x = index % width, y = index / width
+            guard x > 0, y > 0, x < width - 1, y < height - 1 else { return nil }
+            left = min(left, x); right = max(right, x); top = min(top, y); bottom = max(bottom, y)
+            for neighbor in [index - 1, index + 1, index - width, index + width]
+                where !visited[neighbor] && difference(neighbor) >= 40 {
+                visited[neighbor] = true
+                queue.append(neighbor)
+            }
+        }
+        let dx = region.width / CGFloat(width), dy = region.height / CGFloat(height)
+        guard queue.count >= 20, queue.count < width * height / 3,
+              seeds.filter({ visited[$0] }).count * 2 >= seeds.count,
+              max(CGFloat(right - left + 1) * dx, CGFloat(bottom - top + 1) * dy) > brush * 1.25 else { return nil }
+        return CGRect(x: region.minX + CGFloat(left) * dx, y: region.minY + CGFloat(top) * dy,
+                      width: CGFloat(right - left + 1) * dx, height: CGFloat(bottom - top + 1) * dy)
+    }
+
     static func paint(_ image: UIImage, tool: PhotoTool, line: PhotoStroke,
-                      anchor: CGPoint?, color: UIColor, block: Int) async throws -> UIImage {
+                      anchor: CGPoint?, color: UIColor, block: Int) async throws -> (image: UIImage, mask: UIImage) {
         guard let start = line.points.first, let cg = image.cgImage else { throw Failure("无法读取图片") }
         let size = image.size
         let bounds = CGRect(origin: .zero, size: size)
@@ -178,13 +271,13 @@ enum PhotoEditAgent {
         try Task.checkCancellation()
         if tool == .heal || tool == .text {
             let localParams = await MainActor.run { AgentPolicyStore.shared.localParams(for: .photoLocal) }
-            return try repair(cg, mask: mask, params: localParams)
+            return (try repair(cg, mask: mask, params: localParams), mask)
         }
         if tool == .clone, let anchor {
             let localParams = await MainActor.run { AgentPolicyStore.shared.localParams(for: .photoLocal) }
             let dx = Int(round(origin.x - anchor.x * size.width))
             let dy = Int(round(origin.y - anchor.y * size.height))
-            return try softClone(cg, mask: mask, offsetX: dx, offsetY: dy, params: localParams)
+            return (try softClone(cg, mask: mask, offsetX: dx, offsetY: dy, params: localParams), mask)
         }
         let layer = PhotoSelection.render(size) { ctx in
             if tool == .clone, let anchor {
@@ -200,10 +293,11 @@ enum PhotoEditAgent {
             }
             mask.draw(in: bounds, blendMode: .destinationIn, alpha: 1)
         }
-        return PhotoSelection.render(size) { _ in
+        let result = PhotoSelection.render(size) { _ in
             image.draw(in: bounds)
             layer.draw(in: bounds)
         }
+        return (result, mask)
     }
 
     // ROI Masked PatchMatch texture synthesis with span-interpolation seed, cosine feathering and grain matching.

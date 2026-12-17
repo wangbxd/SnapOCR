@@ -3,6 +3,7 @@ package com.wangbxd.snapocr.service
 import android.graphics.*
 import com.wangbxd.snapocr.model.AIProviderConfig
 import com.wangbxd.snapocr.model.AIProviderKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -10,6 +11,8 @@ import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -90,8 +93,108 @@ internal object PhotoEditAgent {
         return output
     }
 
+    suspend fun suggestedEraseStroke(source: Bitmap, line: PhotoStroke): PhotoStroke? = withContext(Dispatchers.Default) {
+        val points = line.points.map { PointF(it.x * source.width, it.y * source.height) }
+        if (points.size < 2) return@withContext null
+        val brush = line.width * min(source.width, source.height)
+        val boxes = try {
+            TextRecognizerService.recognize(source).blocks.map { it.boundingBox }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val crossed = boxes.filter { box ->
+            val width = box.width()
+            val height = box.height()
+            if (width <= 0 || height <= 0 || height > source.height * .25f ||
+                max(width, height) < brush || width * height >= source.width * source.height * .18f) return@filter false
+            val samples = points.filter { box.contains(it.x.toInt(), it.y.toInt()) }
+            val first = samples.firstOrNull() ?: return@filter false
+            val last = samples.last()
+            val travel = if (width >= height) abs(last.x - first.x) else abs(last.y - first.y)
+            travel >= min(brush * .6f, max(width, height) * .3f)
+        }
+        if (crossed.size > 1) return@withContext null
+        val box = crossed.firstOrNull()?.let { RectF(it) }
+            ?: contrastRegion(source, points, brush) ?: return@withContext null
+        val margin = (min(box.width(), box.height()) * .08f).coerceIn(2f, 6f)
+        val left = (box.left - margin).coerceAtLeast(0f) / source.width
+        val top = (box.top - margin).coerceAtLeast(0f) / source.height
+        val right = (box.right + margin).coerceAtMost(source.width.toFloat()) / source.width
+        val bottom = (box.bottom + margin).coerceAtMost(source.height.toFloat()) / source.height
+        PhotoStroke(listOf(PointF(left, top), PointF(right, top), PointF(right, bottom), PointF(left, bottom)),
+            line.width, 2)
+    }
+
+    // Use a bounded, connected foreground only when the local border is a consistent background.
+    private fun contrastRegion(source: Bitmap, points: List<PointF>, brush: Float): RectF? {
+        val padding = max(brush * 1.5f, min(source.width, source.height) * .05f)
+        val region = Rect(
+            floor(points.minOf { it.x } - padding).toInt().coerceAtLeast(0),
+            floor(points.minOf { it.y } - padding).toInt().coerceAtLeast(0),
+            ceil(points.maxOf { it.x } + padding).toInt().coerceAtMost(source.width),
+            ceil(points.maxOf { it.y } + padding).toInt().coerceAtMost(source.height)
+        )
+        if (region.width() * region.height() > source.width * source.height * .45f) return null
+        val scale = min(1f, 256f / max(region.width(), region.height()))
+        val width = (region.width() * scale).toInt()
+        val height = (region.height() * scale).toInt()
+        if (width <= 4 || height <= 4) return null
+        val sample = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        Canvas(sample).drawBitmap(source, region, Rect(0, 0, width, height), Paint(Paint.FILTER_BITMAP_FLAG))
+        val pixels = IntArray(width * height)
+        sample.getPixels(pixels, 0, width, 0, 0, width, height)
+        val corners = listOf(0, width - 1, (height - 1) * width, width * height - 1)
+        val red = corners.sumOf { Color.red(pixels[it]) } / 4
+        val green = corners.sumOf { Color.green(pixels[it]) } / 4
+        val blue = corners.sumOf { Color.blue(pixels[it]) } / 4
+        fun difference(index: Int): Int {
+            val pixel = pixels[index]
+            return maxOf(abs(Color.red(pixel) - red), abs(Color.green(pixel) - green), abs(Color.blue(pixel) - blue))
+        }
+        if (corners.any { difference(it) > 24 }) return null
+        val seeds = points.map {
+            val x = ((it.x - region.left) * width / region.width()).toInt().coerceIn(0, width - 1)
+            val y = ((it.y - region.top) * height / region.height()).toInt().coerceIn(0, height - 1)
+            y * width + x
+        }.filter { difference(it) >= 48 }
+        val seed = seeds.maxByOrNull(::difference) ?: return null
+        val visited = BooleanArray(pixels.size)
+        val queue = IntArray(pixels.size)
+        queue[0] = seed
+        visited[seed] = true
+        var head = 0
+        var count = 1
+        var left = width
+        var right = 0
+        var top = height
+        var bottom = 0
+        while (head < count) {
+            val index = queue[head++]
+            val x = index % width
+            val y = index / width
+            if (x == 0 || y == 0 || x == width - 1 || y == height - 1) return null
+            left = min(left, x)
+            right = max(right, x)
+            top = min(top, y)
+            bottom = max(bottom, y)
+            for (neighbor in intArrayOf(index - 1, index + 1, index - width, index + width)) {
+                if (visited[neighbor] || difference(neighbor) < 40) continue
+                visited[neighbor] = true
+                queue[count++] = neighbor
+            }
+        }
+        val dx = region.width().toFloat() / width
+        val dy = region.height().toFloat() / height
+        if (count < 20 || count >= pixels.size / 3 || seeds.count { visited[it] } * 2 < seeds.size ||
+            max((right - left + 1) * dx, (bottom - top + 1) * dy) <= brush * 1.25f) return null
+        return RectF(region.left + left * dx, region.top + top * dy,
+            region.left + (right + 1) * dx, region.top + (bottom + 1) * dy)
+    }
+
     suspend fun paint(source: Bitmap, tool: PhotoTool, stroke: PhotoStroke, anchor: PointF?,
-                      color: Int, block: Int): Bitmap = withContext(Dispatchers.Default) {
+                      color: Int, block: Int): Pair<Bitmap, Bitmap> = withContext(Dispatchers.Default) {
         val w = source.width
         val h = source.height
         val first = stroke.points.first()
@@ -108,17 +211,18 @@ internal object PhotoEditAgent {
         ensureActive()
         if (tool == PhotoTool.HEAL || tool == PhotoTool.TEXT) {
             val localParams = AgentPolicyStore.latestLocalParams(EvalSceneTag.PHOTO_LOCAL)
-            return@withContext repair(source, mask, localParams)
+            return@withContext repair(source, mask, localParams) to mask
         }
         if (tool == PhotoTool.CLONE) {
             requireNotNull(anchor)
             val localParams = AgentPolicyStore.latestLocalParams(EvalSceneTag.PHOTO_LOCAL)
             val dx = (x - anchor.x * w).roundToInt()
             val dy = (y - anchor.y * h).roundToInt()
-            return@withContext softClone(source, mask, dx, dy, localParams)
+            return@withContext softClone(source, mask, dx, dy, localParams) to mask
         }
         val output = source.copy(Bitmap.Config.ARGB_8888, true)
-        val layer = Canvas(mask)
+        val decoration = mask.copy(Bitmap.Config.ARGB_8888, true)
+        val layer = Canvas(decoration)
         val brush = Paint().apply {
             xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
             this.color = color
@@ -139,8 +243,8 @@ internal object PhotoEditAgent {
             }
             else -> layer.drawRect(bounds, brush)
         }
-        Canvas(output).drawBitmap(mask, bounds, bounds, null)
-        output
+        Canvas(output).drawBitmap(decoration, bounds, bounds, null)
+        output to mask
     }
 
     // ROI Masked PatchMatch texture synthesis with span-interpolation seed, cosine feathering and grain matching.

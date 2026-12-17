@@ -33,6 +33,7 @@ struct EvalContributionSheet: View {
     @State private var brushWidthRatio: CGFloat = 0.045
     @State private var includeResultCrop: Bool = true
     @State private var includeSessionHistory: Bool = true
+    @State private var includeSelection = false
     @State private var usePreviousAsBefore: Bool = false
     @State private var previewTarget: Int = 0 // 0 = 原图, 1 = 修改后
     @State private var agreedToConsent: Bool = false
@@ -43,7 +44,7 @@ struct EvalContributionSheet: View {
     @FocusState private var isNoteFocused: Bool
 
     private var activeSourceCrop: UIImage {
-        if usePreviousAsBefore, let previousCrop { return previousCrop }
+        if (usePreviousAsBefore || includeSelection), let previousCrop { return previousCrop }
         return sourceCrop
     }
 
@@ -85,7 +86,16 @@ struct EvalContributionSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
 
-                        if previousCrop != nil {
+                        if sessionHistory.last?.editSelection != nil {
+                            Toggle("附带本轮操作选区", isOn: $includeSelection)
+                                .onChange(of: includeSelection) { _, enabled in if enabled { previewTarget = 0 } }
+                            if includeSelection {
+                                Text("粉色是实际修改区，青色是原始笔迹。黑色脱敏区会同时遮住选区。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if previousCrop != nil && !includeSelection {
                             Picker("修改前基准", selection: $usePreviousAsBefore) {
                                 Text("初始原图").tag(false)
                                 Text("上一轮结果").tag(true)
@@ -95,7 +105,7 @@ struct EvalContributionSheet: View {
 
                         if resultCrop != nil {
                             Picker("当前画布", selection: $previewTarget) {
-                                Text(usePreviousAsBefore ? "上一轮" : "初始原图").tag(0)
+                                Text(includeSelection ? "本轮输入" : (usePreviousAsBefore ? "上一轮" : "初始原图")).tag(0)
                                 Text("修改后").tag(1)
                             }
                             .pickerStyle(.segmented)
@@ -111,7 +121,7 @@ struct EvalContributionSheet: View {
 
                         if let resultCrop {
                             HStack(spacing: 8) {
-                                comparisonThumb(title: usePreviousAsBefore ? "上一轮" : "初始原图", image: activeSourceCrop, highlighted: previewTarget == 0)
+                                comparisonThumb(title: includeSelection ? "本轮输入" : (usePreviousAsBefore ? "上一轮" : "初始原图"), image: activeSourceCrop, highlighted: previewTarget == 0)
                                     .onTapGesture { previewTarget = 0 }
                                 comparisonThumb(title: "修改后", image: resultCrop, highlighted: previewTarget == 1)
                                     .onTapGesture { previewTarget = 1 }
@@ -364,6 +374,14 @@ struct EvalContributionSheet: View {
                     .frame(width: geo.size.width, height: geo.size.height)
 
                 Canvas { context, _ in
+                    if includeSelection && previewTarget == 0, let step = sessionHistory.last {
+                        if let area = step.editSelection {
+                            context.fill(area.overlay(in: imageRect), with: .color(.pink.opacity(0.42)))
+                        }
+                        if let brush = step.brushSelection {
+                            context.fill(brush.overlay(in: imageRect), with: .color(.cyan.opacity(0.65)))
+                        }
+                    }
                     let allStrokes = strokes + (activeStroke.map { [$0] } ?? [])
                     for stroke in allStrokes {
                         guard !stroke.normalizedPoints.isEmpty else { continue }
@@ -451,6 +469,44 @@ struct EvalContributionSheet: View {
         }
     }
 
+    private func contributionHistory() -> [EvalSessionStep] {
+        let steps = includeSessionHistory ? sessionHistory : Array(sessionHistory.suffix(1))
+        return steps.map { step in
+            var exported = includeSessionHistory ? step : EvalSessionStep(
+                step: step.step, operation: step.operation, provider: "", model: "", instruction: "", notice: "")
+            exported.editSelection = nil
+            exported.brushSelection = nil
+            if includeSelection, step.id == sessionHistory.last?.id {
+                let size = activeSourceCrop.size
+                let redactions = PhotoSelection.render(size) { context in
+                    context.setStrokeColor(UIColor.black.cgColor)
+                    context.setFillColor(UIColor.black.cgColor)
+                    context.setLineCap(.round)
+                    context.setLineJoin(.round)
+                    for stroke in strokes {
+                        let points = stroke.normalizedPoints.map {
+                            CGPoint(x: $0.x * size.width, y: $0.y * size.height)
+                        }
+                        guard let first = points.first else { continue }
+                        let padding = 3 * max(size.width, size.height) / CGFloat(EvalSelectionGrid.side)
+                        let width = max(4, stroke.normalizedLineWidth * min(size.width, size.height)) + padding
+                        if points.allSatisfy({ $0 == first }) {
+                            context.fillEllipse(in: CGRect(x: first.x - width / 2, y: first.y - width / 2,
+                                                           width: width, height: width))
+                        } else {
+                            context.setLineWidth(width)
+                            context.addLines(between: points)
+                            context.strokePath()
+                        }
+                    }
+                }
+                exported.editSelection = step.editSelection?.removing(redactions)
+                exported.brushSelection = step.brushSelection?.removing(redactions)
+            }
+            return exported
+        }.filter { includeSessionHistory || $0.editSelection != nil || $0.brushSelection != nil }
+    }
+
     private func submit() {
         isSubmitting = true
         errorMessage = nil
@@ -483,7 +539,7 @@ struct EvalContributionSheet: View {
                     model: model,
                     outcome: outcome,
                     styleNote: String(mergedNote.prefix(300)),
-                    sessionHistory: includeSessionHistory ? sessionHistory : [],
+                    sessionHistory: contributionHistory(),
                     allowMemoryReuse: allowMemoryReuse
                 )
                 await MainActor.run {
@@ -2231,7 +2287,24 @@ private struct AdminSampleDetailSheet: View {
                         if let sourceImg {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("修改前（脱敏）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                if let step = sample.sessionHistory?.last, step.editSelection != nil || step.brushSelection != nil {
+                                    Text("粉色：实际修改区 · 青色：原始笔迹").font(.caption2).foregroundStyle(.secondary)
+                                }
                                 Image(uiImage: sourceImg).resizable().scaledToFit()
+                                    .overlay {
+                                        if let step = sample.sessionHistory?.last,
+                                           step.editSelection != nil || step.brushSelection != nil {
+                                            Canvas { context, size in
+                                                let rect = CGRect(origin: .zero, size: size)
+                                                if let area = step.editSelection {
+                                                    context.fill(area.overlay(in: rect), with: .color(.pink.opacity(0.42)))
+                                                }
+                                                if let brush = step.brushSelection {
+                                                    context.fill(brush.overlay(in: rect), with: .color(.cyan.opacity(0.65)))
+                                                }
+                                            }
+                                        }
+                                    }
                                     .frame(maxWidth: .infinity, minHeight: 160)
                                     .clipShape(RoundedRectangle(cornerRadius: 10))
                                     .onTapGesture { showFullCompare = true }

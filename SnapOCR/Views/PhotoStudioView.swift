@@ -5,7 +5,7 @@ import Combine
 
 private struct PhotoRound {
     let scene: EvalSceneTag
-    let step: EvalSessionStep
+    var step: EvalSessionStep
     let area: CGRect?
 
     init(tool: PhotoTool, number: Int, config: AIProviderConfig? = nil, instruction: String = "",
@@ -110,6 +110,8 @@ struct PhotoStudioView: View {
     @State private var sizeFactor = 0.08
     @State private var ratio = 1.0
     @State private var painting = false
+    @State private var eraseProposal: (original: PhotoStroke, suggested: PhotoStroke, mask: UIImage)?
+    @State private var historyUsesNextInstruction = false
     @State private var exportOptions = false
     @State private var brightness = 0.0
     @State private var contrast = 1.0
@@ -198,6 +200,7 @@ struct PhotoStudioView: View {
         .toolbar(.hidden, for: .tabBar)
         .task { await eval.refreshInviteStatus() }
         .sheet(isPresented: $showVersions) { versionGallery }
+        .sheet(isPresented: $showChatHistory) { historySheet }
         .sheet(isPresented: $showParticipation) {
             NavigationStack {
                 MyContributionsView()
@@ -293,7 +296,8 @@ struct PhotoStudioView: View {
         let pending = candidate != nil
         guard let round = pending ? pendingRound : versions.rounds[versions.index],
               let prevImage = pending ? source : versions.image(at: versions.index-1) else { return }
-        let initialImage = versions.image(at: 0) ?? prevImage
+        let original = versions.image(at: 0) ?? prevImage
+        let initialImage = original.size == prevImage.size ? original : prevImage
         let hasMultipleRounds = pending ? versions.index > 0 : versions.index > 1
         let after = candidate ?? source
         func cropped(_ image: UIImage) -> UIImage {
@@ -357,7 +361,7 @@ struct PhotoStudioView: View {
         }
     }
 
-    private var busy: Bool { tool == .frame || writing || painting || job != nil || candidate != nil || dirty }
+    private var busy: Bool { tool == .frame || writing || painting || job != nil || candidate != nil || dirty || eraseProposal != nil }
 
     @ViewBuilder private func canvas(_ image: UIImage) -> some View {
         if let candidate {
@@ -377,20 +381,12 @@ struct PhotoStudioView: View {
                     .position(x: geo.size.width/2, y: geo.size.height/2)
             }
         } else if tool.localBrush {
-            BrushCanvas(image: image, tint: nil, pen: 0, width: width, sample: sample,
+            BrushCanvas(image: image, tint: eraseProposal?.mask, pen: 0, width: width, sample: sample,
                         traceColor: tool == .ink ? UIColor(ink) : .systemMint) { stroke in
                 if tool == .clone && sample == nil { sample = stroke.points.first; return }
-                guard !busy else { return }
-                painting = true
-                Task { @MainActor in
-                    defer { painting = false }
-                    do {
-                        let result = try await PhotoEditAgent.paint(image, tool: tool, line: stroke,
-                            anchor: sample, color: UIColor(ink), block: Int(block))
-                        if source === image { commit(result) }
-                    } catch { notice = error.localizedDescription }
-                }
-            }
+                guard !busy, eraseProposal == nil else { return }
+                paint(image, stroke: stroke, suggest: tool == .heal)
+            }.allowsHitTesting(eraseProposal == nil)
         } else if tool.usesMask {
             BrushCanvas(image: image, tint: selection?.tint, pen: pen, width: width) { stroke in
                 strokes.append(stroke)
@@ -412,80 +408,71 @@ struct PhotoStudioView: View {
         return base
     }
 
-    @ViewBuilder private func aiHistoryPanel(fillTarget: Binding<String>) -> some View {
-        let steps = conversationSteps
-        if !steps.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { showChatHistory.toggle() }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "bubble.left.and.bubble.right.fill")
-                            .foregroundStyle(Color.mint)
-                        Text("AI 对话历史（共 \(steps.count) 轮）")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.white)
-                        Spacer()
-                        Text(showChatHistory ? "收起" : "展开")
-                            .font(.caption2)
-                            .foregroundStyle(Color.mint)
-                        Image(systemName: showChatHistory ? "chevron.up" : "chevron.down")
-                            .font(.caption2)
-                            .foregroundStyle(Color.mint)
-                    }
+    private func paint(_ image: UIImage, stroke: PhotoStroke, original: PhotoStroke? = nil,
+                       suggest: Bool = false) {
+        let activeTool = tool
+        painting = true
+        Task { @MainActor in
+            defer { painting = false }
+            do {
+                if suggest, let proposed = try? await PhotoEditAgent.suggestedEraseStroke(image, line: stroke),
+                   source === image, tool == activeTool {
+                    let mask = PhotoSelection(size: image.size, strokes: [proposed], inverse: false).tint
+                    eraseProposal = (stroke, proposed, mask)
+                    return
                 }
-                .buttonStyle(.plain)
+                let result = try await PhotoEditAgent.paint(image, tool: activeTool, line: stroke,
+                    anchor: sample, color: UIColor(ink), block: Int(block))
+                guard source === image, tool == activeTool else { return }
+                var round = PhotoRound(tool: activeTool, number: versions.number)
+                round.step.editSelection = EvalSelectionGrid(mask: result.mask)
+                if let original {
+                    let mask = PhotoSelection(size: image.size, strokes: [original], inverse: false).tint
+                    round.step.brushSelection = EvalSelectionGrid(mask: mask)
+                }
+                commit(result.image, localRound: round)
+            } catch { notice = error.localizedDescription }
+        }
+    }
 
-                let visibleSteps = showChatHistory ? steps : Array(steps.suffix(2))
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(visibleSteps) { step in
-                            let isPending = (pendingRound?.step.id == step.id)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text("第 \(step.step) 轮 · \(step.operation)")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(isPending ? Color.mint : Color.white.opacity(0.85))
-                                    if !step.model.isEmpty {
-                                        Text(step.model)
-                                            .font(.caption2)
-                                            .foregroundStyle(Color.white.opacity(0.55))
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    Text(isPending ? "待确认" : "已应用")
-                                        .font(.caption2)
-                                        .foregroundStyle(isPending ? Color.orange : Color.green)
-                                }
-                                if !step.instruction.isEmpty {
-                                    Button {
-                                        fillTarget.wrappedValue = step.instruction
-                                    } label: {
-                                        Text("“\(step.instruction)”")
-                                            .font(.caption)
-                                            .foregroundStyle(Color.white.opacity(0.92))
-                                            .multilineTextAlignment(.leading)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                if !step.notice.isEmpty {
-                                    Text(step.notice)
-                                        .font(.caption2)
-                                        .foregroundStyle(Color.orange)
-                                }
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                        }
+    private func aiHistoryPanel(useNextInstruction: Bool = false) -> some View {
+        Button {
+            historyUsesNextInstruction = useNextInstruction
+            showChatHistory = true
+        } label: {
+            Label("AI 对话历史（共 \(conversationSteps.count) 轮）", systemImage: "bubble.left.and.bubble.right")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.bordered)
+        .disabled(conversationSteps.isEmpty)
+    }
+
+    private var historySheet: some View {
+        NavigationStack {
+            List(conversationSteps.reversed()) { step in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("第 \(step.step) 轮 · \(step.operation)").font(.headline)
+                    Text(pendingRound?.step.id == step.id ? "待确认" : "已应用")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if !step.model.isEmpty { Text(step.model).font(.caption).textSelection(.enabled) }
+                    if !step.instruction.isEmpty {
+                        Text(step.instruction).textSelection(.enabled)
+                        Button("使用这条指令") {
+                            if historyUsesNextInstruction { nextInstruction = step.instruction }
+                            else { detail = step.instruction }
+                            showChatHistory = false
+                        }.buttonStyle(.borderless)
+                    } else {
+                        Text(step.provider == "local" ? "本地操作" : "未填写补充要求")
+                            .foregroundStyle(.secondary)
                     }
+                    if !step.notice.isEmpty { Text(step.notice).font(.caption).foregroundStyle(Color.orange) }
                 }
-                .frame(maxHeight: showChatHistory ? 160 : 96)
+                .padding(.vertical, 3)
             }
-            .padding(8)
-            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-            .padding(.horizontal)
+            .navigationTitle("AI 对话历史")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { showChatHistory = false } }
         }
     }
 
@@ -502,7 +489,7 @@ struct PhotoStudioView: View {
         } else if let candidate {
             Text(warning.isEmpty ? "拖动分隔线核对结果" : warning).font(.caption)
             if generated {
-                aiHistoryPanel(fillTarget: $nextInstruction)
+                aiHistoryPanel(useNextInstruction: tool == .global)
             }
             if generated && tool == .global {
                 HStack {
@@ -528,7 +515,20 @@ struct PhotoStudioView: View {
             }
         } else {
             VStack(spacing: 8) {
-                if tool.localBrush {
+                if let proposal = eraseProposal {
+                    Text("要消除高亮的整个区域吗？").font(.subheadline)
+                    HStack {
+                        Button("取消") { eraseProposal = nil }
+                        Button("只按笔迹") {
+                            eraseProposal = nil
+                            paint(image, stroke: proposal.original)
+                        }
+                        Button("消除高亮区域") {
+                            eraseProposal = nil
+                            paint(image, stroke: proposal.suggested, original: proposal.original)
+                        }.buttonStyle(.borderedProminent)
+                    }
+                } else if tool.localBrush {
                     brushControls
                 } else if tool == .caption || tool == .frame {
                     decorationControls(image)
@@ -548,7 +548,7 @@ struct PhotoStudioView: View {
                 } else {
                     aiControls
                 }
-                if !typing {
+                if !typing && eraseProposal == nil {
                     if tool.eraserGroup { toolStrip([.heal, .remove, .text, .clone], categories: false) }
                     Divider()
                     toolStrip([.heal, .caption, .filters, .ink, .mosaic, .frame, .adjust, .replace, .background, .global], categories: true)
@@ -679,7 +679,7 @@ struct PhotoStudioView: View {
             if versions.index > 0 && !typing {
                 Button("第 \(versions.number) 轮 · 查看修改画廊") { showVersions = true }
                     .font(.caption)
-                aiHistoryPanel(fillTarget: $detail)
+                aiHistoryPanel()
             }
             if tool.usesMask && !typing {
                 Text(tool == .background ? "涂出要保留的主体，粉色背景将替换" : "涂选要修改的位置，双指缩放移动")
@@ -853,6 +853,9 @@ struct PhotoStudioView: View {
                 nextInstruction = ""
                 pendingRound = PhotoRound(tool: currentTool, number: versions.number, config: chosen,
                                           instruction: instruction, notice: check, area: mask?.area)
+                if let mask {
+                    pendingRound?.step.editSelection = EvalSelectionGrid(mask: mask.tint, crop: mask.area)
+                }
                 generated = true
                 warning = check
                 candidate = output
@@ -877,7 +880,7 @@ struct PhotoStudioView: View {
         commit(PhotoSelection.render(size) { _ in photo.draw(in: CGRect(origin: .zero, size: size)) })
     }
 
-    private func commit(_ image: UIImage, followUp: String? = nil, openGallery: Bool = false) {
+    private func commit(_ image: UIImage, followUp: String? = nil, openGallery: Bool = false, localRound: PhotoRound? = nil) {
         guard !writing else { return }
         writing = true
         Task { @MainActor in
@@ -885,7 +888,7 @@ struct PhotoStudioView: View {
             do {
                 let local = PhotoRound(tool: tool.localBrush || tool == .caption || tool == .filters || tool == .frame ? tool : .adjust,
                                        number: versions.number)
-                let round = source == nil ? nil : (pendingRound ?? local)
+                let round = source == nil ? nil : (pendingRound ?? localRound ?? local)
                 try await versions.append(image, round: round)
                 source = image
                 if tool == .frame { tool = .adjust }
@@ -913,6 +916,7 @@ struct PhotoStudioView: View {
         maskJob = nil
         strokes = []
         selection = nil
+        eraseProposal = nil
         candidate = nil
         pendingRound = nil
         generated = false

@@ -1,6 +1,10 @@
 package com.wangbxd.snapocr.service
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -98,13 +102,51 @@ enum class EvalSampleOutcome(val rawValue: String, val displayName: String) {
     }
 }
 
+data class EvalSelectionGrid(val bits: String) {
+    fun cells(): BooleanArray? {
+        if (bits.length != 684) return null
+        val bytes = runCatching { Base64.decode(bits, Base64.NO_WRAP) }.getOrNull() ?: return null
+        if (bytes.size != 512) return null
+        return BooleanArray(SIDE * SIDE) { bytes[it / 8].toInt() and (1 shl (it % 8)) != 0 }
+    }
+
+    fun removing(redactions: Bitmap): EvalSelectionGrid? {
+        val cells = cells() ?: return null
+        for (i in cells.indices) {
+            if (redactions.getPixel(i % SIDE, i / SIDE) ushr 24 != 0) cells[i] = false
+        }
+        return fromCells(cells)
+    }
+
+    companion object {
+        const val SIDE = 64
+
+        fun fromMask(mask: Bitmap, crop: Rect? = null): EvalSelectionGrid? {
+            val grid = Bitmap.createBitmap(SIDE, SIDE, Bitmap.Config.ARGB_8888)
+            Canvas(grid).drawBitmap(mask, crop, Rect(0, 0, SIDE, SIDE), Paint(Paint.FILTER_BITMAP_FLAG))
+            return fromCells(BooleanArray(SIDE * SIDE) { grid.getPixel(it % SIDE, it / SIDE) ushr 24 != 0 })
+        }
+
+        private fun fromCells(cells: BooleanArray): EvalSelectionGrid? {
+            if (cells.none { it }) return null
+            val bytes = ByteArray(cells.size / 8)
+            for (i in cells.indices) {
+                if (cells[i]) bytes[i / 8] = (bytes[i / 8].toInt() or (1 shl (i % 8))).toByte()
+            }
+            return EvalSelectionGrid(Base64.encodeToString(bytes, Base64.NO_WRAP))
+        }
+    }
+}
+
 data class EvalSessionStep(
     val step: Int,
     val operation: String,
     val provider: String,
     val model: String,
     val instruction: String,
-    val notice: String = ""
+    val notice: String = "",
+    val editSelection: EvalSelectionGrid? = null,
+    val brushSelection: EvalSelectionGrid? = null
 ) {
     fun toSanitizedJson(): JSONObject {
         fun scrub(raw: String, limit: Int): String = raw.trim().take(limit)
@@ -117,6 +159,8 @@ data class EvalSessionStep(
             put("model", scrub(model, 64))
             put("instruction", scrub(instruction, 200))
             put("notice", scrub(notice, 200))
+            editSelection?.takeIf { it.cells() != null }?.let { put("edit_selection", JSONObject().put("bits", it.bits)) }
+            brushSelection?.takeIf { it.cells() != null }?.let { put("brush_selection", JSONObject().put("bits", it.bits)) }
         }
     }
 }
@@ -269,9 +313,11 @@ object EvalSampleService {
         }
 
         val safeModel = if (model.lowercase().startsWith("sk-")) "" else model.take(96)
-        val historyArr = JSONArray().apply {
-            sessionHistory.take(12).forEach { put(it.toSanitizedJson()) }
+        val history = sessionHistory.takeLast(12).map { it.toSanitizedJson() }.toMutableList()
+        while (history.size > 1 && JSONArray(history).toString().toByteArray().size > 14_000) {
+            history.removeAt(0)
         }
+        val historyArr = JSONArray(history)
         val record = JSONObject().apply {
             put("id", sampleId)
             put("user_id", uidLower)
