@@ -17,6 +17,8 @@ class BatchTests(unittest.TestCase):
                 return [["photo_global", limit, "token", "base", "revision"]]
             if "returning h.agent" in sql:
                 return [["photo"]]
+            if "returning q.scene" in sql:
+                return [["photo_global"]]
             if "select id::text" in sql:
                 return rows
             if "select version," in sql:
@@ -28,7 +30,7 @@ class BatchTests(unittest.TestCase):
             if "insert into public.snapocr_agent_upgrade_logs" in sql:
                 self.report = json.loads(params["diff"])
             if "update public.snapocr_eval_samples" in sql:
-                self.approved.append(params["sid"])
+                self.approved.extend(params["ids"] if "ids" in params else [params["sid"]])
             if sql in ("rollback", "commit"):
                 self.commits.append(sql)
         limit = options.pop("mock_limit", 5)
@@ -60,7 +62,9 @@ class BatchTests(unittest.TestCase):
     def test_missing_images_and_fallback(self):
         response = MagicMock()
         response.__enter__.return_value.read.return_value = json.dumps({
-            "choices": [{"message": {"content": json.dumps(tune.photo_baseline("photo_global"))}}]
+            "choices": [{"message": {"content": json.dumps({
+                **tune.photo_baseline("photo_global"), "used_sample_indexes": [1, 3]
+            })}}]
         }).encode()
         for image, expected in [(None, 0), ("data:image/png;base64,AA==", 10)]:
             with patch.object(tune, "download_eval_crop_data_url", return_value=image), \
@@ -70,7 +74,28 @@ class BatchTests(unittest.TestCase):
                 self.assertEqual(info["images"], expected)
                 self.assertEqual(info["visual_samples"], expected // 2)
                 self.assertEqual(info["path"], "dashscope_vision" if image else "dashscope_text")
+                self.assertEqual(info["sample_screening"]["cloud"], {"reviewed": 30, "used": 2, "skipped": 28})
         with patch.object(tune.urllib.request, "urlopen", side_effect=[TimeoutError(), response]):
             info = self.run_batch(dashscope_api_key="stub", deepseek_api_key="stub")["analysis"]["photo_global"]
             self.assertEqual(info["path"], "deepseek_text")
             self.assertEqual(info["images"], 0)
+
+    def test_all_samples_screened_out_does_not_publish_draft(self):
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps({
+            "choices": [{"message": {"content": json.dumps({"used_sample_indexes": []})}}]
+        }).encode()
+        with patch.object(tune.urllib.request, "urlopen", return_value=response), \
+             patch.object(tune, "_sync_v075_v076_post_commit") as sync:
+            result = self.run_batch(5, dashscope_api_key="stub")
+        self.assertFalse(result["triggered"])
+        self.assertEqual(result["analysis"]["photo_global"]["sample_screening"]["cloud"]["used"], 0)
+        self.assertEqual(self.approved, list(map(str, range(5))))
+        self.assertEqual(self.commits, ["commit"])
+        sync.assert_not_called()
+
+    def test_sample_selection_only_accepts_unique_in_batch_integer_indexes(self):
+        samples = [tune.PendingSample("sample", "photo_local", "", "", "local", "", "", "failed", "")]
+        for indexes in (None, [True], [1, 1], [0], [2], ["1"]):
+            with self.subTest(indexes=indexes), self.assertRaises(ValueError):
+                tune.screened_samples({"used_sample_indexes": indexes}, samples, "local", {})

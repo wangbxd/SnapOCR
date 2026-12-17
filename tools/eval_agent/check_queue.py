@@ -271,8 +271,9 @@ def check_comparison_ready(db: Any) -> dict[str, Any]:
         rows = db.run("""
             select c.agent, c.enabled, c.expires_at > now() as valid_window,
                    c.manifest_sha, c.ceiling_microcny, c.total_microcny, c.call_microcny,
-                   h.draft,
-                   coalesce((select sum(reserved_microcny) from public.snapocr_comparisons where agent = c.agent), 0) as spent
+                   h.draft, coalesce((to_jsonb(c)->>'automatic_fixture')::boolean, false),
+                   coalesce((select sum(reserved_microcny) from public.snapocr_comparisons
+                             where agent = c.agent and approval_ref = c.approval_ref), 0) as spent
             from public.snapocr_comparison_config c
             join public.snapocr_agent_heads h on h.agent = c.agent
             order by c.agent
@@ -285,7 +286,7 @@ def check_comparison_ready(db: Any) -> dict[str, Any]:
     ready_agents: list[str] = []
     reasons: list[str] = []
     for r in rows or []:
-        agent, enabled, valid_window, sha, ceiling, total, call_cost, draft, spent = r
+        agent, enabled, valid_window, sha, ceiling, total, call_cost, draft, automatic_fixture, spent = r
         if not enabled:
             reasons.append(f"{agent}:disabled")
             continue
@@ -295,7 +296,7 @@ def check_comparison_ready(db: Any) -> dict[str, Any]:
         if not draft:
             reasons.append(f"{agent}:no_draft")
             continue
-        if not sha or sha == "0" * 64:
+        if not automatic_fixture and (not sha or sha == "0" * 64):
             reasons.append(f"{agent}:missing_manifest_sha")
             continue
         remaining = int(total or 0) - int(spent or 0)

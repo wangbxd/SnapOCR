@@ -911,10 +911,9 @@ extension EvalSampleService {
         enabled: Bool,
         ceilingCny: Double,
         totalCny: Double,
-        validDays: Int = 30,
-        manifestSha: String = ""
+        validDays: Int = 30
     ) async throws {
-        var payload: [String: Any] = [
+        let payload: [String: Any] = [
             "p_agent": agent,
             "p_enabled": enabled,
             "p_ceiling_cny": ceilingCny,
@@ -923,10 +922,6 @@ extension EvalSampleService {
             "p_valid_days": validDays,
             "p_timeout_seconds": 300
         ]
-        let trimmedSha = manifestSha.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedSha.isEmpty {
-            payload["p_manifest_sha"] = trimmedSha
-        }
         _ = try await comparisonRequest("snapocr_admin_upsert_comparison_config", payload)
     }
 
@@ -1098,7 +1093,6 @@ struct AdminComparisonConfigItem: Decodable, Identifiable {
     let agent: String
     let configured: Bool
     let enabled: Bool
-    let manifestSha: String
     let approvalRef: String
     let expiresAt: String?
     let ceilingMicrocny: Int

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import time
 from collections import Counter
 from urllib.error import HTTPError
@@ -39,6 +40,7 @@ PRICE_MICROCNY = 500_000  # Beijing standard rate per output image.
 SIDE = 1024
 MAX_RESPONSE = 24 * 1024 * 1024
 RESAMPLE = Image.Resampling.LANCZOS
+UNASSIGNED_MANIFEST = "0" * 64
 
 
 def png(image):
@@ -431,7 +433,40 @@ def open_db(url):
                            sslmode="verify-full", sslrootcert=str(Path(__file__).with_name("supabase-root-2021.crt")))
 
 
-def claim(db, cfg, set_name, cases):
+def has_local_policy_changes(baseline, candidate):
+    """A cloud image edit cannot validate on-device parameters."""
+    for key in ("ocr_params", "doc_params"):
+        if baseline.get(key) != candidate.get(key):
+            return True
+    old_scenes = baseline.get("scenes", {})
+    new_scenes = candidate.get("scenes", {})
+    return any(
+        old_scenes.get(scene, {}).get("local_params") != new_scenes.get(scene, {}).get("local_params")
+        for scene in old_scenes.keys() | new_scenes.keys()
+    )
+
+
+def prepare_comparison_pack(folder, cfg):
+    if not cfg.get("automatic_fixture"):
+        if folder is None:
+            raise ValueError("Private fixture directory is not configured")
+        digest = cfg["manifest_sha"]
+        name, cases = load_pack(folder / (digest + ".json"), cfg["agent"], digest)
+        return digest, name, cases
+
+    # This built-in set is independent of contributed training material.
+    from make_comparison_fixtures import create
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory)
+        digest = create(path, agents=(cfg["agent"],))[cfg["agent"]]
+        if cfg["manifest_sha"] not in (UNASSIGNED_MANIFEST, digest):
+            raise ValueError("Generated fixture differs from the pinned benchmark")
+        name, cases = load_pack(path / (digest + ".json"), cfg["agent"], digest)
+        return digest, name, cases
+
+
+def claim(db, cfg, set_name, cases, digest=None):
     with db.transaction():
         # Match the admission trigger's lock order.
         head = db.execute("""
@@ -444,8 +479,18 @@ def claim(db, cfg, set_name, cases):
                              (cfg["agent"],)).fetchone()
         if current != cfg:
             return None
-        policies = db.execute("select version,policy_json from public.snapocr_agent_policies where version in (%s,%s)",
-                              (head["live"], head["draft"])).fetchall()
+        rows = db.execute("select version,policy_json from public.snapocr_agent_policies where version in (%s,%s)",
+                          (head["live"], head["draft"])).fetchall()
+        policies = {row["version"]: row["policy_json"] for row in rows}
+        if len(policies) != 2 or has_local_policy_changes(policies[head["live"]], policies[head["draft"]]):
+            print(f"{cfg['agent']}: draft needs an on-device comparison", flush=True)
+            return None
+        if cfg.get("automatic_fixture") and cfg["manifest_sha"] == UNASSIGNED_MANIFEST:
+            if not digest or digest == UNASSIGNED_MANIFEST:
+                raise ValueError("Verified automatic fixture is required")
+            db.execute("""update public.snapocr_comparison_config set manifest_sha=%s
+                          where agent=%s""", (digest, cfg["agent"]))
+            cfg["manifest_sha"] = digest
         spent = db.execute("""select coalesce(sum(reserved_microcny),0) amount
              from public.snapocr_comparisons where agent=%s and approval_ref=%s""",
                            (cfg["agent"], cfg["approval_ref"])).fetchone()["amount"]
@@ -467,7 +512,7 @@ def claim(db, cfg, set_name, cases):
         with db.cursor() as cursor:
             cursor.executemany("insert into public.snapocr_comparison_cases(batch,sample,scene) values(%s,%s,%s)",
                                [(job["id"], case["id"], case["scene"]) for case in cases])
-        return job, {row["version"]: row["policy_json"] for row in policies}
+        return job, policies
 
 
 def reserve(db, cfg, job, sample, side, request_id):
@@ -596,7 +641,7 @@ def poll(db, folder, generate, recognize=tesseract):
                 or cfg["call_microcny"] < PRICE_MICROCNY):
             continue
         try:
-            pack_name, cases = load_pack(folder / (cfg["manifest_sha"] + ".json"), cfg["agent"], cfg["manifest_sha"])
+            digest, pack_name, cases = prepare_comparison_pack(folder, cfg)
             if recognize is tesseract and cfg["agent"] == "text":
                 installed = subprocess.run(["tesseract", "--list-langs"], capture_output=True,
                                            check=True, timeout=10).stdout.decode().splitlines()
@@ -605,7 +650,7 @@ def poll(db, folder, generate, recognize=tesseract):
         except (KeyError, ValueError, OSError, TypeError, subprocess.SubprocessError):
             print(f"{cfg['agent']}: fixed set or OCR preflight failed", flush=True)
             continue
-        claimed = claim(db, cfg, pack_name, cases)
+        claimed = claim(db, cfg, pack_name, cases, digest)
         if claimed:
             job, policies = claimed
             try:
@@ -620,7 +665,7 @@ def poll(db, folder, generate, recognize=tesseract):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pack-dir", type=Path, required=True)
+    parser.add_argument("--pack-dir", type=Path, help="Directory for previously configured private benchmarks")
     parser.add_argument("--watch", action="store_true")
     args = parser.parse_args()
     if os.getenv("SNAPOCR_ENABLE_PAID_COMPARISON") != "1":

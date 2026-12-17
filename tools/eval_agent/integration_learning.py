@@ -662,6 +662,70 @@ def test_v084():
     print("PostgreSQL V0.8.4 doc_scan queue & active doc_params forwarding tests passed")
 
 
+def test_v087():
+    import comparison
+    import check_queue
+    from psycopg.rows import dict_row
+
+    run(migration("*v087_automatic_comparison.sql"))
+    run("set app.uid='00000000-0000-0000-0000-000000000001'")
+    run("delete from snapocr_comparison_config where agent='photo'")
+    one("select snapocr_admin_upsert_comparison_config('photo', true, 12, 24)")
+    automatic, enabled, digest = run(
+        "select automatic_fixture,enabled,manifest_sha from snapocr_comparison_config where agent='photo'"
+    ).fetchone()
+    assert automatic and enabled and digest == comparison.UNASSIGNED_MANIFEST
+
+    run("""insert into snapocr_agent_policies(version,min_client_version,rollout_stage,policy_json,rollback_to)
+        select '2099.01.1',p.min_client_version,'draft',
+          jsonb_set(p.policy_json,'{scenes}',coalesce(p.policy_json->'scenes','{}'::jsonb) ||
+            jsonb_build_object('photo_remove',coalesce(p.policy_json->'scenes'->'photo_remove','{}'::jsonb) ||
+              '{"prompt_template":"Preserve the adjacent label."}'::jsonb)),p.version
+        from snapocr_agent_heads h join snapocr_agent_policies p on p.version=h.live where h.agent='photo'""")
+    run("update snapocr_agent_heads set draft='2099.01.1',trial=null where agent='photo'")
+    import pg8000.native
+    with pg8000.native.Connection(**auto_tune.parse_db_url(url), ssl_context=False) as queue:
+        assert "photo" in check_queue.check_comparison_ready(queue)["agents"]
+
+    calls = []
+
+    def generate(timeout, prepared, sample, accepted):
+        calls.append(sample)
+        return comparison.png(prepared[0]), {"image_count": 1}
+
+    with psycopg.connect(url, autocommit=True, row_factory=dict_row) as worker:
+        comparison.poll(worker, None, generate)
+        assert len(calls) == 24
+        comparison.poll(worker, None, generate)
+        assert len(calls) == 24
+        cfg = worker.execute("select * from snapocr_comparison_config where agent='photo'").fetchone()
+        assert cfg["manifest_sha"] != comparison.UNASSIGNED_MANIFEST
+        assert comparison.prepare_comparison_pack(None, cfg)[0] == cfg["manifest_sha"]
+
+        report = one("select snapocr_admin_comparisons('photo')")[0]
+        assert report["status"] == "review"
+        for item in report["cases"]:
+            run("select snapocr_admin_comparison_rate(%s,%s,4,4,true)", (report["id"], item["sample"]))
+        rev = one("select revision from snapocr_agent_heads where agent='photo'")
+        run("select snapocr_admin_learning('photo',%s,'trial','2099.01.1')", (rev,))
+        assert one("select trial from snapocr_agent_heads where agent='photo'") == "2099.01.1"
+
+        run("""insert into snapocr_agent_policies(version,min_client_version,rollout_stage,policy_json,rollback_to)
+            select '2099.01.2',p.min_client_version,'draft',
+              jsonb_set(p.policy_json,'{doc_params}','{"enhance_ev":0.34}'),p.version
+            from snapocr_agent_heads h join snapocr_agent_policies p on p.version=h.live where h.agent='photo'""")
+        run("update snapocr_agent_heads set draft='2099.01.2',trial=null where agent='photo'")
+        comparison.poll(worker, None, generate)
+        assert len(calls) == 24
+        rev = one("select revision from snapocr_agent_heads where agent='photo'")
+        try:
+            run("select snapocr_admin_learning('photo',%s,'trial','2099.01.2')", (rev,))
+            raise AssertionError("local draft admitted as a cloud comparison")
+        except psycopg.errors.RaiseException as error:
+            assert "On-device comparison required" in str(error)
+    print("PostgreSQL V0.8.7 automatic fixture and comparison routing tests passed")
+
+
 try:
     setup()
     test()
@@ -673,6 +737,7 @@ try:
     test_v082()
     test_v083()
     test_v084()
+    test_v087()
 except Exception as exc:
     import traceback
     tb = traceback.format_exc()

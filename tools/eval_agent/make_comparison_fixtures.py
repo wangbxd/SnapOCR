@@ -111,10 +111,11 @@ def photo_fixture(scene, variant, colors):
                        ([[145, 347, 310, 509]] if scene == "photo_background" else []))
 
 
-def create(directory):
+def create(directory, agents=SCENES):
     directory.mkdir(parents=True, exist_ok=True)
     digests = {}
-    for agent, scenes in SCENES.items():
+    for agent in agents:
+        scenes = SCENES[agent]
         cases = []
         for scene in sorted(scenes):
             for variant, colors in enumerate(PALETTES):

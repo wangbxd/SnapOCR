@@ -79,6 +79,7 @@ class TestV082Evolution(unittest.TestCase):
                     "feather_ratio": 0.12,
                     "timeout_seconds": 40,
                 }
+            reply["used_sample_indexes"] = [1]
             return _FakeHTTPResponse({"choices": [{"message": {"content": json.dumps(reply, ensure_ascii=False)}}]})
 
         with patch("urllib.request.urlopen", side_effect=fake_urlopen):

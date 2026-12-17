@@ -568,8 +568,7 @@ object EvalSampleService {
         enabled: Boolean,
         ceilingCny: Double,
         totalCny: Double,
-        validDays: Int = 30,
-        manifestSha: String = ""
+        validDays: Int = 30
     ): JSONObject {
         val payload = JSONObject()
             .put("p_agent", agent)
@@ -579,9 +578,6 @@ object EvalSampleService {
             .put("p_call_cny", 0.50)
             .put("p_valid_days", validDays)
             .put("p_timeout_seconds", 300)
-        if (manifestSha.trim().isNotEmpty()) {
-            payload.put("p_manifest_sha", manifestSha.trim())
-        }
         return JSONObject(comparisonRequest(auth, "snapocr_admin_upsert_comparison_config", payload))
     }
 

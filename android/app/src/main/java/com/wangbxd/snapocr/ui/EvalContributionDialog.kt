@@ -1119,7 +1119,6 @@ private fun AgentComparisonDialog(auth: AuthManager, head: LearningHead, close: 
     var ceilingCnyText by remember { mutableStateOf(if (head.agent == "photo") "12" else "18") }
     var totalCnyText by remember { mutableStateOf(if (head.agent == "photo") "12" else "18") }
     var validDaysText by remember { mutableStateOf("30") }
-    var manifestSha by remember { mutableStateOf("") }
     var savingConfig by remember { mutableStateOf(false) }
 
     suspend fun reload() {
@@ -1132,7 +1131,6 @@ private fun AgentComparisonDialog(auth: AuthManager, head: LearningHead, close: 
                     switchEnabled = cfg.optBoolean("enabled", false)
                     ceilingCnyText = String.format(Locale.US, "%.2f", cfg.optLong("ceiling_microcny", 18_000_000L) / 1_000_000.0)
                     totalCnyText = String.format(Locale.US, "%.2f", cfg.optLong("total_microcny", 18_000_000L) / 1_000_000.0)
-                    manifestSha = cfg.optString("manifest_sha", "")
                 }
             }
     }
@@ -1161,7 +1159,7 @@ private fun AgentComparisonDialog(auth: AuthManager, head: LearningHead, close: 
                         OutlinedTextField(value = totalCnyText, onValueChange = { totalCnyText = it }, label = { Text("总上限(元)") }, singleLine = true, modifier = Modifier.weight(1f))
                     }
                     OutlinedTextField(value = validDaysText, onValueChange = { validDaysText = it }, label = { Text("有效天数(1-365)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = manifestSha, onValueChange = { manifestSha = it }, label = { Text("64位固定集SHA-256(开启必填)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Text("后台自动准备并校验固定测试集。", fontSize = 12.sp)
                     Button(
                         enabled = !savingConfig,
                         onClick = {
@@ -1176,7 +1174,7 @@ private fun AgentComparisonDialog(auth: AuthManager, head: LearningHead, close: 
                             scope.launch {
                                 runCatching {
                                     EvalSampleService.adminUpsertComparisonConfig(
-                                        auth, head.agent, switchEnabled, ceiling, total, days.coerceIn(1, 365), manifestSha
+                                        auth, head.agent, switchEnabled, ceiling, total, days.coerceIn(1, 365)
                                     )
                                 }.onSuccess {
                                     infoMsg = if (switchEnabled) "已开启实测并保存预算上限。" else "已关闭实测并保存预算配置。"

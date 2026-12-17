@@ -99,13 +99,15 @@ jobs:
             echo "Skipping paid comparison (disabled, no draft, or insufficient budget)."
             exit 0
           fi
-          if [ -z "${COMPARISON_FIXTURES_DIR}" ] || [ ! -d "${COMPARISON_FIXTURES_DIR}" ]; then
-            echo "Skipping paid comparison: COMPARISON_FIXTURES_DIR is not configured on runner."
-            exit 0
-          fi
           if [ -z "${DASHSCOPE_API_KEY}" ]; then
             echo "Skipping paid comparison: DASHSCOPE_API_KEY is not set."
             exit 0
           fi
+          sudo apt-get update -qq
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng
           python -m pip install --quiet -r tools/eval_agent/worker-requirements.txt
-          SNAPOCR_ENABLE_PAID_COMPARISON=1 python tools/eval_agent/comparison.py --pack-dir "${COMPARISON_FIXTURES_DIR}"
+          PACK_ARGS=()
+          if [ -n "${COMPARISON_FIXTURES_DIR}" ] && [ -d "${COMPARISON_FIXTURES_DIR}" ]; then
+            PACK_ARGS=(--pack-dir "${COMPARISON_FIXTURES_DIR}")
+          fi
+          SNAPOCR_ENABLE_PAID_COMPARISON=1 python tools/eval_agent/comparison.py "${PACK_ARGS[@]}"

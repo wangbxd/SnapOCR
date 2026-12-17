@@ -47,3 +47,5 @@ python -m unittest discover -s tools/eval_agent -p "test_*.py" -v
 ## V0.7.4 真实配对实测
 
 使用独立固定集和后台进程。先按 [版本方案](../../docs/V0.7.4-plan.md) 完成素材授权、预算和隔离库准备。合成固定集由 make_comparison_fixtures.py 本地生成。启用百炼付费生成使用既有 DASHSCOPE_API_KEY 和独立评测额度配置。
+
+V0.8.7 起，管理员保存实测开关、预算与有效期即可。没有私有固定集的配置由后台生成并固定合成集 SHA-256。已有私有集仍使用原目录。调优模型记录本批采用的样本索引，云端评测只处理云端策略草稿。部署和验证见 [V0.8.7 方案](../../docs/V0.8.7-plan.md)。

@@ -1296,7 +1296,6 @@ private struct AgentComparisonReportsView: View {
     @State private var ceilingCnyText = "18"
     @State private var totalCnyText = "18"
     @State private var validDays = 30
-    @State private var manifestSha = ""
     @State private var savingConfig = false
 
     var body: some View {
@@ -1325,10 +1324,9 @@ private struct AgentComparisonReportsView: View {
                     }
                     Stepper("授权有效天数：\(validDays) 天", value: $validDays, in: 1...365)
                         .font(.footnote)
-                    TextField("64 位固定集 SHA-256（开启实测时必填）", text: $manifestSha)
-                        .font(.caption)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
+                    Text("后台自动准备并校验固定测试集。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                     Button("保存实测开关与预算") {
                         saveComparisonConfig()
                     }
@@ -1400,7 +1398,6 @@ private struct AgentComparisonReportsView: View {
                 switchEnabled = cfg.enabled
                 ceilingCnyText = String(format: "%.2f", Double(cfg.ceilingMicrocny) / 1_000_000.0)
                 totalCnyText = String(format: "%.2f", Double(cfg.totalMicrocny) / 1_000_000.0)
-                manifestSha = cfg.manifestSha
             }
             problem = nil
         } catch {
@@ -1427,8 +1424,7 @@ private struct AgentComparisonReportsView: View {
                     enabled: switchEnabled,
                     ceilingCny: ceiling,
                     totalCny: total,
-                    validDays: validDays,
-                    manifestSha: manifestSha
+                    validDays: validDays
                 )
                 infoMessage = switchEnabled ? "已开启实测并保存预算上限（¥\(ceilingCnyText) / 总 ¥\(totalCnyText)）。" : "已关闭实测并保存预算配置。"
                 await load()

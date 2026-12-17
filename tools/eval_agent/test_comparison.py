@@ -56,6 +56,25 @@ class ComparisonTests(unittest.TestCase):
                     self.assertEqual(image.size, (comparison.SIDE, comparison.SIDE))
                     self.assertIn(case["instruction"], prompt)
 
+    def test_automatic_pack_generates_and_checks_a_stable_manifest(self):
+        cfg = dict(agent="photo", automatic_fixture=True, manifest_sha=comparison.UNASSIGNED_MANIFEST)
+        digest, _, cases = comparison.prepare_comparison_pack(None, cfg)
+        self.assertEqual({case["scene"] for case in cases}, comparison.SCENES["photo"])
+        cfg["manifest_sha"] = digest
+        self.assertEqual(comparison.prepare_comparison_pack(None, cfg)[0], digest)
+        cfg["manifest_sha"] = "a" * 64
+        with self.assertRaisesRegex(ValueError, "pinned benchmark"):
+            comparison.prepare_comparison_pack(None, cfg)
+
+    def test_cloud_comparison_rejects_on_device_policy_changes(self):
+        baseline = {"scenes": {"photo_remove": {"prompt_template": "keep the label"}}}
+        cloud = {"scenes": {"photo_remove": {"prompt_template": "keep the shadow"}}}
+        self.assertFalse(comparison.has_local_policy_changes(baseline, cloud))
+        local = {"scenes": {"photo_local": {"local_params": {"patch_iterations": 4}}}}
+        self.assertTrue(comparison.has_local_policy_changes(baseline, local))
+        for key in ("ocr_params", "doc_params"):
+            self.assertTrue(comparison.has_local_policy_changes(baseline, {**baseline, key: {}}))
+
     def test_prompt_and_render_use_the_policy_but_input_fixture_stays_fixed(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
