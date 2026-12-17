@@ -16,10 +16,51 @@ struct OfflineFontPackSpec: Identifiable, Equatable {
     let approxSizeMB: Double
 }
 
+struct OfflineModelManifestItem: Codable, Equatable {
+    let filename: String
+    let url: String
+    let sha256: String
+    let sizeMB: Double
+
+    enum CodingKeys: String, CodingKey {
+        case filename, url, sha256
+        case sizeMB = "size_mb"
+    }
+}
+
+struct OfflineFontManifestItem: Codable, Equatable {
+    let id: String
+    let displayName: String
+    let filename: String
+    let url: String
+    let sha256: String
+    let sizeMB: Double
+
+    enum CodingKeys: String, CodingKey {
+        case id, filename, url, sha256
+        case displayName = "display_name"
+        case sizeMB = "size_mb"
+    }
+}
+
+struct OfflineAssetManifest: Codable, Equatable {
+    let version: String
+    let iosLama: OfflineModelManifestItem?
+    let androidLama: OfflineModelManifestItem?
+    let fonts: [OfflineFontManifestItem]?
+
+    enum CodingKeys: String, CodingKey {
+        case version, fonts
+        case iosLama = "ios_lama"
+        case androidLama = "android_lama"
+    }
+}
+
 @MainActor
 final class OfflineNeuralEngine: ObservableObject {
     static let shared = OfflineNeuralEngine()
 
+    static let manifestURL = URL(string: "https://github.com/wangbxd/SnapOCR/releases/download/offline-assets-v1/offline-assets-manifest.json")!
     static let lamaModelFilename = "LaMa-Dilated-512-FP16.mlmodelc"
     private static let enabledKey = "snapocr.offlineLama.enabled"
 
@@ -34,10 +75,13 @@ final class OfflineNeuralEngine: ObservableObject {
         }
     }
     @Published private(set) var isModelInstalled: Bool = false
+    @Published private(set) var isCheckingManifest: Bool = false
     @Published private(set) var isDownloading: Bool = false
     @Published private(set) var downloadProgress: Double = 0
     @Published private(set) var statusMessage: String? = nil
     @Published private(set) var installedFontIDs: Set<String> = []
+    @Published private(set) var manifest: OfflineAssetManifest? = nil
+    @Published private(set) var cacheSizeMB: Double = 0
 
     private var activeDownloadTask: Task<Void, Never>?
 
@@ -92,6 +136,100 @@ final class OfflineNeuralEngine: ObservableObject {
             }
         }
         installedFontIDs = foundFonts
+        cacheSizeMB = Self.directorySizeMB(Self.modelsDirectory) + Self.directorySizeMB(Self.fontsDirectory)
+    }
+
+    private static func directorySizeMB(_ dir: URL) -> Double {
+        guard let enumerator = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                total += Int64(size)
+            }
+        }
+        return Double(total) / (1024.0 * 1024.0)
+    }
+
+    func fetchManifest() async {
+        guard !isCheckingManifest else { return }
+        isCheckingManifest = true
+        defer { isCheckingManifest = false }
+        do {
+            var req = URLRequest(url: Self.manifestURL, timeoutInterval: 15)
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                statusMessage = "远端模型清单尚未发布，当前自动使用极速 PatchMatch 引擎"
+                return
+            }
+            let decoded = try JSONDecoder().decode(OfflineAssetManifest.self, from: data)
+            manifest = decoded
+            statusMessage = "已同步离线资源清单 v\(decoded.version)"
+        } catch {
+            statusMessage = "暂未获取到离线资源清单（可继续使用内置 PatchMatch）"
+        }
+    }
+
+    func startDownloadLamaModel() {
+        guard !isDownloading else { return }
+        activeDownloadTask = Task {
+            if manifest == nil {
+                await fetchManifest()
+            }
+            guard let item = manifest?.iosLama,
+                  let remoteURL = URL(string: item.url) else {
+                statusMessage = "未找到可用的 iOS LaMa 模型下载地址，请先在 GitHub Actions 发布 offline-assets-v1"
+                return
+            }
+            let rawDest = Self.modelsDirectory.appendingPathComponent(item.filename)
+            do {
+                try await downloadVerifiedAsset(from: remoteURL, to: rawDest, expectedSHA256: item.sha256)
+                // Compile .mlmodel natively on-device into .mlmodelc for Apple Neural Engine
+                if item.filename.hasSuffix(".mlmodel") {
+                    statusMessage = "正在为 Apple 神经网络引擎编译模型…"
+                    let compiledTemp = try await Task.detached(priority: .userInitiated) {
+                        try MLModel.compileModel(at: rawDest)
+                    }.value
+                    let finalURL = Self.modelsDirectory.appendingPathComponent(Self.lamaModelFilename)
+                    if FileManager.default.fileExists(atPath: finalURL.path) {
+                        try? FileManager.default.removeItem(at: finalURL)
+                    }
+                    try FileManager.default.moveItem(at: compiledTemp, to: finalURL)
+                    try? FileManager.default.removeItem(at: rawDest)
+                    statusMessage = "LaMa 离线消除引擎已就绪（ANE 加速）"
+                    refreshInstalledState()
+                }
+            } catch is CancellationError {
+                statusMessage = "已取消下载"
+            } catch {
+                statusMessage = "下载失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    func startDownloadFontPack(_ spec: OfflineFontPackSpec) {
+        guard !isDownloading else { return }
+        activeDownloadTask = Task {
+            if manifest == nil {
+                await fetchManifest()
+            }
+            guard let item = manifest?.fonts?.first(where: { $0.id == spec.id }),
+                  let remoteURL = URL(string: item.url) else {
+                statusMessage = "字体包「\(spec.displayName)」尚未托管，当前使用系统字体"
+                return
+            }
+            let dest = Self.fontsDirectory.appendingPathComponent(spec.filename)
+            do {
+                try await downloadVerifiedAsset(from: remoteURL, to: dest, expectedSHA256: item.sha256)
+                statusMessage = "字体包「\(spec.displayName)」已安装"
+            } catch is CancellationError {
+                statusMessage = "已取消下载"
+            } catch {
+                statusMessage = "字体下载失败：\(error.localizedDescription)"
+            }
+        }
     }
 
     func cancelDownload() {

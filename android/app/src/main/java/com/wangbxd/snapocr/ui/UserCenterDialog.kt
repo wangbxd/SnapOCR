@@ -7,6 +7,7 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -36,10 +37,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -685,6 +688,7 @@ fun UserCenterDialog(
                     var showMyContributions by remember { mutableStateOf(false) }
                     var showAdminConsole by remember { mutableStateOf(false) }
                     var showProfileDetail by remember { mutableStateOf(false) }
+                    var showOfflineEngine by remember { mutableStateOf(false) }
 
                     if (inviteStatus.isAdmin) {
                         Button(
@@ -708,6 +712,17 @@ fun UserCenterDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("我的文档（扫描归档与证件 1:1 拼版）")
+                    }
+
+                    OutlinedButton(
+                        onClick = { showOfflineEngine = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("离线引擎与字体包管理（LaMa / 3500字子集）")
+                    }
+
+                    if (showOfflineEngine) {
+                        OfflineEngineDialog(onDismiss = { showOfflineEngine = false })
                     }
 
                     OutlinedButton(
@@ -1075,4 +1090,179 @@ private fun ProfileInfoRow(label: String, value: String) {
         Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
+}
+
+@Composable
+private fun OfflineEngineDialog(onDismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    val progress by com.wangbxd.snapocr.service.OfflineNeuralEngine.downloadProgress.collectAsState()
+
+    var enabled by remember {
+        com.wangbxd.snapocr.service.OfflineNeuralEngine.init(context)
+        mutableStateOf(com.wangbxd.snapocr.service.OfflineNeuralEngine.isEnabled())
+    }
+    var modelInstalled by remember {
+        mutableStateOf(com.wangbxd.snapocr.service.OfflineNeuralEngine.installedModelFile(context) != null)
+    }
+    var installedFonts by remember {
+        mutableStateOf(com.wangbxd.snapocr.service.OfflineNeuralEngine.installedFontIds(context))
+    }
+    var cacheMB by remember {
+        mutableStateOf(com.wangbxd.snapocr.service.OfflineNeuralEngine.cacheSizeMB(context))
+    }
+    var manifest by remember {
+        mutableStateOf<com.wangbxd.snapocr.service.OfflineAssetManifest?>(null)
+    }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+    var activeJob by remember { mutableStateOf<Job?>(null) }
+
+    fun refreshLocal() {
+        modelInstalled = com.wangbxd.snapocr.service.OfflineNeuralEngine.installedModelFile(context) != null
+        installedFonts = com.wangbxd.snapocr.service.OfflineNeuralEngine.installedFontIds(context)
+        cacheMB = com.wangbxd.snapocr.service.OfflineNeuralEngine.cacheSizeMB(context)
+    }
+
+    LaunchedEffect(Unit) {
+        val m = com.wangbxd.snapocr.service.OfflineNeuralEngine.fetchManifest()
+        manifest = m
+        if (m != null) statusMsg = "已同步离线资源清单 v${m.version}"
+    }
+
+    AlertDialog(
+        onDismissRequest = {
+            if (activeJob == null) onDismiss()
+        },
+        title = { Text("离线引擎与字体包管理", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("启用高级离线消除（LaMa）", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (modelInstalled) "已安装 · 大面积/复杂纹理自动路由" else "未下载 · 自动使用极速 PatchMatch",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = {
+                            enabled = it
+                            com.wangbxd.snapocr.service.OfflineNeuralEngine.setEnabled(context, it)
+                        }
+                    )
+                }
+
+                ProfileInfoRow("本地缓存占用", String.format("%.1f MB", cacheMB))
+
+                if (activeJob != null) {
+                    LinearProgressIndicator(
+                        progress = { progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("下载并做 SHA-256 校验中… ${(progress * 100).toInt()}%", fontSize = 11.sp)
+                        TextButton(onClick = {
+                            activeJob?.cancel()
+                            activeJob = null
+                            statusMsg = "已取消下载"
+                        }) { Text("取消", fontSize = 12.sp) }
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            statusMsg = "正在拉取离线模型…"
+                            activeJob = scope.launch {
+                                try {
+                                    statusMsg = com.wangbxd.snapocr.service.OfflineNeuralEngine.downloadLamaModel(context, manifest)
+                                    refreshLocal()
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    statusMsg = "已取消下载"
+                                } catch (e: Exception) {
+                                    statusMsg = "下载失败：${e.message}"
+                                } finally {
+                                    activeJob = null
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (modelInstalled) "重新检查/更新 LaMa 离线引擎" else "按需下载 LaMa 离线引擎（约 30 MB）", fontSize = 13.sp)
+                    }
+                }
+
+                if (cacheMB > 0.05 || modelInstalled || installedFonts.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = {
+                            com.wangbxd.snapocr.service.OfflineNeuralEngine.clearCache(context)
+                            refreshLocal()
+                            statusMsg = "已清理全部离线缓存"
+                        },
+                        enabled = activeJob == null,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("清理离线引擎与字体缓存", fontSize = 12.sp)
+                    }
+                }
+
+                statusMsg?.let {
+                    Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                HorizontalDivider()
+                Text("高频印刷体 3500 字子集字体包", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                com.wangbxd.snapocr.service.OfflineNeuralEngine.availableFontPacks.forEach { spec ->
+                    val installed = spec.id in installedFonts
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(spec.displayName, fontSize = 12.sp)
+                            Text("约 ${spec.approxSizeMB} MB · SHA-256 校验", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (installed) {
+                            Text("已安装", fontSize = 11.sp, color = Color(0xFF2E7D32), fontWeight = FontWeight.SemiBold)
+                        } else {
+                            TextButton(
+                                enabled = activeJob == null,
+                                onClick = {
+                                    activeJob = scope.launch {
+                                        try {
+                                            statusMsg = com.wangbxd.snapocr.service.OfflineNeuralEngine.downloadFontPack(context, spec, manifest)
+                                            refreshLocal()
+                                        } catch (e: kotlinx.coroutines.CancellationException) {
+                                            statusMsg = "已取消下载"
+                                        } catch (e: Exception) {
+                                            statusMsg = "字体下载失败：${e.message}"
+                                        } finally {
+                                            activeJob = null
+                                        }
+                                    }
+                                }
+                            ) { Text("下载", fontSize = 12.sp) }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, enabled = activeJob == null) { Text("关闭") }
+        }
+    )
 }

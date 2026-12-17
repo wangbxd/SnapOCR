@@ -811,6 +811,33 @@ struct UserCenterView: View {
                     Divider().padding(.leading, 48)
 
                     NavigationLink {
+                        OfflineEngineSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "cpu")
+                                .foregroundStyle(Color.indigo)
+                                .frame(width: 22)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("离线引擎与字体包管理")
+                                    .foregroundStyle(.primary)
+                                Text("按需下载 LaMa 高级离线消除与 3500 字印刷体子集")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(OfflineNeuralEngine.shared.isModelInstalled ? "已就绪" : "按需下载")
+                                .font(.caption)
+                                .foregroundStyle(OfflineNeuralEngine.shared.isModelInstalled ? Color.green : Color.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(16)
+                    }
+
+                    Divider().padding(.leading, 48)
+
+                    NavigationLink {
                         MyContributionsView()
                     } label: {
                         HStack(spacing: 12) {
@@ -2121,6 +2148,112 @@ private struct UserProfileDetailView: View {
         .task {
             await evalService.refreshInviteStatus()
             await policyStore.refreshIfNeeded(force: true)
+        }
+    }
+}
+
+private struct OfflineEngineSettingsView: View {
+    @ObservedObject private var engine = OfflineNeuralEngine.shared
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("启用高级离线消除（LaMa-Dilated）", isOn: $engine.isEnabled)
+                LabeledContent("当前引擎状态") {
+                    Text(engine.isModelInstalled ? "已安装（ANE 加速）" : "未下载（自动使用 PatchMatch）")
+                        .foregroundStyle(engine.isModelInstalled ? Color.green : Color.secondary)
+                }
+                LabeledContent("本地缓存占用") {
+                    Text(String(format: "%.1f MB", engine.cacheSizeMB))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("端侧神经网络消除引擎")
+            } footer: {
+                Text("主安装包零膨胀。下载后自动做 64 位 SHA-256 完整性校验，大面积或复杂底纹消除将由策略自动路由至 LaMa，小面积继续使用极速 PatchMatch。")
+            }
+
+            Section("模型下载与空间管理") {
+                if engine.isDownloading {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ProgressView(value: engine.downloadProgress)
+                        HStack {
+                            Text(engine.statusMessage ?? "正在下载并校验…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("取消", role: .destructive) {
+                                engine.cancelDownload()
+                            }
+                            .font(.caption)
+                        }
+                    }
+                } else {
+                    Button {
+                        engine.startDownloadLamaModel()
+                    } label: {
+                        Label(engine.isModelInstalled ? "重新检查/更新 LaMa 离线引擎" : "按需下载 LaMa 离线引擎（约 30 MB）",
+                              systemImage: "arrow.down.circle")
+                    }
+                    .disabled(engine.isCheckingManifest)
+                }
+
+                if engine.cacheSizeMB > 0.05 || engine.isModelInstalled || !engine.installedFontIDs.isEmpty {
+                    Button(role: .destructive) {
+                        engine.clearCache()
+                    } label: {
+                        Label("清理离线引擎与字体缓存", systemImage: "trash")
+                    }
+                    .disabled(engine.isDownloading)
+                }
+
+                if let msg = engine.statusMessage, !engine.isDownloading {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section {
+                ForEach(engine.availableFontPacks) { spec in
+                    let installed = engine.installedFontIDs.contains(spec.id)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(spec.displayName)
+                                .font(.subheadline)
+                            Text(String(format: "约 %.1f MB · SHA-256 校验", spec.approxSizeMB))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if installed {
+                            Text("已安装")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.green)
+                        } else {
+                            Button("下载") {
+                                engine.startDownloadFontPack(spec)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(engine.isDownloading)
+                        }
+                    }
+                }
+            } header: {
+                Text("高频印刷体 3500 字子集字体包")
+            } footer: {
+                Text("按需下载轻量离线字体，提升无网络环境下本地原位改字的字形还原度。")
+            }
+        }
+        .navigationTitle("离线引擎与字体包")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            engine.refreshInstalledState()
+            if engine.manifest == nil {
+                await engine.fetchManifest()
+            }
         }
     }
 }
