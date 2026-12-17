@@ -280,6 +280,7 @@ d:\app\
 - **v0.8.3（1.7.3 / 35）** 本地 OCR 后处理、场景路由与离线全图翻译自动进化：生产迁移 `202612170001_v083_ocr_post_scene.sql` 注册 `ocr_post` 槽位（12 场景全绿）并透传可选 `ocr_params`；双端接入 `OCRPolicyParams` 驱动行尾伪字清洗、碎字过滤与场景词典，扩展 `LocalRenderParams` 驱动底纹 PatchMatch 门槛与自动字重分段，离线全图翻译接入 `translation.local_params`；后台 `auto_tune.py` 与 `local_offline_eval.py` 接入 `ocr_post` 调优与离线防误删闸门。[方案](docs/V0.8.3-plan.md) · [发布说明](docs/releases/v0.8.3.md)
 - **v0.8.4（1.7.4 / 36）** 文档/证件扫描与本地克隆图章算法升级及自动进化：生产迁移 `202612180001_v084_doc_scan_scene.sql` 注册 `doc_scan` 槽位（13 场景全绿）并透传可选 `doc_params`；双端本地克隆图章升级为距离场余弦柔边 + 周边环带亮度匹配克隆；双端接入 `DocScanPolicyParams` 驱动切边置信度、增强/黑白滤镜与拉普拉斯画质校验阈值；后台 `auto_tune.py` 接入 `doc_scan` 调优与单测。[方案](docs/V0.8.4-plan.md) · [发布说明](docs/releases/v0.8.4.md)
 - **v0.8.5（1.7.5 / 37）** 端侧轻量 LaMa 离线消除按需下载、策略智能分流与子集化字体管理（路线图收官）：双端新增零主包膨胀的 `OfflineNeuralEngine`（HTTPS 按需下载/取消/64 位 SHA-256 强制校验/清缓存/4 套 3500 字印刷体子集字库，iOS 原生 CoreML 512×512 ROI 推理 + Android 可选 ONNX 调度与无缝 PatchMatch 回退）；`photo_local.local_params` 与后台 `auto_tune.py` 接入 `neural_min_mask_area_ratio` / `neural_min_border_stddev` 智能分流阈值调优与 47 项单测全绿（无新增 DB 迁移）。[方案](docs/V0.8.5-plan.md) · [发布说明](docs/releases/v0.8.5.md)
+- **v0.8.6（1.7.6 / 38）** 离线引擎托管工作流与双端可视化管理界面：新增 `.github/workflows/offline-assets-release.yml` 一键量化托管 LaMa-Dilated 与 `offline-assets-manifest.json` 至 `offline-assets-v1` Release；双端 `OfflineNeuralEngine` 接入远端清单拉取与 iOS 端侧 `MLModel.compileModel` 原生编译；双端「我的 → 离线引擎与字体包管理」上线开关、下载进度条、取消、SHA-256 校验、清缓存与 4 套 3500 字子集字库入口（无新增 DB 迁移）。[方案](docs/V0.8.6-plan.md) · [发布说明](docs/releases/v0.8.6.md)
 
 ## 7. 待处理事项与下一阶段交接（Pending / Next）
 
@@ -287,7 +288,7 @@ d:\app\
 
 **正式发布基线 `v0.8.0`（`1.7.0` / `32`）**。生产迁移 `202612150001_v080_fix_quota_update_where.sql` 已应用，已完成云端/本地作品分组与多轮修改轨迹持久化、OCR 碎字过滤开关、整图精修提示词追加与贡献自定义异常分类、全图翻译暗房画布与文档扫描本机画质校验。文档扫描交接见 [V0.7.0 方案](docs/V0.7.0-plan.md) 与 [V0.7.0 交接指南](docs/V0.7.0-handoff.md)。
 
-**正式发布基线 `v0.8.5`（`1.7.5` / `37`）与当前开发分支 `V0.8.6`（`1.7.6` / `38`）**　`v0.8.5` 已完成 [V0.8.2–V0.8.5 路线图](docs/LOCAL-AUTO-EVOLUTION-ROADMAP.md) 与双端发版。当前 `V0.8.6` 分支按 [V0.8.6 方案](docs/V0.8.6-plan.md) 补齐了 GitHub Actions 离线模型托管发布工作流（`.github/workflows/offline-assets-release.yml`）、双端清单拉取与 iOS 端侧 `MLModel.compileModel` 原生编译、以及双端「我的 → 离线引擎与字体包管理」可视化设置界面（无新增 DB 迁移，待双端 CI 通过并获授权后合并 `main` 发版）。历史混合学习方案见 [V0.7.6 方案](docs/V0.7.6-plan.md)。
+**正式发布基线 `v0.8.6`（`1.7.6` / `38`）**　已完成 [V0.8.6 方案](docs/V0.8.6-plan.md) 全部实施并合并 `main` 打 `v0.8.6` 标签发版（无新增数据库迁移，生产库 13 场景健康，47 项单测与 PG16 集成全绿）。在 GitHub Actions 运行 `Publish Offline Neural Assets` 工作流即可免费将 LaMa 离线权重与清单发布至 `offline-assets-v1` Release 供双端「我的 → 离线引擎与字体包管理」一键下载。历史混合学习方案见 [V0.7.6 方案](docs/V0.7.6-plan.md)。
 
 历史基线参考：`v0.6.1`（`1.5.1` / `21`）详见 [V0.6.0 方案](docs/V0.6.0-plan.md) 与 [V0.6.0/V0.6.1 交接](docs/V0.6.0-handoff.md)。
 

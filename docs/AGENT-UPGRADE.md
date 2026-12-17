@@ -20,10 +20,10 @@
 
 | 当前进度 | 交接结论 |
 | --- | --- |
-| 最近核对 | 2026-12-17，正式发布路线图收官版 `v0.8.5`（`1.7.5` / `37`），双端安装包（`SnapOCR.ipa` + `SnapOCR-Android.apk`）均已挂载至 GitHub Release |
-| 已确认 | 本地与云端 47 项单测、`local_offline_eval.py --self-check`、`memory_eval.py`、PG16 13 场景集成 CI、`main` 分支 Android/iOS CI 与生产库 13 场景健康检查全绿；`v0.8.2`/`v0.8.3`/`v0.8.4`/`v0.8.5` 全部迁移与发版完成 |
-| 尚未确认 | 双端 `v0.8.5` 真机装机验收（PatchMatch 消除笔、柔边亮度匹配克隆、OCR 后处理/文档扫描参数热更新），以及后续按需托管 LaMa-Dilated CoreML/ONNX 权重文件与 3500 字子集字库清单 |
-| 下一步 | 真机装机验收 `v0.8.5`；后续按需开启新版本规划（如托管端侧 LaMa 权重清单、在设置页提供离线模型/字体一键下载界面、或下一阶段功能迭代） |
+| 最近核对 | 2026-12-17，正式合并发布 `v0.8.6`（`1.7.6` / `38`）：离线引擎托管工作流与双端「我的 → 离线引擎与字体包管理」界面上线 |
+| 已确认 | Android CI、47 项单测、PG16 13 场景集成与生产库 13 场景健康检查全绿；无新增 DB 迁移；`v0.8.6` 已合并 `main` 并打标签发版 |
+| 尚未确认 | `v0.8.6` 双端 Release 产物挂载、GitHub Actions 手动运行 `Publish Offline Neural Assets` 发布 `offline-assets-v1` 以及双端真机验收 |
+| 下一步 | 在 Actions 一键运行 `Publish Offline Neural Assets` 发布 `offline-assets-v1` 模型包，并在双端真机验收 `v0.8.6` |
 
 接手时先核对工作区与版本差异。若已有对应开发分支，查清未完成事项后继续。新版本从最新 origin/main 切独立 V* 分支。不要把应用版本、后台脚本提交、策略版本当成同一个版本。只查流程时无需运行调优或发送样本。
 
@@ -163,6 +163,7 @@
 | 2026-12-16 v0.8.3 发布 | 新增 `202612170001_v083_ocr_post_scene.sql` 注册 `ocr_post`（12 场景）并透传 `ocr_params`；双端新增 `OCRPolicyParams` 驱动 OCR 伪字清洗/碎字过滤/场景词典，扩展 `LocalRenderParams` 驱动底纹 PatchMatch 门槛与字重匹配，离线全图翻译接入 `translation.local_params`；双端贡献支持 `ocr_post` 快捷标签与 `[scene_override]`；后台 `auto_tune.py` 与 `local_offline_eval.py` 接入 `ocr_post` 调优及离线防误删闸门 | [版本方案](V0.8.3-plan.md) · [发布说明](releases/v0.8.3.md)。41 项单测、PG16 集成 CI 与 Android CI 全绿；生产迁移已应用并核验 12 场景健康，已合并 `main` 并打 `v0.8.3` 标签发版 |
 | 2026-12-16 v0.8.4 发布 | 新增 `202612180001_v084_doc_scan_scene.sql` 注册 `doc_scan`（13 场景）并透传 `doc_params`；双端本地克隆图章升级为距离场余弦柔边 + 周边环带亮度匹配克隆；双端新增 `DocScanPolicyParams` 驱动切边置信度、增强/黑白滤镜与拉普拉斯画质校验阈值；后台 `auto_tune.py` 接入 `doc_scan` 调优与 3 项新增单测 | [版本方案](V0.8.4-plan.md) · [发布说明](releases/v0.8.4.md)。44 项单测、PG16 集成 CI、Android CI 与 iOS IPA CI 全绿；生产迁移已应用并核验 13 场景健康，已合并 `main` 并打 `v0.8.4` 标签发版 |
 | 2026-12-16 v0.8.5 发布 | 双端新增 `OfflineNeuralEngine`（按需下载/取消/SHA-256 校验/一键清缓存/子集化字体动态注册，主包零权重膨胀）；iOS 接入 CoreML LaMa-Dilated 512×512 ROI 推理（掩码外 100% 无损），Android 接入可选 ONNX 探测与无缝 PatchMatch 回退；`photo_local.local_params` 与后台 `auto_tune.py` 新增 `neural_min_mask_area_ratio` / `neural_min_border_stddev` 分流阈值调优与 3 项单测 | [版本方案](V0.8.5-plan.md) · [发布说明](releases/v0.8.5.md)。无新增 DB 迁移；47 项单测、PG16 13 场景集成 CI 与 Android CI 全绿，已合并 `main` 并打 `v0.8.5` 标签完成 V0.8.2–V0.8.5 路线图收官 |
+| 2026-12-17 v0.8.6 发布 | 新增 `.github/workflows/offline-assets-release.yml` 零成本托管发布 LaMa-Dilated 与 `offline-assets-manifest.json`；双端 `OfflineNeuralEngine` 接入远端清单拉取与 iOS 端侧 `MLModel.compileModel` 原生编译；双端「我的 → 离线引擎与字体包管理」上线开关、下载进度条/取消/SHA-256 校验/清缓存及 4 套 3500 字子集字库入口 | [版本方案](V0.8.6-plan.md) · [发布说明](releases/v0.8.6.md)。无新增 DB 迁移；Android CI 全绿，已合并 `main` 并打 `v0.8.6` 标签发版 |
 
 **以后每次按这个模板追加**，包括只改后台或回滚的情况。线上每次自动任务的明细留在管理员日志，手册记录重要变化与核验结论。
 

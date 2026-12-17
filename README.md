@@ -13,6 +13,10 @@
   - AI 无痕精修：使用通义万相、豆包 Seedream 或 OpenAI 对局部参考图重绘，按差异蒙版羽化回贴。可开启视觉风格诊断。
   - 本地极速修图：自动匹配字重、描边和斜度。关闭自动匹配可手动调整。
 
+## v0.8.6
+
+双端 `1.7.6`（构建号 `38`）新增「我的 → 离线引擎与字体包管理」可视化设置页（支持开关、实时进度/取消、64 位 SHA-256 校验、清缓存及 4 套 3500 字子集字库管理），并配套 GitHub Actions 一键免费托管发布 LaMa-Dilated 模型清单工作流。[下载与更新说明](https://github.com/wangbxd/SnapOCR/releases/tag/v0.8.6) · [版本方案](docs/V0.8.6-plan.md)
+
 ## v0.8.5
 
 双端 `1.7.5`（构建号 `37`）完成 V0.8.2–V0.8.5 全量本地算法自动进化路线图收官：新增零主包膨胀的离线神经引擎与 3500 字印刷体子集字库按需下载管理器（SHA-256 强制校验），接入 iOS CoreML LaMa-Dilated 局部推理、Android 可选 ONNX 调度及 `PatchMatch vs LaMa` 策略智能分流。[下载与更新说明](https://github.com/wangbxd/SnapOCR/releases/tag/v0.8.5) · [版本方案](docs/V0.8.5-plan.md)
