@@ -281,14 +281,15 @@ d:\app\
 - **v0.8.4（1.7.4 / 36）** 文档/证件扫描与本地克隆图章算法升级及自动进化：生产迁移 `202612180001_v084_doc_scan_scene.sql` 注册 `doc_scan` 槽位（13 场景全绿）并透传可选 `doc_params`；双端本地克隆图章升级为距离场余弦柔边 + 周边环带亮度匹配克隆；双端接入 `DocScanPolicyParams` 驱动切边置信度、增强/黑白滤镜与拉普拉斯画质校验阈值；后台 `auto_tune.py` 接入 `doc_scan` 调优与单测。[方案](docs/V0.8.4-plan.md) · [发布说明](docs/releases/v0.8.4.md)
 - **v0.8.5（1.7.5 / 37）** 端侧轻量 LaMa 离线消除按需下载、策略智能分流与子集化字体管理（路线图收官）：双端新增零主包膨胀的 `OfflineNeuralEngine`（HTTPS 按需下载/取消/64 位 SHA-256 强制校验/清缓存/4 套 3500 字印刷体子集字库，iOS 原生 CoreML 512×512 ROI 推理 + Android 可选 ONNX 调度与无缝 PatchMatch 回退）；`photo_local.local_params` 与后台 `auto_tune.py` 接入 `neural_min_mask_area_ratio` / `neural_min_border_stddev` 智能分流阈值调优与 47 项单测全绿（无新增 DB 迁移）。[方案](docs/V0.8.5-plan.md) · [发布说明](docs/releases/v0.8.5.md)
 - **v0.8.6（1.7.6 / 38）** 离线引擎托管工作流与双端可视化管理界面：新增 `.github/workflows/offline-assets-release.yml` 一键量化托管 LaMa-Dilated 与 `offline-assets-manifest.json` 至 `offline-assets-v1` Release；双端 `OfflineNeuralEngine` 接入远端清单拉取与 iOS 端侧 `MLModel.compileModel` 原生编译；双端「我的 → 离线引擎与字体包管理」上线开关、下载进度条、取消、SHA-256 校验、清缓存与 4 套 3500 字子集字库入口（无新增 DB 迁移）。[方案](docs/V0.8.6-plan.md) · [发布说明](docs/releases/v0.8.6.md)
+- **v0.8.7（1.7.7 / 39）** 后台自动筛选调优样本、生成和校验云端固定测试集。生产迁移 `202612190001` 已应用，Android 安装包已发布，iOS IPA 待补。[方案](docs/V0.8.7-plan.md) · [发布说明](docs/releases/v0.8.7.md)
 
 ## 7. 待处理事项与下一阶段交接（Pending / Next）
 
-**发布基线 `v0.8.7`（`1.7.7` / `39`）**　双端取消手填固定集 SHA-256，后台自动准备云端固定集并筛选调优证据。生产迁移 `202612190001` 已应用。Android 先发，iOS 构建待补挂。本地参数草稿须走真实本地复测。[V0.8.7 方案与交接](docs/V0.8.7-plan.md) · [发布说明](docs/releases/v0.8.7.md)。
+**发布基线 `v0.8.7`（`1.7.7` / `39`）**　新会话先读 [V0.8.7 交接与开工提示词](docs/V0.8.7-handoff.md)，从最新远端 `main` 核对本次需求。生产已迁移，Android 安装包已发布，iOS IPA 待补。本地参数灰度仍需真实引擎对照。[版本方案](docs/V0.8.7-plan.md) · [发布说明](docs/releases/v0.8.7.md)
 
 **双 Agent 长期入口**　凡涉及文字或图片 Agent 的升级、排查、评测、贡献、策略发布与回滚，先读 [双 Agent 升级与维护手册](docs/AGENT-UPGRADE.md)。每次变更同步维护手册中的现状、验收证据、升级记录和下一步，再更新对应版本方案。[V0.7.3 方案与交接](docs/V0.7.3-plan.md) 实现独立策略版本管理、学习中心和可配置门槛。上一版见 [V0.7.2 方案与交接](docs/V0.7.2-plan.md)。
 
-**正式发布基线 `v0.8.0`（`1.7.0` / `32`）**。生产迁移 `202612150001_v080_fix_quota_update_where.sql` 已应用，已完成云端/本地作品分组与多轮修改轨迹持久化、OCR 碎字过滤开关、整图精修提示词追加与贡献自定义异常分类、全图翻译暗房画布与文档扫描本机画质校验。文档扫描交接见 [V0.7.0 方案](docs/V0.7.0-plan.md) 与 [V0.7.0 交接指南](docs/V0.7.0-handoff.md)。
+**文档扫描历史交接**　文档扫描入口与早期真机验收见 [V0.7.0 方案](docs/V0.7.0-plan.md) 与 [V0.7.0 交接指南](docs/V0.7.0-handoff.md)。
 
 **上一发布基线 `v0.8.6`（`1.7.6` / `38`）**　双端安装包已发布，离线资源 Release 当前提供 Android ONNX 与清单。iOS Core ML 与字体资产仍待交付。[V0.8.6 方案](docs/V0.8.6-plan.md)
 

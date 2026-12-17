@@ -15,11 +15,11 @@
 
 ## v0.8.7
 
-双端 `1.7.7`（构建号 `39`）取消手填固定集 SHA-256。后台自动准备云端固定测试集，并筛选参与调优的授权样本。Android 先行发布，iOS IPA 待补挂。[更新说明](docs/releases/v0.8.7.md) · [版本方案](docs/V0.8.7-plan.md)
+双端 `1.7.7`（构建号 `39`）取消手填固定集 SHA-256。后台自动准备云端固定测试集，并筛选参与调优的授权样本。Android 已发布，iOS IPA 待补挂。[Android 下载](https://github.com/wangbxd/SnapOCR/releases/download/v0.8.7/SnapOCR-Android.apk) · [更新说明](docs/releases/v0.8.7.md) · [开发交接](docs/V0.8.7-handoff.md)
 
 ## v0.8.6
 
-双端 `1.7.6`（构建号 `38`）新增「我的 → 离线引擎与字体包管理」可视化设置页（支持开关、实时进度/取消、64 位 SHA-256 校验、清缓存及 4 套 3500 字子集字库管理），并配套 GitHub Actions 一键免费托管发布 LaMa-Dilated 模型清单工作流。[下载与更新说明](https://github.com/wangbxd/SnapOCR/releases/tag/v0.8.6) · [版本方案](docs/V0.8.6-plan.md)
+双端 `1.7.6`（构建号 `38`）新增「我的 → 离线引擎与字体包管理」。离线资源页已有 Android ONNX 和下载清单，iOS 模型和字体待托管。[下载与更新说明](https://github.com/wangbxd/SnapOCR/releases/tag/v0.8.6) · [版本方案](docs/V0.8.6-plan.md)
 
 ## v0.8.5
 
