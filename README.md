@@ -13,6 +13,26 @@
   - AI 无痕精修：使用通义万相、豆包 Seedream 或 OpenAI 对局部参考图重绘，按差异蒙版羽化回贴。可开启视觉风格诊断。
   - 本地极速修图：自动匹配字重、描边和斜度。关闭自动匹配可手动调整。
 
+## v0.8.5
+
+双端 `1.7.5`（构建号 `37`）完成 V0.8.2–V0.8.5 全量本地算法自动进化路线图收官：新增零主包膨胀的离线神经引擎与 3500 字印刷体子集字库按需下载管理器（SHA-256 强制校验），接入 iOS CoreML LaMa-Dilated 局部推理、Android 可选 ONNX 调度及 `PatchMatch vs LaMa` 策略智能分流。[下载与更新说明](https://github.com/wangbxd/SnapOCR/releases/tag/v0.8.5) · [版本方案](docs/V0.8.5-plan.md)
+
+## v0.8.4
+
+双端 `1.7.4`（构建号 `36`）升级双端本地克隆图章为距离场余弦柔边 + 局部亮度匹配克隆，并新增 `doc_scan` 学习队列与 `doc_params` 远程热更新协议（切边置信度、增强/黑白滤镜与拉普拉斯画质校验阈值）。[下载与更新说明](https://github.com/wangbxd/SnapOCR/releases/tag/v0.8.4) · [版本方案](docs/V0.8.4-plan.md)
+
+## v0.8.3
+
+双端 `1.7.3`（构建号 `35`）新增 `ocr_post` 学习队列与 `ocr_params` 远程热更新，实现行尾伪字清洗、散碎字过滤、场景词典、本地自动字重/底纹门槛及离线全图翻译排版全量参数化与离线防误删闸门。[下载与更新说明](https://github.com/wangbxd/SnapOCR/releases/tag/v0.8.3) · [版本方案](docs/V0.8.3-plan.md)
+
+## v0.8.2
+
+双端 `1.7.2`（构建号 `34`）打通 `photo_local` 学习队列，后台调优前注入核心摘要与历史成功/失败经验防遗忘，新增零成本 `local_offline_eval.py` 离线防退化闸门与 `check_queue.py --health-report` 健康告警。[下载与更新说明](https://github.com/wangbxd/SnapOCR/releases/tag/v0.8.2) · [版本方案](docs/V0.8.2-plan.md)
+
+## v0.8.1
+
+双端 `1.7.1`（构建号 `33`）升级本地消除笔为 ROI Masked PatchMatch 纹理合成，本地原位改字接入低频光照梯度融合与 `LocalRenderParams` 远程热更新协议。[下载与更新说明](https://github.com/wangbxd/SnapOCR/releases/tag/v0.8.1) · [版本方案](docs/V0.8.1-plan.md)
+
 ## v0.7.8
 
 双端 1.6.8（30）支持管理员在手机端直接开关百炼生图对照实测并配置人民币预算上限。[下载与更新说明](https://github.com/wangbxd/SnapOCR/releases/tag/v0.7.8)

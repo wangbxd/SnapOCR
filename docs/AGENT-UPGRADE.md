@@ -20,10 +20,10 @@
 
 | 当前进度 | 交接结论 |
 | --- | --- |
-| 最近核对 | 2026-12-16，正式合并发布路线图收官版 `v0.8.5`（`1.7.5` / `37`），V0.8.2–V0.8.5 全量本地算法自动进化路线图全部落地 |
-| 已确认 | 本地 47 项单测、`local_offline_eval.py --self-check`、`memory_eval.py`、PG16 13 场景集成 CI 与 Android CI 全绿；无新增 DB 迁移，生产库 13 场景健康；`v0.8.5` 已合并 `main` 并打标签发版 |
-| 尚未确认 | `v0.8.5` iOS IPA 标签构建挂载、端侧 LaMa 模型权重资产发布托管及双端真机验收 |
-| 下一步 | 确认 `v0.8.5` 双端 Release 产物挂载并开展真机验收；后续按需托管 LaMa-Dilated CoreML/ONNX 模型及 3500 字印刷体子集字库清单 |
+| 最近核对 | 2026-12-17，正式发布路线图收官版 `v0.8.5`（`1.7.5` / `37`），双端安装包（`SnapOCR.ipa` + `SnapOCR-Android.apk`）均已挂载至 GitHub Release |
+| 已确认 | 本地与云端 47 项单测、`local_offline_eval.py --self-check`、`memory_eval.py`、PG16 13 场景集成 CI、`main` 分支 Android/iOS CI 与生产库 13 场景健康检查全绿；`v0.8.2`/`v0.8.3`/`v0.8.4`/`v0.8.5` 全部迁移与发版完成 |
+| 尚未确认 | 双端 `v0.8.5` 真机装机验收（PatchMatch 消除笔、柔边亮度匹配克隆、OCR 后处理/文档扫描参数热更新），以及后续按需托管 LaMa-Dilated CoreML/ONNX 权重文件与 3500 字子集字库清单 |
+| 下一步 | 真机装机验收 `v0.8.5`；后续按需开启新版本规划（如托管端侧 LaMa 权重清单、在设置页提供离线模型/字体一键下载界面、或下一阶段功能迭代） |
 
 接手时先核对工作区与版本差异。若已有对应开发分支，查清未完成事项后继续。新版本从最新 origin/main 切独立 V* 分支。不要把应用版本、后台脚本提交、策略版本当成同一个版本。只查流程时无需运行调优或发送样本。
 
@@ -50,9 +50,11 @@
 | 路径 | 现有场景 | 手机实际使用与限制 |
 | --- | --- | --- |
 | 原位改字 | document 普通文档、embossed 钢印、curved_pack 曲面包装、receipt 票据、signage 招牌 | 后台可分别调优。双端优先手选，否则使用已有 OCR 关键词，冲突或无匹配回到 document。局部 AI 使用该场景的提示词、裁剪边距和羽化比例 |
-| 译图 | translation | 单独读取译图提示词，验收时检查译文和版面 |
+| 译图 | translation | 单独读取译图提示词与 `translation.local_params`（V0.8.3 起），验收时检查译文和版面 |
+| OCR 后处理 | ocr_post | 归属 `text` Agent（V0.8.3 起），通过 `policy_json.ocr_params` 远程调优行尾伪字清洗、散碎字过滤阈值与场景增量词典，含离线防误删闸门 |
 | AI 图片编辑 | photo_remove 消除、photo_replace 替换、photo_background 换背景、photo_global 整图精修 | 工具决定场景。后台仅更新 prompt_template，手机组合本轮要求与护字约束。保护范围、模型能力和合成仍由客户端控制 |
-| 本地图片工具 | photo_local | V0.8.1 起解除完全排除限制，仅允许调优 `local_params`（PatchMatch 与羽化/噪点参数），不修改云端 `prompt_template` |
+| 本地图片工具 | photo_local | 归属 `photo` Agent（V0.8.2 入队），仅允许调优 `local_params`（PatchMatch、柔边克隆、羽化/噪点与 V0.8.5 LaMa 智能分流阈值），含零成本离线防退化闸门 |
+| 文档/证件扫描 | doc_scan | 归属 `photo` Agent（V0.8.4 起），通过 `policy_json.doc_params` 远程调优切边置信度、增强/黑白滤镜与拉普拉斯画质校验阈值 |
 
 **例子**　同一张包装照片，改印刷字属于文字任务，换灰色背景属于图片任务。后者如果又要求“恢复绿色标志”，可作为误改主体的线索。若接着要求“再调暖一点”，可能只是新增需求。不能把每次继续生成都计为上轮失败。
 

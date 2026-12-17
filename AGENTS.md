@@ -88,8 +88,20 @@ d:\app\
 │   ├── V0.7.0-plan.md                     # V0.7.0 技术方案：我的文档与证件扫描（多页 PDF/1:1 拼版/防盗用水印/隐私锁）
 │   ├── V0.7.0-handoff.md                  # V0.7.0 开发交接与分阶段开工指南
 │   ├── V0.7.1-plan.md                     # 图片编辑与 Agent 扩展方案（待真机验收）
+│   ├── V0.8.1-plan.md                     # V0.8.1 Phase 1 本地 PatchMatch 消除笔、光照融合与 local_params
+│   ├── V0.8.2-plan.md                     # V0.8.2 Agent 自动化底座加固、photo_local 队列与离线防退化闸门
+│   ├── V0.8.3-plan.md                     # V0.8.3 本地 OCR 后处理、场景路由与离线译图自动进化
+│   ├── V0.8.4-plan.md                     # V0.8.4 文档/证件扫描参数化与柔边亮度匹配克隆图章
+│   ├── V0.8.5-plan.md                     # V0.8.5 端侧轻量 LaMa 离线消除按需下载、智能分流与子集化字体
+│   ├── LOCAL-AUTO-EVOLUTION-ROADMAP.md    # V0.8.2–V0.8.5 全量本地算法自动进化路线图（已全部完成）
+│   ├── AGENT-UPGRADE.md                   # 双 Agent 长期升级与维护手册
 │   ├── V0.5.1-plan.md                     # V0.5.1 样本贡献、批量评测、全局策略与个人偏好
 │   ├── V0.5.1-handoff.md                  # V0.5.1 开发入口、已知问题、验收和新对话指令
+│   ├── releases/v0.8.5.md                 # V0.8.5 双端发布说明（端侧 LaMa 离线引擎与智能分流）
+│   ├── releases/v0.8.4.md                 # V0.8.4 双端发布说明（文档扫描参数化与柔边克隆图章）
+│   ├── releases/v0.8.3.md                 # V0.8.3 双端发布说明（OCR 后处理与离线译图自动进化）
+│   ├── releases/v0.8.2.md                 # V0.8.2 双端发布说明（Agent 底座加固与 photo_local 闭环）
+│   ├── releases/v0.8.1.md                 # V0.8.1 双端发布说明（Phase 1 本地 PatchMatch 与光照融合）
 │   ├── releases/v0.7.1.md                 # V0.7.1 双端图片编辑与多轮 AI 修图发布说明
 │   ├── releases/v0.7.0.md                 # V0.7.0 双端共用 Release 说明（我的文档与证件扫描）
 │   ├── releases/v0.6.1.md                 # V0.6.1 双端共用 Release 说明（会话历史 + 百炼 qwen-vl-max 图文复盘）
@@ -136,6 +148,7 @@ d:\app\
     │   ├── DocumentImageProcessor.swift   # 边缘检测、透视矫正、滤镜、证件 A4 1:1 拼版、水印与多页 PDF
     │   ├── DocumentVaultStore.swift       # 我的文档本机库、后台 OCR 索引与可选 Supabase 手动备份
     │   ├── BiometricLockManager.swift     # Face ID / Touch ID / 锁屏密码证件隐私锁
+    │   ├── OfflineNeuralEngine.swift      # V0.8.5 端侧 CoreML LaMa 按需下载/SHA-256 校验/子集字体与智能分流
     │   └── KeychainStore.swift            # iOS Keychain 加密读写工具
     ├── Views/
     │   ├── ImagePicker.swift              # 系统相机 / 相册选择器封装
@@ -274,7 +287,7 @@ d:\app\
 
 **正式发布基线 `v0.8.0`（`1.7.0` / `32`）**。生产迁移 `202612150001_v080_fix_quota_update_where.sql` 已应用，已完成云端/本地作品分组与多轮修改轨迹持久化、OCR 碎字过滤开关、整图精修提示词追加与贡献自定义异常分类、全图翻译暗房画布与文档扫描本机画质校验。文档扫描交接见 [V0.7.0 方案](docs/V0.7.0-plan.md) 与 [V0.7.0 交接指南](docs/V0.7.0-handoff.md)。
 
-**正式发布基线 `v0.8.5`（`1.7.5` / `37`）**　已完成 [全量本地算法自动进化路线图（V0.8.2–V0.8.5）](docs/LOCAL-AUTO-EVOLUTION-ROADMAP.md) 全部 4 个版本的实施与发布（13 个学习场景全部在生产库注册就绪，47 项后台单测、PG16 集成与离线基线自检全绿，`v0.8.5` 无新增数据库迁移，标签已推送触发双端发版）。历史混合学习方案见 [V0.7.6 方案](docs/V0.7.6-plan.md)。
+**正式发布基线 `v0.8.5`（`1.7.5` / `37`）**　已完成 [全量本地算法自动进化路线图（V0.8.2–V0.8.5）](docs/LOCAL-AUTO-EVOLUTION-ROADMAP.md) 全部 4 个版本的实施、生产迁移与双端发布（13 个学习场景全部在生产库注册就绪，47 项后台单测、PG16 集成、离线基线自检与 `main` 双端 CI 全绿，`v0.8.5` Release 的 `SnapOCR.ipa` 与 `SnapOCR-Android.apk` 均已挂载）。下一会话可先进行真机装机验收，或直接规划新阶段需求（如托管端侧 LaMa 权重与子集字库 CDN 清单、设置页离线引擎管理 UI 等）。历史混合学习方案见 [V0.7.6 方案](docs/V0.7.6-plan.md)。
 
 历史基线参考：`v0.6.1`（`1.5.1` / `21`）详见 [V0.6.0 方案](docs/V0.6.0-plan.md) 与 [V0.6.0/V0.6.1 交接](docs/V0.6.0-handoff.md)。
 
