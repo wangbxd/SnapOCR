@@ -283,9 +283,11 @@ d:\app\
 - **v0.8.6（1.7.6 / 38）** 离线引擎托管工作流与双端可视化管理界面：新增 `.github/workflows/offline-assets-release.yml` 一键量化托管 LaMa-Dilated 与 `offline-assets-manifest.json` 至 `offline-assets-v1` Release；双端 `OfflineNeuralEngine` 接入远端清单拉取与 iOS 端侧 `MLModel.compileModel` 原生编译；双端「我的 → 离线引擎与字体包管理」上线开关、下载进度条、取消、SHA-256 校验、清缓存与 4 套 3500 字子集字库入口（无新增 DB 迁移）。[方案](docs/V0.8.6-plan.md) · [发布说明](docs/releases/v0.8.6.md)
 - **v0.8.7（1.7.7 / 39）** 后台自动筛选调优样本、生成和校验云端固定测试集。生产迁移 `202612190001` 已应用，Android 安装包已发布，iOS IPA 待补。[方案](docs/V0.8.7-plan.md) · [发布说明](docs/releases/v0.8.7.md)
 
+- **v0.8.8（1.7.8 / 40）** 消除笔整区建议、对话历史独立滚动页、可选脱敏操作选区。Android 与 iOS 正式标签构建均通过。[发布说明](docs/releases/v0.8.8.md)
+
 ## 7. 待处理事项与下一阶段交接（Pending / Next）
 
-**V0.8.8（1.7.8 / 40）**　消除笔区域确认、AI 会话历史和脱敏操作选区。Android 先行发布，iOS IPA 待原标签补包。[版本方案与 CI 记录](docs/V0.8.8-plan.md) · [发布说明](docs/releases/v0.8.8.md)
+**当前发布基线 `v0.8.8`（`1.7.8` / `40`）**　消除笔区域确认、AI 会话历史和脱敏操作选区。双端正式标签构建通过并发布安装包，待真机验收。[版本方案与 CI 记录](docs/V0.8.8-plan.md) · [发布说明](docs/releases/v0.8.8.md)
 
 **上一发布基线 `v0.8.7`（`1.7.7` / `39`）**　新会话先读 [V0.8.7 交接与开工提示词](docs/V0.8.7-handoff.md)，从最新远端 `main` 核对本次需求。生产已迁移，Android 安装包已发布，iOS IPA 待补。本地参数灰度仍需真实引擎对照。[版本方案](docs/V0.8.7-plan.md) · [发布说明](docs/releases/v0.8.7.md)
 
