@@ -1,4 +1,4 @@
-name: Agent Policy Auto-Tune (DashScope Qwen-VL-Max / DeepSeek)
+name: Agent Policy Auto-Tune (DashScope / DeepSeek)
 
 on:
   push:
@@ -76,7 +76,7 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
-          DASHSCOPE_VLM_MODEL: qwen-vl-max
+          DASHSCOPE_VLM_MODEL: auto-qwen-vision-max
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
           ARGS="--target-stage draft"

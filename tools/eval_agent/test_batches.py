@@ -76,9 +76,26 @@ class BatchTests(unittest.TestCase):
                 self.assertEqual(info["path"], "dashscope_vision" if image else "dashscope_text")
                 self.assertEqual(info["sample_screening"]["cloud"], {"reviewed": 30, "used": 2, "skipped": 28})
         with patch.object(tune.urllib.request, "urlopen", side_effect=[TimeoutError(), response]):
-            info = self.run_batch(dashscope_api_key="stub", deepseek_api_key="stub")["analysis"]["photo_global"]
+            info = self.run_batch(dashscope_api_key="stub", dashscope_model="qwen4-max",
+                                  deepseek_api_key="stub")["analysis"]["photo_global"]
             self.assertEqual(info["path"], "deepseek_text")
             self.assertEqual(info["images"], 0)
+
+    def test_auto_model_selection_is_used_by_the_worker(self):
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps({
+            "choices": [{"message": {"content": json.dumps({
+                **tune.photo_baseline("photo_global"), "used_sample_indexes": [1]
+            })}}]
+        }).encode()
+        with patch.object(tune, "resolve_dashscope_vision_models", return_value=("qwen4-max", "qwen3.7-plus")) as resolve, \
+             patch.object(tune.urllib.request, "urlopen", return_value=response) as request:
+            info = self.run_batch(dashscope_api_key="stub", dashscope_model=tune.AUTO_DASHSCOPE_VISION)["analysis"]["photo_global"]
+            resolve.assert_called_once()
+            body = json.loads(request.call_args.args[0].data)
+            self.assertEqual(body["model"], "qwen4-max")
+            self.assertEqual(info["vlm_model"], "qwen4-max")
+            self.assertEqual(info["path"], "dashscope_text")
 
     def test_all_samples_screened_out_does_not_publish_draft(self):
         response = MagicMock()

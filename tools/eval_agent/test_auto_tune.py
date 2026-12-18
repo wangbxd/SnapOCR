@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import io
+import json
+import urllib.error
 import unittest
+from unittest.mock import patch
 
 from auto_tune import (
     ALLOWED_SCENES,
@@ -18,7 +22,87 @@ from auto_tune import (
     sanitize_scene_policy,
     sanitize_session_history,
     tune_scene_batch,
+    call_visual_model,
+    rank_dashscope_vision_models,
+    resolve_dashscope_vision_models,
+    DASHSCOPE_VISION_FALLBACK,
 )
+
+
+class TestVisualModelSelection(unittest.TestCase):
+    @staticmethod
+    def model(name, date="2026-12-18 10:00:00", **overrides):
+        item = {
+            "model": name, "published_time": date, "provider": "qwen",
+            "inference_provider": "aliyun-bailian", "capabilities": ["VU"],
+            "features": ["structured-outputs"],
+            "inference_metadata": {"request_modality": ["Text", "Image"], "response_modality": ["Text"]},
+            "inference_offline_info": None,
+        }
+        item.update(overrides)
+        return item
+
+    @staticmethod
+    def http_error(status, code, message=""):
+        return urllib.error.HTTPError(
+            "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+            status, "request failed", {}, io.BytesIO(json.dumps({"error": {"code": code, "message": message}}).encode()),
+        )
+
+    def test_rank_latest_stable_max_before_lower_tiers(self):
+        rows = [
+            self.model("qwen3.8-flash", "2026-12-18 10:00:00"),
+            self.model("qwen4-max", "2026-11-16 10:00:00"),
+            self.model("qwen3.8-max", "2026-08-25 10:00:00"),
+            self.model("qwen5-max", inference_offline_info={"offline_time": "2027-01-01"}),
+            self.model("qwen5-max-preview"),
+            self.model("qwen5-max-1218"),
+            self.model("qwen6-max", features=[]),
+            self.model("qwen7-max", inference_metadata={"request_modality": ["Text"], "response_modality": ["Text"]}),
+            self.model("qwen8-max", provider="other"),
+            self.model("qwen3.7-plus", "2026-06-01 10:00:00"),
+        ]
+        self.assertEqual(rank_dashscope_vision_models(rows),
+                         ("qwen4-max", "qwen3.8-max", "qwen3.7-plus", "qwen3.8-flash"))
+
+    def test_catalog_fetches_all_pages_and_falls_back_on_unavailable_catalog(self):
+        page_one = {"output": {"total": 2, "models": [self.model("qwen3.7-plus")]}}
+        page_two = {"output": {"total": 2, "models": [self.model("qwen4-max")]}}
+        with patch("auto_tune.urllib.request.urlopen", side_effect=[
+            io.BytesIO(json.dumps(page_one).encode()), io.BytesIO(json.dumps(page_two).encode())
+        ]) as request:
+            self.assertEqual(resolve_dashscope_vision_models("https://dashscope.aliyuncs.com/compatible-mode/v1", "test"),
+                             ("qwen4-max", "qwen3.7-plus"))
+            self.assertIn("page_no=2", request.call_args.args[0].full_url)
+        with patch("auto_tune.urllib.request.urlopen", side_effect=TimeoutError):
+            self.assertEqual(resolve_dashscope_vision_models("https://dashscope.aliyuncs.com/compatible-mode/v1", "test"),
+                             DASHSCOPE_VISION_FALLBACK)
+        with self.assertRaises(ValueError):
+            resolve_dashscope_vision_models("https://example.com/v1", "test")
+
+    def test_fallback_only_for_explicit_model_errors_and_preserves_evidence(self):
+        choices = ("qwen4-max", "qwen3.7-plus")
+        evidence = {}
+        attempts = []
+
+        def invoke(model, **kwargs):
+            attempts.append(model)
+            if model == choices[0]:
+                raise self.http_error(404, "model_not_found", "Model not exist")
+            return {}, "ok"
+
+        self.assertEqual(call_visual_model(invoke, choices, evidence=evidence), ({}, "ok"))
+        self.assertEqual(attempts, list(choices))
+        self.assertEqual(evidence["vlm_model"], choices[1])
+        self.assertEqual(evidence["vlm_attempts"][0]["result"], "HTTP 404 model_not_found")
+
+        attempts.clear()
+        def limited(model, **kwargs):
+            attempts.append(model)
+            raise self.http_error(429, "Throttling.RateQuota")
+        with self.assertRaises(urllib.error.HTTPError):
+            call_visual_model(limited, choices)
+        self.assertEqual(attempts, [choices[0]])
 
 
 class TestAutoTune(unittest.TestCase):

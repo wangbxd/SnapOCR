@@ -634,7 +634,7 @@ def tune_ocr_post_batch(
     baseline_ocr: dict[str, Any] | None = None,
     active_vlm_key: str = "",
     active_vlm_url: str = "",
-    active_vlm_model: str = "qwen-vl-max",
+    active_vlm_model: str | tuple[str, ...] = "qwen4-max",
     active_text_key: str = "",
     active_text_url: str = "",
     active_text_model: str = "deepseek-chat",
@@ -648,12 +648,12 @@ def tune_ocr_post_batch(
     summary = ""
     if active_vlm_key.strip():
         try:
-            tuned_ocr, summary = call_openai_compat_tune_ocr_params(
+            tuned_ocr, summary = call_visual_model(
+                call_openai_compat_tune_ocr_params, active_vlm_model,
                 samples=samples,
                 baseline_ocr=base_ocr,
                 api_key=active_vlm_key.strip(),
                 base_url=active_vlm_url,
-                model=active_vlm_model,
                 provider_label="dashscope",
                 supabase_url=supabase_url,
                 service_role_key=supabase_service_role_key,
@@ -662,7 +662,7 @@ def tune_ocr_post_batch(
                 historical_context=historical_context,
             )
         except Exception as exc:
-            summary = f"(DashScope ocr fallback: {type(exc).__name__})"
+            summary = f"(DashScope ocr fallback: {visual_http_error(exc)})"
 
     if tuned_ocr is None and active_text_key.strip():
         try:
@@ -823,7 +823,7 @@ def tune_doc_scan_batch(
     baseline_doc: dict[str, Any] | None = None,
     active_vlm_key: str = "",
     active_vlm_url: str = "",
-    active_vlm_model: str = "qwen-vl-max",
+    active_vlm_model: str | tuple[str, ...] = "qwen4-max",
     active_text_key: str = "",
     active_text_url: str = "",
     active_text_model: str = "deepseek-chat",
@@ -837,12 +837,12 @@ def tune_doc_scan_batch(
     summary = ""
     if active_vlm_key.strip():
         try:
-            tuned_doc, summary = call_openai_compat_tune_doc_params(
+            tuned_doc, summary = call_visual_model(
+                call_openai_compat_tune_doc_params, active_vlm_model,
                 samples=samples,
                 baseline_doc=base_doc,
                 api_key=active_vlm_key.strip(),
                 base_url=active_vlm_url,
-                model=active_vlm_model,
                 provider_label="dashscope",
                 supabase_url=supabase_url,
                 service_role_key=supabase_service_role_key,
@@ -851,7 +851,7 @@ def tune_doc_scan_batch(
                 historical_context=historical_context,
             )
         except Exception as exc:
-            summary = f"(DashScope doc fallback: {type(exc).__name__})"
+            summary = f"(DashScope doc fallback: {visual_http_error(exc)})"
 
     if tuned_doc is None and active_text_key.strip():
         try:
@@ -993,7 +993,7 @@ def tune_scene_batch(
     baseline_scene: dict[str, Any],
     active_vlm_key: str = "",
     active_vlm_url: str = "",
-    active_vlm_model: str = "qwen-vl-max",
+    active_vlm_model: str | tuple[str, ...] = "qwen4-max",
     active_text_key: str = "",
     active_text_url: str = "",
     active_text_model: str = "deepseek-chat",
@@ -1014,13 +1014,13 @@ def tune_scene_batch(
         cloud_summary = ""
         if active_vlm_key.strip():
             try:
-                tuned_cloud, cloud_summary = call_openai_compat_tune_scene(
+                tuned_cloud, cloud_summary = call_visual_model(
+                    call_openai_compat_tune_scene, active_vlm_model,
                     scene_tag=scene_tag,
                     samples=cloud_samples,
                     baseline=baseline_scene,
                     api_key=active_vlm_key.strip(),
                     base_url=active_vlm_url,
-                    model=active_vlm_model,
                     provider_label="dashscope",
                     supabase_url=supabase_url,
                     service_role_key=supabase_service_role_key,
@@ -1029,7 +1029,7 @@ def tune_scene_batch(
                     historical_context=historical_context,
                 )
             except Exception as exc:
-                cloud_summary = f"(DashScope fallback: {type(exc).__name__})"
+                cloud_summary = f"(DashScope fallback: {visual_http_error(exc)})"
 
         if tuned_cloud is None and active_text_key.strip():
             try:
@@ -1067,13 +1067,13 @@ def tune_scene_batch(
         local_summary = ""
         if active_vlm_key.strip():
             try:
-                tuned_local, local_summary = call_openai_compat_tune_local_params(
+                tuned_local, local_summary = call_visual_model(
+                    call_openai_compat_tune_local_params, active_vlm_model,
                     scene_tag=scene_tag,
                     samples=local_samples,
                     baseline_local=base_local,
                     api_key=active_vlm_key.strip(),
                     base_url=active_vlm_url,
-                    model=active_vlm_model,
                     provider_label="dashscope",
                     supabase_url=supabase_url,
                     service_role_key=supabase_service_role_key,
@@ -1082,7 +1082,7 @@ def tune_scene_batch(
                     historical_context=historical_context,
                 )
             except Exception as exc:
-                local_summary = f"(DashScope local fallback: {type(exc).__name__})"
+                local_summary = f"(DashScope local fallback: {visual_http_error(exc)})"
 
         if tuned_local is None and active_text_key.strip():
             try:
@@ -1472,6 +1472,121 @@ def parse_db_url(url: str) -> dict[str, Any]:
     }
 
 
+AUTO_DASHSCOPE_VISION = "auto-qwen-vision-max"
+DASHSCOPE_VISION_FALLBACK = ("qwen4-max", "qwen3.7-plus")
+
+
+def rank_dashscope_vision_models(models: list[dict[str, Any]]) -> tuple[str, ...]:
+    """Rank current, general-purpose Qwen vision models by tier and publication date."""
+    tiers = {"max": 3, "plus": 2, "flash": 1}
+    ranked: dict[str, tuple[int, str, str]] = {}
+    for item in models:
+        name = str(item.get("model", ""))
+        match = re.fullmatch(r"qwen\d+(?:\.\d+)*(?:-vl)?-(max|plus|flash)", name)
+        modalities = item.get("inference_metadata") or {}
+        if not isinstance(modalities, dict):
+            continue
+        published = item.get("published_time")
+        if (not match or item.get("provider") != "qwen"
+                or item.get("inference_provider") != "aliyun-bailian"
+                or item.get("inference_offline_info")
+                or "VU" not in (item.get("capabilities") or [])
+                or "structured-outputs" not in (item.get("features") or [])
+                or "Image" not in (modalities.get("request_modality") or [])
+                or "Text" not in (modalities.get("response_modality") or [])
+                or not isinstance(published, str)):
+            continue
+        try:
+            dt.datetime.fromisoformat(published)
+        except ValueError:
+            continue
+        ranked[name] = (tiers[match.group(1)], published, name)
+    return tuple(sorted(ranked, key=ranked.__getitem__, reverse=True))
+
+
+def resolve_dashscope_vision_models(base_url: str, key: str) -> tuple[str, ...]:
+    """Read the provider catalog once per claimed learning job, without generation."""
+    url = urllib.parse.urlsplit(base_url)
+    hostname = url.hostname or ""
+    if (url.scheme != "https" or url.username or url.password or url.port not in (None, 443)
+            or not (hostname == "dashscope.aliyuncs.com"
+                    or re.fullmatch(r"[a-z0-9-]+\.(?:cn-beijing|ap-southeast-1|cn-hongkong|ap-northeast-1|eu-central-1)\.maas\.aliyuncs\.com", hostname))):
+        raise ValueError("Automatic visual model selection requires a supported DashScope endpoint")
+    origin = f"https://{hostname}"
+    rows = []
+    try:
+        for page in range(1, 11):
+            query = urllib.parse.urlencode({"name": "qwen", "capabilities": "VU", "page_size": 50, "page_no": page})
+            request = urllib.request.Request(f"{origin}/api/v1/models?{query}", headers={
+                "Authorization": f"Bearer {key}", "Accept": "application/json",
+            })
+            with urllib.request.urlopen(request, timeout=10) as response:
+                output = json.load(response)["output"]
+            entries = output["models"]
+            total = int(output["total"])
+            if not isinstance(entries, list) or any(not isinstance(item, dict) for item in entries):
+                raise ValueError("Invalid model catalog response")
+            rows.extend(entries)
+            if len(rows) >= total:
+                ranked = rank_dashscope_vision_models(rows)
+                return ranked[:4] or DASHSCOPE_VISION_FALLBACK
+            if not entries:
+                break
+    except (urllib.error.URLError, TimeoutError, ValueError, TypeError, KeyError):
+        pass
+    # Known working models are a bounded fallback if catalog access fails.
+    return DASHSCOPE_VISION_FALLBACK
+
+
+def visual_http_error(exc: Exception) -> str:
+    """Keep only safe machine error codes; never retain provider messages or inputs."""
+    if not isinstance(exc, urllib.error.HTTPError):
+        return type(exc).__name__
+    code = getattr(exc, "snapocr_error_code", None)
+    if code is None:
+        code = ""
+        message = ""
+        try:
+            body = json.loads(exc.read(8192))
+            payload = body.get("error", body)
+            raw_code = str(payload.get("code", ""))
+            if re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", raw_code):
+                code = raw_code
+            message = str(payload.get("message", "")).lower()
+        except Exception:
+            pass
+        exc.snapocr_error_code = code
+        exc.snapocr_model_access_error = ("model" in message and
+                                          code.lower() in ("access_denied", "accessdenied", "model_not_found", "modelnotfound"))
+    return f"HTTP {exc.code}" + (f" {code}" if code else "")
+
+
+def call_visual_model(function: Any, models: str | tuple[str, ...], **kwargs: Any) -> tuple[dict[str, Any], str]:
+    """Try another catalog model only when the first is explicitly unavailable."""
+    choices = (models,) if isinstance(models, str) else models
+    if not choices:
+        raise ValueError("No visual models available")
+    evidence = kwargs.get("evidence")
+    for index, model in enumerate(choices):
+        try:
+            result = function(model=model, **kwargs)
+            if evidence is not None:
+                evidence.setdefault("vlm_attempts", []).append({"model": model, "result": "success"})
+                evidence["vlm_model"] = model
+            return result
+        except Exception as exc:
+            error = visual_http_error(exc)
+            if evidence is not None:
+                evidence.setdefault("vlm_attempts", []).append({"model": model, "result": error})
+            unavailable = isinstance(exc, urllib.error.HTTPError) and (
+                (exc.code == 404 and getattr(exc, "snapocr_error_code", "").lower() in ("model_not_found", "modelnotfound"))
+                or (exc.code == 403 and getattr(exc, "snapocr_model_access_error", False))
+            )
+            if not unavailable or index == len(choices) - 1:
+                raise
+    raise RuntimeError("No visual models available")
+
+
 def load_backend_ai_runtime(
     conn: Any,
     dashscope_api_key: str,
@@ -1694,7 +1809,7 @@ def run_auto_tune(
     target_stage: str = "draft",
     dashscope_api_key: str = "",
     dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    dashscope_model: str = "qwen-vl-max",
+    dashscope_model: str = AUTO_DASHSCOPE_VISION,
     deepseek_api_key: str = "",
     deepseek_base_url: str = "https://api.deepseek.com",
     deepseek_model: str = "deepseek-chat",
@@ -1792,6 +1907,12 @@ def run_auto_tune(
         active_vlm_key = runtime["vlm_api_key"] if runtime["vlm_enabled"] else ""
         active_vlm_url = runtime["vlm_base_url"]
         active_vlm_model = runtime["vlm_model"]
+        if active_vlm_key and active_vlm_model == AUTO_DASHSCOPE_VISION:
+            try:
+                active_vlm_model = resolve_dashscope_vision_models(active_vlm_url, active_vlm_key)
+            except ValueError:
+                # Automatic mode is only valid for the DashScope provider endpoint.
+                active_vlm_key = ""
         active_text_key = runtime["text_api_key"] if runtime["text_fallback_enabled"] else ""
         active_text_url = runtime["text_base_url"]
         active_text_model = runtime["text_model"]
@@ -2152,7 +2273,7 @@ def main() -> None:
         target_stage=args.target_stage,
         dashscope_api_key=os.getenv("DASHSCOPE_API_KEY", ""),
         dashscope_base_url=os.getenv("DASHSCOPE_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
-        dashscope_model=os.getenv("DASHSCOPE_VLM_MODEL", "qwen-vl-max"),
+        dashscope_model=os.getenv("DASHSCOPE_VLM_MODEL", AUTO_DASHSCOPE_VISION),
         deepseek_api_key=os.getenv("DEEPSEEK_API_KEY", ""),
         deepseek_base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
         deepseek_model=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
