@@ -14,6 +14,11 @@ on:
         required: false
         default: false
         type: boolean
+      replay_candidate:
+        description: 'Replay the failed first local-photo draft using its original redacted image pairs'
+        required: false
+        default: ''
+        type: string
 
 concurrency:
   group: agent-policy-auto-tune-${{ github.event_name == 'push' && github.ref || 'live' }}
@@ -69,8 +74,18 @@ jobs:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: python tools/eval_agent/check_queue.py --health-report
 
+      - name: Replay failed local-photo draft with original redacted image pairs
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.event.inputs.replay_candidate != '' && github.event.inputs.dry_run != 'true'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+          REPLAY_CANDIDATE: ${{ github.event.inputs.replay_candidate }}
+        run: python tools/eval_agent/replay_local_draft.py --candidate "$REPLAY_CANDIDATE"
+
       - name: Auto-summarize pending samples & publish candidate policy
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.event.inputs.replay_candidate == ''
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -86,7 +101,7 @@ jobs:
           python tools/eval_agent/auto_tune.py ${ARGS}
 
       - name: Run guarded comparison if enabled
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.event.inputs.dry_run != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.event.inputs.dry_run != 'true' && github.event.inputs.replay_candidate == ''
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
           DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}

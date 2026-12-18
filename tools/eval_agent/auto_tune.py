@@ -877,6 +877,10 @@ def tune_doc_scan_batch(
     return sanitize_doc_params(tuned_doc, base_doc), summary
 
 
+class IncompleteVisualPairs(ValueError):
+    pass
+
+
 def call_openai_compat_tune_local_params(
     scene_tag: str,
     samples: list[PendingSample],
@@ -890,6 +894,7 @@ def call_openai_compat_tune_local_params(
     enable_vision: bool = True,
     evidence: dict[str, Any] | None = None,
     historical_context: dict[str, Any] | None = None,
+    require_complete_pairs: bool = False,
 ) -> tuple[dict[str, Any], str]:
     """Call VLM or DeepSeek to propose bounded local_params adjustments without touching cloud prompts."""
     system_prompt = (
@@ -930,6 +935,9 @@ def call_openai_compat_tune_local_params(
         )
         final_user_content = user_content[0]["text"]
         img_count = 0
+
+    if require_complete_pairs and (not enable_vision or img_count != 2 * len(samples)):
+        raise IncompleteVisualPairs("Replay requires both redacted images for every sample")
 
     req_payload: dict[str, Any] = {
         "model": model,
