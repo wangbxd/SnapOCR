@@ -15,6 +15,7 @@ import pg8000.native
 
 from auto_tune import (
     AUTO_DASHSCOPE_VISION,
+    IncompleteVisualPairs,
     PendingSample,
     call_openai_compat_tune_local_params,
     call_visual_model,
@@ -186,7 +187,7 @@ def main() -> None:
         result = replay_local_draft(conn, args.candidate, os.environ.get("SUPABASE_URL", ""),
                                     os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""), os.environ.get("DASHSCOPE_API_KEY", ""))
         print(json.dumps(result, ensure_ascii=False))
-    except ReplayError as exc:
+    except (ReplayError, IncompleteVisualPairs) as exc:
         print("Replay failed:", str(exc))
         raise SystemExit(1) from None
     except Exception as exc:

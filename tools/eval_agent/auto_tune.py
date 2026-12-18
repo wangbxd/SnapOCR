@@ -924,6 +924,7 @@ def call_openai_compat_tune_local_params(
             supabase_url=supabase_url,
             service_role_key=service_role_key,
             historical_context=historical_context,
+            require_complete_pairs=require_complete_pairs,
         )
         final_user_content: Any = user_content if img_count > 0 else user_content[0]["text"]
     else:
@@ -1124,30 +1125,39 @@ def download_eval_crop_data_url(
     supabase_url: str,
     service_role_key: str,
     object_path: str,
+    *,
+    require_image: bool = False,
 ) -> str | None:
-    """Download a desensitized minimal crop from private bucket eval-samples using service role key."""
+    """Download a redacted crop from the authenticated private Storage endpoint."""
     if not supabase_url or not service_role_key or not object_path:
+        if require_image:
+            raise IncompleteVisualPairs("Private image reference or credential missing")
         return None
     encoded_path = urllib.parse.quote(object_path.lstrip("/"), safe="/")
-    url = f"{supabase_url.rstrip('/')}/storage/v1/object/eval-samples/{encoded_path}"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "apikey": service_role_key,
-            "Authorization": f"Bearer {service_role_key}",
-        },
-        method="GET",
-    )
+    url = f"{supabase_url.rstrip('/')}/storage/v1/object/authenticated/eval-samples/{encoded_path}"
+    headers = {"apikey": service_role_key}
+    # Opaque Supabase secret keys go in apikey; legacy service-role JWTs also use Bearer.
+    if not service_role_key.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {service_role_key}"
+    req = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
-            data = resp.read()
-            if not data or len(data) > 2_097_152:
-                return None
+            data = resp.read(2_097_153)
             mime = resp.headers.get("Content-Type", "image/jpeg").split(";")[0].strip()
-            b64 = base64.b64encode(data).decode("ascii")
-            return f"data:{mime};base64,{b64}"
-    except Exception:
+            if data and len(data) <= 2_097_152 and mime.startswith("image/"):
+                b64 = base64.b64encode(data).decode("ascii")
+                return f"data:{mime};base64,{b64}"
+    except urllib.error.HTTPError as exc:
+        if require_image:
+            raise IncompleteVisualPairs(f"Private image download HTTP {exc.code}") from None
         return None
+    except Exception as exc:
+        if require_image:
+            raise IncompleteVisualPairs(f"Private image download {type(exc).__name__}") from None
+        return None
+    if require_image:
+        raise IncompleteVisualPairs("Private image empty, too large, or invalid MIME type")
+    return None
 
 
 def load_historical_context(conn: Any, agent: str, scene_tag: str) -> dict[str, Any]:
@@ -1284,6 +1294,7 @@ def build_multimodal_user_content(
     service_role_key: str = "",
     max_visual_pairs: int = 5,
     historical_context: dict[str, Any] | None = None,
+    require_complete_pairs: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """Build OpenAI-compatible multimodal content blocks (text + desensitized local crop pairs)."""
     compact_samples = [
@@ -1328,8 +1339,12 @@ def build_multimodal_user_content(
     attached_images = 0
     if supabase_url and service_role_key:
         for idx, s in enumerate(samples[:BATCH_SIZE][:max_visual_pairs]):
-            src_url = download_eval_crop_data_url(supabase_url, service_role_key, s.source_crop_path)
-            res_url = download_eval_crop_data_url(supabase_url, service_role_key, s.result_crop_path)
+            if require_complete_pairs:
+                src_url = download_eval_crop_data_url(supabase_url, service_role_key, s.source_crop_path, require_image=True)
+                res_url = download_eval_crop_data_url(supabase_url, service_role_key, s.result_crop_path, require_image=True)
+            else:
+                src_url = download_eval_crop_data_url(supabase_url, service_role_key, s.source_crop_path)
+                res_url = download_eval_crop_data_url(supabase_url, service_role_key, s.result_crop_path)
             if src_url or res_url:
                 content.append(
                     {

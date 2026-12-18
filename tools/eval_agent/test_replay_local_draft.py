@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import io
+import urllib.error
 import unittest
 from unittest.mock import MagicMock, patch
 
-from auto_tune import IncompleteVisualPairs, PendingSample, call_openai_compat_tune_local_params, sanitize_local_params
+from auto_tune import IncompleteVisualPairs, PendingSample, call_openai_compat_tune_local_params, download_eval_crop_data_url, sanitize_local_params
 from replay_local_draft import ReplayError, replay_local_draft
 
 
@@ -76,6 +78,25 @@ class ReplayTests(unittest.TestCase):
 
     def test_ambiguous_membership_stops_before_model_billing(self):
         self.exercise(True, sample_rows=4)
+
+    def test_private_storage_download_uses_correct_auth_for_both_key_types(self):
+        for key, bearer in (("sb_secret_example", False), ("legacy.jwt.token", True)):
+            with self.subTest(key_type=bearer):
+                response = MagicMock()
+                response.__enter__.return_value = response
+                response.read.return_value = b"image"
+                response.headers.get.return_value = "image/jpeg"
+                with patch("auto_tune.urllib.request.urlopen", return_value=response) as fetch:
+                    data = download_eval_crop_data_url("https://storage.test", key, "sample/a.jpg", require_image=True)
+                request = fetch.call_args.args[0]
+                self.assertIn("/object/authenticated/eval-samples/", request.full_url)
+                self.assertEqual(request.get_header("Apikey"), key)
+                self.assertEqual(request.has_header("Authorization"), bearer)
+                self.assertTrue(data.startswith("data:image/jpeg;base64,"))
+        error = urllib.error.HTTPError("https://storage.test", 401, "unauthorized", {}, io.BytesIO(b"private"))
+        with patch("auto_tune.urllib.request.urlopen", side_effect=error):
+            with self.assertRaisesRegex(IncompleteVisualPairs, "HTTP 401"):
+                download_eval_crop_data_url("https://storage.test", "fake", "source", require_image=True)
 
     def test_incomplete_images_block_replay_before_provider_call(self):
         sample = PendingSample("1", "photo_local", "", "", "local", "", "", "failed", "",
