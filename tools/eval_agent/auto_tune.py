@@ -1550,7 +1550,7 @@ def visual_http_error(exc: Exception) -> str:
             body = json.loads(exc.read(8192))
             payload = body.get("error", body)
             raw_code = str(payload.get("code", ""))
-            if re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", raw_code):
+            if re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", raw_code) and not FORBIDDEN_PATTERN.search(raw_code):
                 code = raw_code
             message = str(payload.get("message", "")).lower()
         except Exception:
