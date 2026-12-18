@@ -15,7 +15,7 @@
 
 ## v0.8.8
 
-双端 `1.7.8`（构建号 `40`）新增消除笔整区建议、可滚动的 AI 对话历史和可选的脱敏操作选区。[更新说明](docs/releases/v0.8.8.md)
+双端 `1.7.8`（构建号 `40`）新增消除笔整区建议、可滚动的 AI 对话历史和可选的脱敏操作选区。Android 先行发布，iOS IPA 待补。[Android 下载](https://github.com/wangbxd/SnapOCR/releases/download/v0.8.8/SnapOCR-Android.apk) · [更新说明](docs/releases/v0.8.8.md)
 
 ## v0.8.7
 
