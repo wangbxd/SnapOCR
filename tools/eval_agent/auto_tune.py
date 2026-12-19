@@ -1149,7 +1149,41 @@ def download_eval_crop_data_url(
                 return f"data:{mime};base64,{b64}"
     except urllib.error.HTTPError as exc:
         if require_image:
-            raise IncompleteVisualPairs(f"Private image download HTTP {exc.code}") from None
+            diagnostic = "unknown"
+            try:
+                error = json.loads(exc.read(8192))
+                message = " ".join(str(error.get(field, "")) for field in ("error", "message", "code")).lower()
+                if "jwt" in message or "signature" in message:
+                    diagnostic = "invalid-jwt"
+                elif "api key" in message or "apikey" in message:
+                    diagnostic = "invalid-api-key"
+                elif "not found" in message or "not_found" in message:
+                    diagnostic = "object-not-found"
+                elif "unauthorized" in message or "forbidden" in message or "permission" in message or "access denied" in message:
+                    diagnostic = "permission-denied"
+                else:
+                    diagnostic = "unclassified-storage-error"
+            except Exception:
+                pass
+            if service_role_key.startswith("sb_secret_"):
+                credential_type = "secret-key"
+            elif service_role_key.startswith("sb_publishable_"):
+                credential_type = "publishable-key"
+            elif service_role_key.count(".") == 2:
+                credential_type = "legacy-jwt"
+                try:
+                    claims_segment = service_role_key.split(".")[1]
+                    claims = json.loads(base64.urlsafe_b64decode(claims_segment + "=" * (-len(claims_segment) % 4)))
+                    role = claims.get("role")
+                    if role in ("anon", "authenticated", "service_role"):
+                        credential_type += "-" + role
+                except Exception:
+                    pass
+            else:
+                credential_type = "unrecognized-key-format"
+            raise IncompleteVisualPairs(
+                f"Private image download HTTP {exc.code}; {diagnostic}; credential={credential_type}"
+            ) from None
         return None
     except Exception as exc:
         if require_image:
